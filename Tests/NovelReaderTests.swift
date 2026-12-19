@@ -416,12 +416,13 @@ final class NovelReaderTests: XCTestCase {
 
     private func zlibCompress(_ data: Data) -> Data {
         var destination = Data(count: data.count + 1024)
+        let destinationCount = destination.count
         let written = destination.withUnsafeMutableBytes { dst -> Int in
             data.withUnsafeBytes { src -> Int in
                 guard let dstBase = dst.baseAddress?.assumingMemoryBound(to: UInt8.self),
                       let srcBase = src.baseAddress?.assumingMemoryBound(to: UInt8.self)
                 else { return 0 }
-                return compression_encode_buffer(dstBase, destination.count,
+                return compression_encode_buffer(dstBase, destinationCount,
                                                  srcBase, data.count,
                                                  nil, COMPRESSION_ZLIB)
             }
