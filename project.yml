@@ -27,6 +27,8 @@ targets:
       path: Sources/App/Info.plist
       properties:
         CFBundleDisplayName: 书房
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
