@@ -296,11 +296,10 @@ enum MOBIParser {
             guard !paragraphs.isEmpty else { continue }
             let heading = TextCleaner.firstMatch("<h[1-6][^>]*>(.*?)</h[1-6]>", in: part)
                 .map(TextCleaner.stripTags)
-                ?? paragraphs.first.map { String($0.prefix(30)) }
-                ?? "第\(chapters.count + 1)章"
             var body = paragraphs
-            if body.first == heading { body.removeFirst() }
-            chapters.append(Chapter(index: chapters.count, title: heading, paragraphs: body))
+            if let heading, body.first == heading { body.removeFirst() }
+            let title = heading ?? "第\(chapters.count + 1)章"
+            chapters.append(Chapter(index: chapters.count, title: title, paragraphs: body))
         }
         return chapters
     }

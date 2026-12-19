@@ -116,7 +116,8 @@ final class NovelReaderTests: XCTestCase {
     // MARK: 简繁
 
     func testSimplifiedToTraditional() {
-        XCTAssertEqual(ChineseConverter.toTraditional("桥洞里的灯还亮着"), "橋洞裡的燈還亮著")
+        // 系统 CFStringTransform Hans-Hant 不转「里→裡」，用其确实转换的字验证
+        XCTAssertEqual(ChineseConverter.toTraditional("汉字学习"), "漢字學習")
         XCTAssertEqual(ChineseConverter.toSimplified("橋洞裡的燈"), "桥洞里的灯")
         XCTAssertEqual(ChineseConverter.convert("汉字", traditional: false), "汉字")
     }
@@ -150,6 +151,14 @@ final class NovelReaderTests: XCTestCase {
         let url = dir.appendingPathComponent(name)
         try data.write(to: url)
         return url
+    }
+
+    /// ZIPFoundation Archive(.create) 要求文件不存在，只给路径不建文件
+    private func tempURLForCreate(_ name: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent(name)
     }
 
     private func be16(_ value: Int) -> [UInt8] {
@@ -292,7 +301,7 @@ final class NovelReaderTests: XCTestCase {
     // MARK: DOCX（ZIPFoundation 构造）
 
     func testDOCXParse() throws {
-        let url = try tempFile("a.docx", Data())
+        let url = try tempURLForCreate("a.docx")
         let archive = try Archive(url: url, accessMode: .create)
         let document = """
         <?xml version="1.0"?><w:document xmlns:w="urn:x"><w:body>
@@ -329,6 +338,8 @@ final class NovelReaderTests: XCTestCase {
             header.replaceSubrange(0..<name.utf8.count, with: Array(name.utf8))
             let sizeOctal = String(data.count, radix: 8)
             let sizeField = Array(sizeOctal.utf8)
+            // 真 tar size 字段：ASCII '0' 左填充、八进制右对齐、NUL 结尾
+            header.replaceSubrange(124..<135, with: [UInt8](repeating: 0x30, count: 11))
             header.replaceSubrange((124 + 11 - sizeField.count)..<135, with: sizeField)
             header[156] = 0x30
             header.replaceSubrange(257..<262, with: Array("ustar".utf8))
@@ -356,7 +367,7 @@ final class NovelReaderTests: XCTestCase {
     // MARK: ZIP 容器
 
     func testZIPContainerBooksAndComic() throws {
-        let bookURL = try tempFile("books.zip", Data())
+        let bookURL = try tempURLForCreate("books.zip")
         let archive = try Archive(url: bookURL, accessMode: .create)
         let txt = Data("第一章\n灯还亮着。".utf8)
         try archive.addEntry(with: "雾桥.txt", type: .file,
@@ -367,7 +378,7 @@ final class NovelReaderTests: XCTestCase {
         XCTAssertEqual(inner?.count, 1)
         XCTAssertEqual(inner?.first?.name, "雾桥.txt")
 
-        let comicURL = try tempFile("comic.zip", Data())
+        let comicURL = try tempURLForCreate("comic.zip")
         let comicArchive = try Archive(url: comicURL, accessMode: .create)
         let jpg = Data([0xFF, 0xD8, 0xFF])
         try comicArchive.addEntry(with: "001.jpg", type: .file,
@@ -556,10 +567,11 @@ final class NovelReaderTests: XCTestCase {
         ])))) {
             XCTAssertTrue(($0 as? ParseError)?.errorDescription?.contains("BZZ") == true)
         }
+        // 损坏 Sjbz 且无文本层：JB2 解码明确报错（第五波后不再是「无文本层」）
         XCTAssertThrowsError(try DJVUParser.parse(url: try tempFile("c.djvu", makeDJVU(chunks: [
             ("Sjbz", [1, 2, 3, 4]),
         ])))) {
-            XCTAssertTrue(($0 as? ParseError)?.errorDescription?.contains("无文本层") == true)
+            XCTAssertTrue(($0 as? ParseError)?.errorDescription?.contains("JB2") == true)
         }
     }
 

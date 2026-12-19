@@ -63,6 +63,8 @@ enum TextCleaner {
 
     static func stripTags(_ html: String) -> String {
         var s = html
+        s = s.replacingOccurrences(of: "(?is)<head.*?</head>", with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?is)<title.*?</title>", with: "", options: .regularExpression)
         s = s.replacingOccurrences(of: "(?is)<script.*?</script>", with: "", options: .regularExpression)
         s = s.replacingOccurrences(of: "(?is)<style.*?</style>", with: "", options: .regularExpression)
         s = s.replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
