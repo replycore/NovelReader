@@ -2,11 +2,13 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Aa 阅读自定义面板（第六波）：排版/颜色/背景图/字体导入/页眉页脚/
-/// 翻页/预设/每书独立设置。draft 实时写回 store，正文立即生效。
+/// Aa 阅读自定义面板内容（第六波，D-38 改阅读页内悬浮卡片）：
+/// 排版/颜色/背景图/字体导入/页眉页脚/翻页/预设/每书独立设置。
+/// draft 实时写回 store，正文立即生效。外壳（拖拽条/标题/关闭/
+/// 高度/层级）由 ReaderView 的悬浮面板负责，本视图只是表单本体，
+/// 不再自带 NavigationStack/sheet，面板外正文可见可操作。
 struct AaView: View {
     @EnvironmentObject private var store: LibraryStore
-    @Environment(\.dismiss) private var dismiss
     /// 从阅读页打开时传入；nil 表示改全局设置
     var book: Book?
 
@@ -24,7 +26,6 @@ struct AaView: View {
     }
 
     var body: some View {
-        NavigationStack {
             Form {
                 if let book { perBookSection(book) }
                 presetSection
@@ -36,13 +37,9 @@ struct AaView: View {
                 pageTurnSection
                 readingSection
             }
-            .navigationTitle("阅读设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
+            .denseSettingsForm()
+            // 悬浮卡片底色由 ReaderView 按阅读主题给，表单自身不铺灰底
+            .scrollContentBackground(.hidden)
             .onAppear {
                 if !loaded {
                     draft = store.effectiveSettings(bookID: book?.id)
@@ -90,8 +87,6 @@ struct AaView: View {
             } message: {
                 Text(errorMessage ?? "")
             }
-        }
-        .presentationDetents([.medium, .large])
     }
 
     // MARK: 每书独立 / 预设
@@ -105,7 +100,7 @@ struct AaView: View {
                     draft = store.effectiveSettings(bookID: book.id)
                 }))
         } footer: {
-            Text("开：本书的 Aa 设置单独存，不影响其他书；关：用全局设置。")
+            Text("开：本书单独存 Aa 设置；关：用全局。").font(.caption2)
         }
     }
 
@@ -126,12 +121,13 @@ struct AaView: View {
                                 } label: { Label("删除预设", systemImage: "trash") }
                             }
                     }
+                    Button {
+                        showSavePreset = true
+                    } label: {
+                        Label("存预设", systemImage: "plus")
+                    }
+                    .buttonStyle(.bordered)
                 }
-            }
-            Button {
-                showSavePreset = true
-            } label: {
-                Label("把当前设置存为预设", systemImage: "plus")
             }
         }
     }
@@ -140,6 +136,7 @@ struct AaView: View {
 
     private var fontSection: some View {
         Section("字体") {
+            HStack(spacing: 8) {
             Picker("字体", selection: Binding(
                 get: { draft.customFontName ?? draft.font.rawValue },
                 set: { value in
@@ -157,6 +154,14 @@ struct AaView: View {
                     Text(font.displayName).tag(font.postScriptName)
                 }
             }
+            Button {
+                importMode = .font
+            } label: {
+                Label("导入", systemImage: "plus")
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("导入字体（ttf/otf）")
+            }
             ForEach(store.customFonts) { font in
                 HStack {
                     Text(font.displayName).font(.caption).foregroundStyle(.secondary)
@@ -169,11 +174,6 @@ struct AaView: View {
                     }
                     .font(.caption)
                 }
-            }
-            Button {
-                importMode = .font
-            } label: {
-                Label("导入字体（ttf/otf）", systemImage: "textformat")
             }
             Picker("字重", selection: $draft.fontWeight) {
                 ForEach(ReaderFontWeight.allCases) { Text($0.rawValue).tag($0) }
@@ -208,7 +208,7 @@ struct AaView: View {
 
     private var themeSection: some View {
         Section("背景主题") {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 12)], spacing: 12) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 62), spacing: 8)], spacing: 8) {
                 ForEach(ReaderTheme.all) { theme in
                     Button {
                         draft.themeName = theme.name
@@ -218,26 +218,27 @@ struct AaView: View {
                         VStack(spacing: 6) {
                             RoundedRectangle(cornerRadius: 10)
                                 .fill(theme.background)
-                                .frame(height: 44)
+                                .frame(height: 34)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10)
                                         .stroke(!draft.useCustomColors && draft.themeName == theme.name
                                                 ? Color.accentColor : Color.gray.opacity(0.3),
                                                 lineWidth: !draft.useCustomColors && draft.themeName == theme.name ? 2 : 1))
                                 .overlay(Text("字").foregroundStyle(theme.text))
-                            Text(theme.name).font(.caption).foregroundStyle(.primary)
+                            Text(theme.name).font(.caption2).foregroundStyle(.primary)
                         }
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.vertical, 4)
             Toggle("自定义颜色", isOn: $draft.useCustomColors)
             if draft.useCustomColors {
-                ColorPicker("背景色", selection: colorBinding(\.customBackgroundHex),
-                            supportsOpacity: false)
-                ColorPicker("文字色", selection: colorBinding(\.customTextHex),
-                            supportsOpacity: false)
+                HStack {
+                    ColorPicker("背景色", selection: colorBinding(\.customBackgroundHex),
+                                supportsOpacity: false)
+                    ColorPicker("文字色", selection: colorBinding(\.customTextHex),
+                                supportsOpacity: false)
+                }
             }
             sliderRow("亮度", value: $draft.brightness, range: 0.3...1, format: "%.2f")
             Toggle("夜间模式", isOn: Binding(
@@ -267,14 +268,16 @@ struct AaView: View {
 
     private var backgroundSection: some View {
         Section("背景图") {
-            PhotosPicker(selection: $photoItem, matching: .images) {
-                Label(draft.backgroundImageName == nil ? "从相册选图" : "换一张图",
-                      systemImage: "photo")
-            }
-            Button {
-                importMode = .background
-            } label: {
-                Label("从文件选图", systemImage: "folder")
+            HStack(spacing: 16) {
+                PhotosPicker(selection: $photoItem, matching: .images) {
+                    Label(draft.backgroundImageName == nil ? "从相册选图" : "换一张图",
+                          systemImage: "photo")
+                }
+                Button {
+                    importMode = .background
+                } label: {
+                    Label("从文件选图", systemImage: "folder")
+                }
             }
             if draft.backgroundImageName != nil {
                 sliderRow("不透明度", value: $draft.backgroundImageOpacity,
@@ -304,7 +307,9 @@ struct AaView: View {
 
     private var headerFooterSection: some View {
         Section("页眉页脚") {
-            Toggle("页眉", isOn: $draft.headerEnabled)
+            HStack(spacing: 16) {
+                Toggle("页眉", isOn: $draft.headerEnabled)
+                }
             if draft.headerEnabled {
                 Picker("页眉内容", selection: $draft.headerContent) {
                     ForEach(HeaderFooterContent.allCases) { Text($0.rawValue).tag($0) }
@@ -333,16 +338,17 @@ struct AaView: View {
             Picker("翻页动画", selection: $draft.pageAnimation) {
                 ForEach(PageAnimation.allCases) { Text($0.rawValue).tag($0) }
             }
-            Text("点按/滑动换页换章时播放；上下滚动模式不播动画。"
-                 + "仿真卷曲为卷曲近似效果。")
-                .font(.caption).foregroundStyle(.secondary)
+            Text("滚动模式不播动画；仿真卷曲为近似效果。")
+                .font(.caption2).foregroundStyle(.secondary)
         }
     }
 
     private var readingSection: some View {
         Section {
-            Toggle("繁体显示", isOn: $draft.traditional)
-            Toggle("自动阅读（滚动）", isOn: $draft.autoScroll)
+            HStack(spacing: 16) {
+                Toggle("繁体显示", isOn: $draft.traditional)
+                Toggle("自动阅读", isOn: $draft.autoScroll)
+            }
             if draft.autoScroll {
                 sliderRow("滚动速度", value: $draft.autoScrollSpeed, range: 10...80, format: "%.0f")
             }
@@ -379,10 +385,10 @@ struct AaView: View {
     private func sliderRow(_ title: String, value: Binding<Double>,
                            range: ClosedRange<Double>, format: String) -> some View {
         HStack {
-            Text(title).frame(width: 76, alignment: .leading)
+            Text(title).frame(width: 62, alignment: .leading)
             Slider(value: value, in: range)
             Text(String(format: format, value.wrappedValue))
-                .font(.caption).monospacedDigit().frame(width: 38, alignment: .trailing)
+                .font(.caption2).monospacedDigit().frame(width: 34, alignment: .trailing)
         }
     }
 }

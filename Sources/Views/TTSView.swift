@@ -44,6 +44,7 @@ struct TTSView: View {
                 pauseSection
                 ssmlSection
             }
+            .denseSettingsForm()
             .navigationTitle("Azure 朗读")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -175,14 +176,11 @@ struct TTSView: View {
             sliderRow("语速", value: $store.ttsSettings.rate, range: -50...100, unit: "%")
             sliderRow("音调", value: $store.ttsSettings.pitch, range: -50...50, unit: "%")
             preCacheRow
-            Text("播放时提前合成后面约 \(store.ttsSettings.preCacheChars) 字的音频，"
-                 + "断网或切后台更不容易卡；调大更费流量与 Azure 配额，"
-                 + "0 为关闭（只合成当前句）。")
-                .font(.caption).foregroundStyle(.secondary)
+            Text("提前合成约 \(store.ttsSettings.preCacheChars) 字，调大更费配额，0 关闭。")
+                .font(.caption2).foregroundStyle(.secondary)
             audioCacheRow
-            Text("已合成音频存本机，保留期内重播不重复合成、不耗配额；"
-                 + "超过天数未听自动清理，0 为不保留已播缓存。")
-                .font(.caption).foregroundStyle(.secondary)
+            Text("保留期内重播不重复合成；超期自动清理，0 不保留。")
+                .font(.caption2).foregroundStyle(.secondary)
             HStack {
                 Text("缓存占用 \(audioCacheStats.count) 个文件 · "
                      + ByteCountFormatter.string(
@@ -250,7 +248,7 @@ struct TTSView: View {
         }
         voiceMessage = nil
         ttsPlayer.play(sentences: ["你好，这是音色试听。雾桥夜话，第一章。"],
-                       settings: store.ttsSettings)
+                       settings: store.ttsSettings, title: "音色试听")
     }
 
     // MARK: - 关键词过滤
@@ -264,34 +262,13 @@ struct TTSView: View {
                     Text("暂无\(group.action.rawValue)规则，在下方直接添加")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(group.rules) { rule in
-                    HStack(spacing: 10) {
-                        Toggle("", isOn: Binding(
-                            get: { store.filterRules.first { $0.id == rule.id }?.enabled ?? false },
-                            set: { value in
-                                if let i = store.filterRules.firstIndex(where: { $0.id == rule.id }) {
-                                    store.filterRules[i].enabled = value
-                                }
-                            })).labelsHidden()
-                        Button {
-                            editingRule = rule
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(rule.keyword).font(.subheadline)
-                                    .foregroundStyle(.primary)
-                                Text(ruleDescription(rule)).font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+                if !group.rules.isEmpty {
+                    FlowLayout(spacing: 8) {
+                        ForEach(group.rules) { rule in
+                            ruleChip(rule)
                         }
-                        .buttonStyle(.plain)
-                        Spacer()
-                        Image(systemName: "pencil").font(.caption)
-                            .foregroundStyle(.tertiary)
                     }
-                }
-                .onDelete { offsets in
-                    let ids = offsets.map { group.rules[$0].id }
-                    store.filterRules.removeAll { ids.contains($0.id) }
+                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                 }
                 inlineAddRow(action: group.action)
                 if let hint = inlineHint[group.action.rawValue] {
@@ -326,10 +303,11 @@ struct TTSView: View {
                 set: { inlineRegex[key] = $0 }))
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .scaleEffect(0.8)
+                .scaleEffect(0.7)
             Text("正则").font(.caption2).foregroundStyle(.secondary)
             Button("添加") { addInlineRule(action: action) }
                 .buttonStyle(.bordered)
+                .controlSize(.small)
         }
     }
 
@@ -359,11 +337,57 @@ struct TTSView: View {
         inlineHint[key] = nil
     }
 
-    private func ruleDescription(_ rule: FilterRule) -> String {
-        var text = rule.action.rawValue
-        if rule.action.needsReplacement { text += " → \(rule.replacement)" }
-        if rule.isRegex { text += " · 正则" }
-        return text
+    /// 规则标签：点按切换启用（禁用变灰+删除线），长按菜单编辑/删除
+    private func ruleChip(_ rule: FilterRule) -> some View {
+        let enabled = store.filterRules.first { $0.id == rule.id }?.enabled ?? rule.enabled
+        return Button {
+            if let i = store.filterRules.firstIndex(where: { $0.id == rule.id }) {
+                store.filterRules[i].enabled.toggle()
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(chipLabel(rule))
+                    .font(.subheadline)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .strikethrough(!enabled)
+                if rule.isRegex {
+                    Text(".*")
+                        .font(.caption2).bold()
+                        .padding(.horizontal, 4).padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.25), in: Capsule())
+                }
+            }
+            .frame(maxWidth: 240)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .foregroundStyle(enabled ? Color.primary : Color.secondary)
+            .background(
+                enabled ? Color(red: 0.13, green: 0.42, blue: 0.33).opacity(0.16)
+                        : Color.gray.opacity(0.15),
+                in: Capsule())
+            .overlay(Capsule().stroke(
+                enabled ? Color(red: 0.13, green: 0.42, blue: 0.33).opacity(0.45)
+                        : Color.gray.opacity(0.3), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                editingRule = rule
+            } label: {
+                Label("编辑", systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                store.filterRules.removeAll { $0.id == rule.id }
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
+    }
+
+    private func chipLabel(_ rule: FilterRule) -> String {
+        rule.action.needsReplacement
+            ? "\(rule.keyword) → \(rule.replacement)"
+            : rule.keyword
     }
 
     // MARK: - 测试区
@@ -406,12 +430,12 @@ struct TTSView: View {
 
     private func pauseRow(_ title: String, value: Binding<Int>) -> some View {
         HStack {
-            Text(title).frame(width: 92, alignment: .leading)
+            Text(title).frame(width: 80, alignment: .leading)
             Slider(value: Binding(
                 get: { Double(value.wrappedValue) },
                 set: { value.wrappedValue = Int($0) }), in: 0...3000, step: 50)
             Text("\(value.wrappedValue)ms")
-                .font(.caption).monospacedDigit().frame(width: 58, alignment: .trailing)
+                .font(.caption2).monospacedDigit().frame(width: 52, alignment: .trailing)
         }
     }
 
@@ -439,12 +463,12 @@ struct TTSView: View {
             Text(title).frame(width: 52, alignment: .leading)
             Slider(value: value, in: range, step: 5)
             Text("\(Int(value.wrappedValue))\(unit)")
-                .font(.caption).monospacedDigit().frame(width: 48, alignment: .trailing)
+                .font(.caption2).monospacedDigit().frame(width: 44, alignment: .trailing)
         }
     }
 }
 
-/// 编辑过滤规则（点组内规则打开；添加走组内内联行，不弹表单）
+/// 编辑过滤规则（长按标签菜单打开；添加走组内内联行，不弹表单）
 struct RuleEditView: View {
     @Environment(\.dismiss) private var dismiss
     var onSave: (FilterRule) -> Void
@@ -471,6 +495,7 @@ struct RuleEditView: View {
                 Toggle("正则表达式", isOn: $draft.isRegex)
                 Toggle("启用", isOn: $draft.enabled)
             }
+            .denseSettingsForm()
             .navigationTitle("编辑规则")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -565,12 +590,11 @@ struct VoicePickerView: View {
                             store.ttsSettings.customVoiceName = ""
                             dismiss()
                         } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(voice.name).foregroundStyle(.primary)
-                                    Text("\(voice.shortName) · \(voice.locale) · \(voice.genderLabel)")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
+                            HStack(spacing: 6) {
+                                Text(voice.name).foregroundStyle(.primary)
+                                Text("\(voice.locale) · \(voice.genderLabel)")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                                    .lineLimit(1)
                                 Spacer()
                                 if store.ttsSettings.voice == voice.shortName,
                                    store.ttsSettings.customVoiceName.isEmpty {
@@ -582,6 +606,7 @@ struct VoicePickerView: View {
                     }
                 }
             }
+            .denseSettingsForm()
             .searchable(text: $query, prompt: "搜索音色名或 ID")
             .navigationTitle("选择音色")
             .navigationBarTitleDisplayMode(.inline)
@@ -614,6 +639,44 @@ struct VoicePickerView: View {
                 message = "\(error.localizedDescription)；已回退内置音色表"
             }
             fetching = false
+        }
+    }
+}
+
+/// 标签云流式布局：按内容宽度逐个排，超宽自动换行（iOS 17 Layout 协议）
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth == .infinity ? x : maxWidth,
+                      height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize,
+                       subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
         }
     }
 }

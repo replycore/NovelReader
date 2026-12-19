@@ -63,6 +63,21 @@ final class LibraryStore: ObservableObject {
         booksDir.appendingPathComponent(book.id.uuidString, isDirectory: true)
     }
 
+    /// 书库占用：Books 目录递归文件大小（原书+章节缓存+页面图，D-39 设置页展示）
+    func libraryDiskBytes() -> Int64 {
+        guard let enumerator = fm.enumerator(
+            at: booksDir, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey])
+        else { return 0 }
+        var bytes: Int64 = 0
+        for case let file as URL in enumerator {
+            let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            if values?.isRegularFile == true {
+                bytes += Int64(values?.fileSize ?? 0)
+            }
+        }
+        return bytes
+    }
+
     // MARK: 导入
 
     /// 导入入口：ZIP 容器内含多本书时逐本导入（D-15），其余单本。

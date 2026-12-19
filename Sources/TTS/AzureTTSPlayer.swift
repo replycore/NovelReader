@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import MediaPlayer
 
 /// Azure REST 逐句合成 + 顺序播放（D-05）。
 /// 每句一个 SSML 请求；按 settings.preCacheChars 提前缓存后续句子
@@ -14,6 +15,17 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
 
     private var settings = TTSSettings()
     private var player: AVAudioPlayer?
+    /// Now Playing 显示（书名/章名），play 时传入
+    private var nowPlayingTitle = ""
+    private var nowPlayingChapter = ""
+    /// 句后停顿覆盖（段落档/标题档，毫秒）：下标→停顿，play 时传入（D-40）
+    private var pauseOverrides: [Int: Int] = [:]
+    /// 用户/后台/中断暂停请求：合成中暂停也生效，播前等待（D-40）
+    private var pauseRequested = false
+    private var pauseContinuation: CheckedContinuation<Void, Never>?
+    /// 远程命令上下句跳转目标，播放循环下一圈消费（D-40）
+    private var pendingJump: Int?
+    private var wasPlayingBeforeInterruption = false
     private var sleepTask: Task<Void, Never>?
     private var generation = 0 // stop/重播时作废旧回调
 
@@ -28,13 +40,128 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
 
     var isActive: Bool { state == .playing || state == .paused || state == .synthesizing }
 
+    override init() {
+        super.init()
+        registerRemoteCommands()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleInterruption(_:)),
+            name: AVAudioSession.interruptionNotification, object: nil)
+    }
+
+    /// 锁屏/控制中心远程命令：播放/暂停/上下句（D-40）。
+    /// 容器内宿主进程存活时同样注册；宿主被挂起则系统不投递。
+    private func registerRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.resume() }
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.pause() }
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.state == .paused { self.resume() } else { self.pause() }
+            }
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.jumpToSentence(self.currentSentenceIndex + 1)
+            }
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.jumpToSentence(self.currentSentenceIndex - 1)
+            }
+            return .success
+        }
+    }
+
+    /// 音频中断（来电等）：中断开始若在播则暂停记账，
+    /// 中断结束且系统建议续播、此前在播则续播（D-40）。
+    @objc private nonisolated func handleInterruption(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        let shouldResume = (info[AVAudioSessionInterruptionOptionKey] as? UInt)
+            .map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
+        Task { @MainActor in
+            switch type {
+            case .began:
+                self.wasPlayingBeforeInterruption =
+                    self.state == .playing || self.state == .synthesizing
+                if self.wasPlayingBeforeInterruption { self.pause() }
+            case .ended:
+                if shouldResume, self.wasPlayingBeforeInterruption {
+                    self.configureAudioSession()
+                    self.resume()
+                }
+                self.wasPlayingBeforeInterruption = false
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    /// 进后台处理（App scenePhase 调用，D-40）：后台播放关则自动暂停，
+    /// 开则不暂停——容器内能否真后台取决于宿主保活，宿主被系统
+    /// 挂起时本代码不运行，救不了（设置文案已注明）。
+    func handleEnterBackground(backgroundPlaybackEnabled: Bool) {
+        guard !backgroundPlaybackEnabled else { return }
+        pause()
+    }
+
+    /// 远程命令上下句：停当前句音频放行播放循环，循环消费跳转目标。
+    func jumpToSentence(_ index: Int) {
+        guard isActive, sentences.indices.contains(index) else { return }
+        pendingJump = index
+        player?.stop()
+        player = nil
+        playbackContinuation?.resume()
+        playbackContinuation = nil
+        // 合成中/暂停等待中跳转：放行暂停等待，循环先消费跳转再按
+        // pauseRequested 决定是否继续等（暂停态跳句后仍暂停）
+        pauseContinuation?.resume()
+        pauseContinuation = nil
+    }
+
+    private func updateNowPlaying() {
+        guard isActive else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [:]
+        info[MPMediaItemPropertyTitle] = nowPlayingTitle.isEmpty ? "朗读" : nowPlayingTitle
+        if !nowPlayingChapter.isEmpty {
+            info[MPMediaItemPropertyAlbumTitle] = nowPlayingChapter
+            info[MPMediaItemPropertyArtist] = nowPlayingChapter
+        }
+        // 进度以句为单位映射：总句数作时长、当前句作已播，锁屏进度条成比例
+        info[MPMediaItemPropertyPlaybackDuration] = Double(max(sentences.count, 1))
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] =
+            Double(max(currentSentenceIndex, 0))
+        info[MPNowPlayingInfoPropertyPlaybackRate] = state == .playing ? 1.0 : 0.0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
     /// 从指定句开始朗读（sentences 应为已过滤文本的句子）。
     /// 换章/重播走这里：旧缓存全部失效。
-    func play(sentences: [String], from startIndex: Int = 0, settings: TTSSettings) {
+    func play(sentences: [String], from startIndex: Int = 0, settings: TTSSettings,
+              title: String = "", chapterTitle: String = "",
+              pauseOverrides: [Int: Int] = [:]) {
         stop()
         guard !sentences.isEmpty else { return }
         self.sentences = sentences
         self.settings = settings
+        nowPlayingTitle = title
+        nowPlayingChapter = chapterTitle
+        self.pauseOverrides = pauseOverrides
         generation += 1
         let gen = generation
         configureAudioSession()
@@ -43,16 +170,36 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     }
 
     func pause() {
-        guard state == .playing else { return }
+        guard state == .playing || state == .synthesizing else { return }
+        pauseRequested = true
         player?.pause()
         state = .paused
+        updateNowPlaying()
         // 暂停保留缓存，预合成继续补满
     }
 
     func resume() {
         guard state == .paused else { return }
-        player?.play()
-        state = .playing
+        pauseRequested = false
+        configureAudioSession()
+        if player != nil {
+            player?.play()
+            state = .playing
+        } else {
+            state = .synthesizing
+        }
+        pauseContinuation?.resume()
+        pauseContinuation = nil
+        updateNowPlaying()
+    }
+
+    /// 播前暂停等待：合成中被暂停时在此挂起，resume/跳句放行。
+    private func waitIfPaused(generation gen: Int) async {
+        while pauseRequested, pendingJump == nil, gen == generation {
+            await withCheckedContinuation { continuation in
+                pauseContinuation = continuation
+            }
+        }
     }
 
     func stop() {
@@ -65,7 +212,13 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         playbackContinuation?.resume() // stop 不触发 delegate，手动放行等待中的循环
         playbackContinuation = nil
         currentSentenceIndex = -1
+        pauseRequested = false
+        pendingJump = nil
+        wasPlayingBeforeInterruption = false
+        pauseContinuation?.resume()
+        pauseContinuation = nil
         if state != .idle { state = .idle }
+        updateNowPlaying()
     }
 
     /// 设置变更同步（TTSView 调用）：音色/语速/音调/区域变了则失效
@@ -200,15 +353,28 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         var i = index
         while i < sentences.count {
             guard gen == generation else { return }
+            // 远程命令跳句优先消费（D-40）
+            if let jump = pendingJump {
+                pendingJump = nil
+                i = jump
+                continue
+            }
             currentSentenceIndex = i
-            if audioCache[i] == nil { state = .synthesizing }
+            if audioCache[i] == nil, !pauseRequested { state = .synthesizing }
+            updateNowPlaying()
             refillCache()
             let data = await audioData(for: i, generation: gen)
             guard gen == generation else { return }
+            if pendingJump != nil { continue }
             guard let data else {
                 state = .failed("第 \(i + 1) 句 Azure 合成失败，请检查密钥、区域与网络")
+                updateNowPlaying()
                 return
             }
+            // 合成中被暂停（手动/后台/中断）：播前挂起等 resume（D-40）
+            await waitIfPaused(generation: gen)
+            guard gen == generation else { return }
+            if pendingJump != nil { continue }
             do {
                 let audioPlayer = try AVAudioPlayer(data: data)
                 audioPlayer.delegate = self
@@ -216,17 +382,21 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 audioPlayer.prepareToPlay()
                 audioPlayer.play()
                 state = .playing
+                updateNowPlaying()
             } catch {
                 state = .failed("音频播放失败：\(error.localizedDescription)")
+                updateNowPlaying()
                 return
             }
             // 播放期间持续补缓存（已播句的缓存随后淘汰）
             refillCache()
             await waitForPlaybackEnd(generation: gen)
             guard gen == generation else { return }
+            player = nil
+            if pendingJump != nil { continue }
             audioCache[i] = nil
-            // 句间停顿：按句末标点选档（逗号句/分号句/句号句/省略号句）
-            let pauseMs = pauseAfter(sentence: sentences[i])
+            // 句间停顿：段落/标题档覆盖优先（D-40 接线），否则按句末标点选档
+            let pauseMs = pauseOverrides[i] ?? pauseAfter(sentence: sentences[i])
             if pauseMs > 0, i + 1 < sentences.count {
                 try? await Task.sleep(nanoseconds: UInt64(pauseMs) * 1_000_000)
             }
@@ -235,6 +405,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         if gen == generation {
             state = .idle
             currentSentenceIndex = -1
+            updateNowPlaying()
         }
     }
 

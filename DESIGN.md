@@ -326,6 +326,19 @@ eventual refinement 明确报错、16 位回绕未实测。Swift 未编译
   占用文件数/大小与「立即清除缓存」。音色/语速/过滤文本变化自然换键，
   旧文件靠过期回收。
 
+- D-33 全局锁定浅色：App 设计为浅色首页+阅读主题自管颜色。首页背景
+  硬编码浅米色、卡片白色、文字用 .primary/.secondary 语义色，系统深色
+  模式下语义文字变白、背景不变，成白底白字不可读（2026-12-19 srv
+  真机截图证实）。修法为根视图 .preferredColorScheme(.light) 全局锁定，
+  而非逐处改显式颜色：阅读页主题/自定义背景文字色/夜间纯黑/页眉页脚
+  均为显式指定颜色（effectiveBackground/effectiveText/theme.secondary），
+  夜间模式只是切纯黑主题、无依赖系统深色的逻辑，均不受锁定影响；
+  Aa/TTS/设置/目录为语义底+语义字，锁定后统一浅色与首页一致；阅读页
+  菜单条 ultraThinMaterial 随锁定变浅色材质+深色字，压纯黑页仍可读。
+  全仓同类扫描：硬编码背景+语义文字仅首页一处，其余硬编码背景均配
+  显式文字色（封面、选中 chip、主题色板、朗读高亮）。若将来做真深色
+  首页，须整套语义化背景后再解除锁定。
+
 ## 第六波范围清单（2026-12-19，本地未出包）
 
 - 新增：排版/颜色/亮度/夜间/背景图/字体导入/页眉页脚/翻页模式/预设/
@@ -337,6 +350,159 @@ eventual refinement 明确报错、16 位回绕未实测。Swift 未编译
   loadTransferable、CTFontManager 注册/描述符属性、ColorPicker 与
   Color↔UIColor hex 往返、searchable、AttributedString(NSAttributedString)
   段落样式，待 CI 编译+真机销账。
+
+### D-34 关键词过滤改标签云显示（2026-12-19 srv 截图反馈）
+
+- 原每条规则一行大开关+两行文字，词多页面极长。改为四组内胶囊标签云
+  （FlowLayout 自实现 Layout 协议自动换行）：删除/跳过显示关键词，
+  替换/改读显示「词 → 替换文/读音」，正则带 .* 角标，超长截断。
+  点按标签切换启用（禁用变灰+删除线），长按菜单编辑/删除（编辑走
+  原编辑表单）；组底部内联添加行保留并压缩，空组一行小字。
+  数据模型/过滤管线不动。未编译，Layout 协议与 contextMenu 在
+  List Section 内的手势待 CI+真机销账。
+
+### D-35 阅读页菜单栏跟主题配色、正文不被栏遮（2026-12-19 srv 截图反馈）
+
+- 原顶/底栏 .ultraThinMaterial 灰毛玻璃覆盖正文，压米黄页突兀且
+  首尾行被遮。改：栏底取 effectiveBackground（自定义色/背景图时
+  为近似底）+ 0.5pt 分隔线（effectiveText 14%），栏内文字/图标/
+  滑杆 tint 取 effectiveText，次级文字取 effectiveText 65%（不用
+  theme.secondary：系统绿/棕在浅底对比偏弱）；纯黑夜间即黑底浅字，
+  六主题与自定义色对比度跟随正文。按钮不再用系统蓝；上下章到界
+  禁用变灰。正文上下章按钮同改 effectiveText。
+- 菜单改 safeAreaInset 占位：显示时正文视口上下内缩栏高，首行完整
+  露出、末行不被底栏压；隐藏恢复全屏，显隐带 0.2s 动画；正文原
+  固定 +56/+84 内边距改回 verticalMargin，图片页同理。页眉页脚
+  逻辑不变（仅菜单隐藏时显示）。
+- 右下 Aa 去掉 textformat.size 图标只留文字，与其它图标+文字按钮
+  等高。未编译，safeAreaInset 与翻页 transition/滚动锚点的配合
+  待 CI+真机销账。
+
+### D-36 设置页高密度排版（2026-12-19 srv 截图反馈）
+
+- Aa/TTS/设置/规则编辑/音色选择共用 DenseSettings.denseSettingsForm：
+  行内边距上下 4pt、左右 12pt，最小行高 34，正文字号降一档
+  subheadline、说明 caption2，控件 controlSize .small（开关/分段/
+  步进/按钮小尺寸），listSectionSpacing .compact，页边距压缩。
+- 并排压缩：预设标签与「存预设」同行横滚、字体选择与导入同行、
+  自定义背景/文字色同行、背景图相册/文件同行、页眉/页脚开关同行、
+  繁体/自动阅读同行；主题色板格高 44→34、间距 12→8；音色行
+  名称+语言性别压一行；滑杆行标签/数值列收窄；说明文案缩短。
+- 目标同屏可见项约 1.5 倍，不删设置项、不改功能与数据。未编译，
+  listRowInsets 对整 Form 的传播与 controlSize 对滑杆/开关的实际
+  压缩量待 CI+真机销账。
+
+### D-37 阅读页菜单按钮失效根因与固定层级（2026-12-19 srv 截图反馈）
+
+- 根因：已装 0.6.0 阅读页 ZStack 中正文 `.zIndex(Double(pageToken))`，
+  pageToken 每翻一页递增，上下菜单栏无 zIndex（默认 0）；翻几次后
+  正文层级压过菜单栏，截图中正文文字压在半透明栏上、按钮点击被
+  正文层截走，与机制一致。
+- 修法：层级固定化——正文 0、翻页动画中新页 1（盖旧页）、页眉
+  页脚与菜单栏 2、亮度遮罩 3 且 allowsHitTesting(false)；
+  pageToken 改动画期间置 1、动画毕归零，绝不递增累积。菜单栏移出
+  正文子树为 ZStack 兄弟层（VStack 顶/底对齐，中部 Spacer 不截
+  点击），正文改以菜单栏实测等高 Color.clear 占位 safeAreaInset
+  内缩，保持 D-35 首行/末行不被遮语义。手势论证：SpatialTap/
+  Drag 均挂 ScrollView，菜单栏在其 frame 之外且层级更高，
+  transition 新旧正文副本 z 序均 ≤1，不可能截走栏上点击。
+- 全仓扫描：递增 zIndex 仅此一处；其余 overlay 为主题色板/标签
+  描边/栏分隔线，不盖按钮。未编译，真机复验点：连翻多页后点
+  目录/Aa/上下章/返回/朗读/进度滑杆，均应立即生效且正文不压栏。
+
+### D-38 Aa 阅读设置改悬浮面板（2026-12-19 srv 原话「把改阅读设置成悬浮的，阅读设置不要挡文字界面。改到设置时实时可看到变化」）
+
+- Aa 不再 .sheet 全屏表单：阅读页内底部悬浮卡片，主题
+  effectiveBackground 97% 不透明底 + 圆角 20 + 阴影，默认高
+  屏高 45%，顶部拖拽条上下拖调高（120–85% 屏高），拖到
+  <180 或快速下甩松手收起，标题+关闭按钮，弹簧动画滑入滑出。
+  卡片外无遮罩，正文全屏铺在面板后可见；面板打开时上下菜单栏
+  隐藏（占位同步撤掉）、关闭恢复，页眉页脚照常显示且页脚抬到
+  面板上方。层级并入 D-37 固定体系：面板 z4 在菜单栏 2 与
+  亮度遮罩 3 之上，调亮度时面板不被压暗、正文变暗当场可见。
+- 手势：点按/滑动仍挂正文 ScrollView，卡片 frame 之外不截；
+  面板打开时面板外左右点按照常翻页、中央点按收起面板（非点按
+  模式面板外点按只收面板）；面板内滚动/拖拽只落在卡片上不触发
+  翻页。AaView 去 NavigationStack/完成按钮/presentationDetents
+  只剩表单本体（高密度 D-36 不变，scrollContentBackground 隐藏
+  露卡片主题底）；字体导入 fileImporter、背景图 PhotosPicker/
+  fileImporter、存预设/报错 alert 均从面板内视图呈现，预设与
+  每书独立设置逻辑不动。面板每次打开重建 AaView，draft 从
+  store 现读。
+- 实时生效核查：draft onChange 写回 store.settingsResolver
+  (@Published)，ReaderView settings 计算属性随之重渲染——字体/
+  字重/字号/字距/行距/段距/空行/缩进/对齐/边距/主题/自定义色/
+  亮度/夜间/背景图与不透明度/页眉页脚/进度样式/繁体/翻页模式/
+  点按区/翻页动画均逐项核到正文读取处，即时反映。发现一处此前
+  未接线：autoScrollSpeed 从未被读（自动阅读定时器写死 2 秒/
+  段），改 .task(id: 开关+速度) 循环，间隔 60/速度秒夹
+  0.5–6 秒（默认 30 → 2 秒与旧行为一致），改速度即时变速。
+- 未编译（本地无工具链）。风险点：frame(maxHeight:.infinity,
+  alignment:.bottom) 空区点击是否穿透到正文、Form 在卡片内
+  高度/滚动与拖拽条手势冲突、fileImporter/PhotosPicker 从非
+  sheet 层级呈现、纯黑主题下表单白行与 section 头对比。真机
+  复验点：开面板正文上半可见，拖字号/行距/主题正文当场变；
+  面板外左右点按翻页、滚动正文、中央点按收起且菜单栏回来；
+  拖拽条调高/下甩收起；面板内滚表单不翻页；导入字体/选背景图
+  picker 正常弹出；自动阅读改速度当场变速。
+
+### D-39 设置页紧凑化与真实数据行（2026-12-19 srv 截图问「这里能优化一下吗」）
+
+- 截图问题：页面稀疏大片空白、格式支持整段文字占半屏、版本行
+  硬编码「0.6.0（第六波，本地未出包）」已过时、深色 sheet 与浅色
+  首页不一致（D-33 根视图锁定浅色后设置页同为浅色，已核实
+  preferredColorScheme 全仓仅根视图一处）。
+- 格式支持改标签：可导入 16 格式小胶囊标签 FlowLayout 换行
+  （复用关键词标签云布局）；部分支持与 DRM/OCR 说明合并缩为
+  一段 caption2 小字，限制信息不删。
+- 版本从 Bundle 读 CFBundleShortVersionString + CFBundleVersion
+  显示，不再硬编码文案，出包自动正确。
+- 新增数据行：「数据与关于」区书库本数+占用（LibraryStore
+  .libraryDiskBytes 递归 Books 目录，原书+章节缓存+页面图）、
+  朗读音频缓存个数+占用+清除按钮（复用 TTSAudioCache.stats/
+  clearAll，与 TTS 页同源）、导入字体数；沙盒/Keychain 说明
+  保留一句。统计 onAppear 现算，清除后即时刷新。
+- Azure 区入口/后台播放/睡眠定时保留，高密度 D-36 不变；
+  全页三区约 11 行，常规屏高一屏装下不滚动。
+- 未编译（本地无工具链）。风险点：FlowLayout 在 Form 行内
+  高度计算、书库大时递归统计耗时（onAppear 主线程）。真机
+  复验点：设置页浅色与首页一致、一屏看全、版本与包一致、
+  缓存清除后占用归零、书库占用与实际大致相符。
+
+### D-40 后台播放接线与锁屏控制（2026-12-19 srv 报告 LS 容器内切后台音频暂停）
+
+- 已核实：project.yml 已声明 UIBackgroundModes audio、会话
+  .playback/.spokenAudio 并 setActive、无进后台暂停逻辑；但设置
+  「后台播放」backgroundPlayback 从未被读取（死设置）。客应用在
+  LS 宿主进程内运行时其 Info.plist 后台模式不生效，后台持续
+  取决于宿主保活；宿主被系统挂起则本仓代码不运行、救不了，
+  需 srv 侧信息判别（宿主保活状态等），不在本仓猜修。
+- 本仓接线：App scenePhase 进 .background 时按开关处理——关=
+  自动暂停，开=不暂停；设置页文案按实际行为改并注明容器内
+  取决于宿主保活。暂停改 pauseRequested 机制：合成中暂停也
+  生效（播前挂起等 resume），此前合成中点暂停会被下一句
+  播放覆盖。
+- 锁屏/控制中心：MPNowPlayingInfoCenter 显示书名（试听为
+  「音色试听」）/章名/句进度（总句数作时长、当前句作已播）/
+  播放速率，停止/播完/失败清除；MPRemoteCommandCenter 注册
+  播放/暂停/切换/上下句，跳句经 pendingJump 由播放循环消费，
+  暂停态跳句后仍暂停。
+- 音频中断：interruptionNotification 开始时若在播则暂停记账，
+  结束且系统 shouldResume 且此前在播则重激活会话续播；
+  用户手动暂停不被中断结束擅自续播。
+- 死开关全仓扫描（设置字段逐个查读取处）：仅 backgroundPlayback
+  一处真死开关，已接线。顺带查出段落档/标题档停顿此前只进
+  音频缓存键、逐句管线从未生效（SSML build 的 break 只在
+  整段合成路径，播放器走 buildSentence）：playChapter 改逐段
+  过滤切句，标题末句/段末句后经 pauseOverrides 用标题档/
+  段落档停顿。ReaderSettings.margin 为旧 JSON 兼容字段
+  （horizontalMargin 跟随），非 UI 开关，保留。其余阅读/TTS/
+  书架设置均有读取处。
+- 未编译（本地无工具链）。风险点：MediaPlayer 远程命令在
+  容器宿主进程内的注册归属、Now Playing 与宿主自身音频的
+  冲突、scenePhase 在容器内的投递。真机复验点：独立安装
+  锁屏见书名章名且可暂停/上下句；关后台播放切后台即停、
+  开则继续；来电中断后自动续播；段落/标题停顿可闻。
 
 ## 待 srv 定
 
