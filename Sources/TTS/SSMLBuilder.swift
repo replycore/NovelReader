@@ -23,22 +23,41 @@ enum SSMLBuilder {
         // Azure 无独立省略号 silence 类型：句间档取 sentence/ellipsis 较大值近似（D-06）
         let sentenceMs = max(p.sentence, p.ellipsis)
         var body = ""
+        // 自然听书开时段落/标题停顿由播放器段间间隔执行，
+        // SSML 内不再写 break 防重复叠加（D-45）
+        let useBreaks = !settings.prosody.enabled
         if let title, !title.isEmpty {
             body += escapeXML(title)
-            body += "<break time=\"\(p.title)ms\"/>"
+            if useBreaks { body += "<break time=\"\(p.title)ms\"/>" }
         }
         for (i, paragraph) in paragraphs.enumerated() where !paragraph.isEmpty {
-            if i > 0 { body += "<break time=\"\(p.paragraph)ms\"/>" }
+            if i > 0, useBreaks { body += "<break time=\"\(p.paragraph)ms\"/>" }
             body += escapeXML(paragraph)
+        }
+        // 自然听书（D-45）：Manual 用计算值 exact silence 且句间
+        // 置 0（句间停顿由播放器间隔执行，防重复叠加）；
+        // Hybrid/Native 省略 silence 保留引擎原生韵律；
+        // 自然听书关走旧六档。
+        let silence: String
+        if let values = ProsodyController.ssmlSilenceValues(
+            settings: settings.prosody) {
+            silence = values.sorted { $0.key < $1.key }
+                .map { "<mstts:silence type=\"\($0.key)\" value=\"\($0.value)ms\"/>" }
+                .joined()
+        } else if ProsodyController.omitsSSMLSilence(settings: settings.prosody) {
+            silence = ""
+        } else {
+            silence = """
+            <mstts:silence type="Comma-exact" value="\(p.comma)ms"/>\
+            <mstts:silence type="Enumerationcomma-exact" value="\(p.comma)ms"/>\
+            <mstts:silence type="Semicolon-exact" value="\(p.semicolon)ms"/>\
+            <mstts:silence type="Sentenceboundary-exact" value="\(sentenceMs)ms"/>
+            """
         }
         return """
         <speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" \
         xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="zh-CN">\
-        <voice name="\(settings.effectiveVoice)">\
-        <mstts:silence type="Comma-exact" value="\(p.comma)ms"/>\
-        <mstts:silence type="Enumerationcomma-exact" value="\(p.comma)ms"/>\
-        <mstts:silence type="Semicolon-exact" value="\(p.semicolon)ms"/>\
-        <mstts:silence type="Sentenceboundary-exact" value="\(sentenceMs)ms"/>\
+        <voice name="\(settings.effectiveVoice)">\(silence)\
         <prosody rate="\(percent(settings.rate))" pitch="\(percent(settings.pitch))">\
         \(body)</prosody></voice></speak>
         """

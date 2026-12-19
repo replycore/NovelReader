@@ -28,6 +28,10 @@ struct TTSView: View {
     @State private var showResetConfirm = false
     @State private var showNRSImporter = false
     @State private var nrsMessage: String?
+    /// 加密 .itts 待输口令：数据只留内存，口令用完即清不落盘（D-44）
+    @State private var pendingITTS: (data: Data, fileName: String)?
+    @State private var ittsPasswordDraft = ""
+    @State private var ittsPasswordHint: String?
 
     private var testResult: FilterPipeline.Result {
         FilterPipeline.apply(testText, rules: store.filterRules)
@@ -50,6 +54,7 @@ struct TTSView: View {
                 cacheSection
                 filterSection
                 testSection
+                prosodySection
                 pauseSection
                 if store.ttsSettings.engine == .azure {
                     ssmlSection
@@ -60,7 +65,7 @@ struct TTSView: View {
                     } label: {
                         Label("恢复默认", systemImage: "arrow.counterclockwise")
                     }
-                    Text("语速/音调/六档停顿/提前缓存/音频保留/睡眠定时/后台播放回默认；区域、音色、引擎选择、密钥与关键词过滤不动。")
+                    Text("语速/音调/六档停顿/自然听书/提前缓存/音频保留/睡眠定时/后台播放回默认；区域、音色、引擎选择、密钥与关键词过滤不动。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -83,6 +88,20 @@ struct TTSView: View {
                 Button("好", role: .cancel) {}
             } message: {
                 Text(nrsMessage ?? "")
+            }
+            .alert("输入 .itts 口令", isPresented: Binding(
+                get: { pendingITTS != nil },
+                set: { if !$0 { pendingITTS = nil; ittsPasswordDraft = "" } })) {
+                SecureField("口令", text: $ittsPasswordDraft)
+                Button("导入") { importPendingITTS() }
+                Button("取消", role: .cancel) {
+                    pendingITTS = nil
+                    ittsPasswordDraft = ""
+                    ittsPasswordHint = nil
+                }
+            } message: {
+                Text(ittsPasswordHint
+                     ?? "此听书配置已加密，输入导出时设置的口令。口令只用于本次解密，不保存。")
             }
             .sheet(item: $editingRule) { rule in
                 RuleEditView(rule: rule) { updated in
@@ -168,9 +187,11 @@ struct TTSView: View {
 
     // MARK: - 引擎选择（D-43）
 
-    /// .nrs 无系统 UTType，按扩展名构造；同收 .json
+    /// .nrs/.itts 无系统 UTType，按扩展名构造；同收 .json 与 zip
     private static var nrsImportTypes: [UTType] {
-        [UTType(filenameExtension: "nrs") ?? .data, .json, .plainText]
+        [UTType(filenameExtension: "nrs") ?? .data,
+         UTType(filenameExtension: "itts") ?? .data,
+         .json, .zip, .plainText]
     }
 
     @ViewBuilder
@@ -197,9 +218,9 @@ struct TTSView: View {
             Button {
                 showNRSImporter = true
             } label: {
-                Label("导入听书配置（.nrs）", systemImage: "square.and.arrow.down")
+                Label("导入听书配置（.nrs/.itts）", systemImage: "square.and.arrow.down")
             }
-            Text("兼容爱阅记在线语音库配置：导入后点选为当前引擎，过滤/停顿/提前缓存照常生效；语速音调由配置自身参数决定。")
+            Text("兼容爱阅记在线语音库配置（.nrs JSON / .itts 加密包，加密包导入时输口令）：导入后点选为当前引擎，过滤/停顿/提前缓存照常生效；语速音调由配置自身参数决定。")
                 .font(.caption2).foregroundStyle(.secondary)
             if store.ttsSettings.engine == .nrs {
                 HStack {
@@ -254,17 +275,56 @@ struct TTSView: View {
         case .success(let url):
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let data: Data
             do {
-                let data = try Data(contentsOf: url)
-                let imported = try store.importNRSConfigs(
-                    data: data, sourceFileName: url.lastPathComponent)
-                nrsMessage = "已导入 \(imported.count) 个听书配置："
-                    + imported.map(\.name).joined(separator: "、")
-                    + "。点选即可设为当前引擎。"
+                data = try Data(contentsOf: url)
+            } catch {
+                nrsMessage = "导入失败：\(error.localizedDescription)"
+                return
+            }
+            do {
+                try performImport(data: data, fileName: url.lastPathComponent,
+                                  password: nil)
+            } catch ITTSArchiveError.passwordRequired {
+                // 加密 .itts：留数据在内存，弹口令框（D-44）
+                pendingITTS = (data: data, fileName: url.lastPathComponent)
+                ittsPasswordHint = nil
             } catch {
                 nrsMessage = "导入失败：\(error.localizedDescription)"
             }
         }
+    }
+
+    private func importPendingITTS() {
+        guard let pending = pendingITTS else { return }
+        let password = ittsPasswordDraft
+        ittsPasswordDraft = ""
+        do {
+            try performImport(data: pending.data, fileName: pending.fileName,
+                              password: password)
+            pendingITTS = nil
+            ittsPasswordHint = nil
+        } catch ITTSArchiveError.wrongPassword {
+            // 口令错：保留待导入数据，提示后可重试
+            ittsPasswordHint = "口令不对，请核对后重试。口令只用于本次解密，不保存。"
+            // alert 已随按钮关闭，重新呈现
+            let retry = pending
+            pendingITTS = nil
+            DispatchQueue.main.async { pendingITTS = retry }
+        } catch {
+            pendingITTS = nil
+            ittsPasswordHint = nil
+            nrsMessage = "导入失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func performImport(data: Data, fileName: String,
+                               password: String?) throws {
+        let imported = try store.importNRSConfigs(
+            data: data, sourceFileName: fileName, password: password)
+        nrsMessage = "已导入 \(imported.count) 个听书配置："
+            + imported.map(\.name).joined(separator: "、")
+            + "。点选即可设为当前引擎。"
     }
 
     // MARK: - Azure 配置
@@ -575,10 +635,44 @@ struct TTSView: View {
         }
     }
 
+    // MARK: - 自然听书（D-45）
+
+    private var prosodySection: some View {
+        Section("自然听书") {
+            Toggle("自然听书模式", isOn: $store.ttsSettings.prosody.enabled)
+            if store.ttsSettings.prosody.enabled {
+                Picker("朗读风格", selection: $store.ttsSettings.prosody.style) {
+                    ForEach(ProsodyStyle.allCases) { style in
+                        Text(style.rawValue).tag(style)
+                    }
+                }
+                Picker("停顿策略", selection: $store.ttsSettings.prosody.strategy) {
+                    ForEach(ProsodyStrategy.allCases) { strategy in
+                        Text(strategy.rawValue).tag(strategy)
+                    }
+                }
+                Picker("停顿强度", selection: $store.ttsSettings.prosody.intensity) {
+                    ForEach(PauseIntensity.allCases) { intensity in
+                        Text(intensity.rawValue).tag(intensity)
+                    }
+                }
+                pauseRow("段落停顿", value: $store.ttsSettings.prosody.paragraphPause)
+                pauseRow("对话停顿", value: $store.ttsSettings.prosody.dialoguePause)
+                pauseRow("章节停顿", value: $store.ttsSettings.prosody.chapterPause)
+                Text("Hybrid 只补段落/场景/对话/章节边界，句内标点交引擎原生韵律；Manual 系统全控（Azure 句内 exact silence、句间播放器间隔，导入引擎全靠分段间隔）；Native 不加额外停顿。引擎原生停顿无法精确测量，配置值是插入目标不保证实际总静音等值。章节停顿在章节结束/切换时生效。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else {
+                Text("关时按下方六档停顿时长逐句朗读（原有行为）。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     // MARK: - 停顿
 
     private var pauseSection: some View {
-        Section("停顿时长") {
+        Section(store.ttsSettings.prosody.enabled
+                ? "停顿时长（自然听书关时生效）" : "停顿时长") {
             pauseRow("逗号 / 顿号", value: $store.ttsSettings.pauses.comma)
             pauseRow("分号 / 冒号", value: $store.ttsSettings.pauses.semicolon)
             pauseRow("句间", value: $store.ttsSettings.pauses.sentence)

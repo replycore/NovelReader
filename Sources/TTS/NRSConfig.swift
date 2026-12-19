@@ -8,8 +8,8 @@ import Foundation
 /// {forGetMethod:1=GET/0=POST, processType, url, params:{text:"%@"},
 /// parser:{playData:"ResponseData"}, httpConfigs:{useCookies, headers}}。
 /// 文本占位符 %@；多步时前步 parser 提取字段供后步参数引用。
-/// .nrs 若为包装格式（zip/plist）需真实样本再补：解析层做 JSON
-/// 直读 + 数组 + 顶层包装键探测，探测不到明确报错请用户发样本。
+/// 解析层做 JSON 直读 + 数组 + 顶层包装键探测；zip 容器
+/// （.itts）由 ITTSArchive 先取包内 configs.json 再进来（D-44）。
 
 /// params 值保真：字符串/数字/布尔（POST JSON 体时不全变字符串）
 enum NRSValue: Codable, Equatable {

@@ -271,11 +271,18 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    /// 导入 .nrs/.json：解析后同 ID 覆盖、新增追加；返回导入的配置。
-    /// 导入不自动切换引擎，由用户在列表里选中（防误触换引擎）。
+    /// 导入 .nrs/.json/.itts：zip 容器（.itts）先取包内
+    /// configs.json（加密包需口令，D-44），再按 JxdAdvCustomTTS
+    /// 解析；同 ID 覆盖、新增追加。导入不自动切换引擎，
+    /// 由用户在列表里选中（防误触换引擎）。口令只透传解密，
+    /// 不落盘。
     @discardableResult
-    func importNRSConfigs(data: Data, sourceFileName: String?) throws -> [NRSConfig] {
-        let imported = try NRSConfigParser.parse(data: data,
+    func importNRSConfigs(data: Data, sourceFileName: String?,
+                          password: String? = nil) throws -> [NRSConfig] {
+        let jsonData = ITTSArchive.isZip(data)
+            ? try ITTSArchive.extractConfigJSON(data: data, password: password)
+            : data
+        let imported = try NRSConfigParser.parse(data: jsonData,
                                                  sourceFileName: sourceFileName)
         var merged = nrsConfigs
         for config in imported {

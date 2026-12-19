@@ -698,16 +698,35 @@ struct ReaderView: View {
         guard let chapter, !chapter.paragraphs.isEmpty else { return }
         var sentences: [String] = []
         var pauseOverrides: [Int: Int] = [:]
-        let segments = [chapter.title] + chapter.paragraphs
-        for (segmentIndex, segment) in segments.enumerated() {
-            let filtered = FilterPipeline.apply(segment, rules: store.filterRules).text
-            let segmentSentences = filtered.components(separatedBy: "\n")
-                .flatMap { SentenceSplitter.split($0) }
-            guard !segmentSentences.isEmpty else { continue }
-            sentences.append(contentsOf: segmentSentences)
-            pauseOverrides[sentences.count - 1] = segmentIndex == 0
-                ? store.ttsSettings.pauses.title
-                : store.ttsSettings.pauses.paragraph
+        if store.ttsSettings.prosody.enabled {
+            // 自然听书（D-45）：逐段过滤（不改原文）后交韵律引擎
+            // 分段并计算段后停顿，播放器按计算值静音间隔
+            let filteredTitle = FilterPipeline.apply(
+                chapter.title, rules: store.filterRules).text
+            let filteredParagraphs = chapter.paragraphs.map {
+                FilterPipeline.apply($0, rules: store.filterRules).text
+            }
+            let plan = ProsodyController.plan(
+                title: filteredTitle, paragraphs: filteredParagraphs,
+                settings: store.ttsSettings.prosody,
+                capabilities: TTSProviderCapabilities.forEngine(
+                    store.ttsSettings.engine))
+            sentences = plan.map(\.text)
+            for (index, segment) in plan.enumerated() {
+                pauseOverrides[index] = segment.pauseAfterMs
+            }
+        } else {
+            let segments = [chapter.title] + chapter.paragraphs
+            for (segmentIndex, segment) in segments.enumerated() {
+                let filtered = FilterPipeline.apply(segment, rules: store.filterRules).text
+                let segmentSentences = filtered.components(separatedBy: "\n")
+                    .flatMap { SentenceSplitter.split($0) }
+                guard !segmentSentences.isEmpty else { continue }
+                sentences.append(contentsOf: segmentSentences)
+                pauseOverrides[sentences.count - 1] = segmentIndex == 0
+                    ? store.ttsSettings.pauses.title
+                    : store.ttsSettings.pauses.paragraph
+            }
         }
         ttsPlayer.play(sentences: sentences, settings: store.ttsSettings,
                        title: book.title, chapterTitle: chapter.title,

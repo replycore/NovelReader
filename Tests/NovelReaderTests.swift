@@ -88,6 +88,7 @@ final class NovelReaderTests: XCTestCase {
 
     func testSSMLPausesAndProsody() {
         var settings = TTSSettings()
+        settings.prosody.enabled = false // 旧六档路径（D-45 自然听书关）
         settings.rate = 20
         settings.pitch = -10
         let ssml = SSMLBuilder.build(title: "第一章", paragraphs: ["灯还亮着，他说。"],
@@ -104,9 +105,11 @@ final class NovelReaderTests: XCTestCase {
     }
 
     func testSSMLParagraphBreakAndEscaping() {
+        var legacy = TTSSettings()
+        legacy.prosody.enabled = false
         let ssml = SSMLBuilder.build(title: nil,
                                      paragraphs: ["A & B <测试>", "第二段 \"引号\""],
-                                     settings: TTSSettings())
+                                     settings: legacy)
         XCTAssertTrue(ssml.contains("A &amp; B &lt;测试&gt;"))
         XCTAssertTrue(ssml.contains("&quot;引号&quot;"))
         XCTAssertTrue(ssml.contains("<break time=\"500ms\"/>"))

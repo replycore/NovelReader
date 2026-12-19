@@ -246,6 +246,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             || newSettings.engine != settings.engine
             || newSettings.nrsConfigID != settings.nrsConfigID
             || nrsConfig?.fingerprint != self.nrsConfig?.fingerprint
+            || newSettings.prosody.fingerprint != settings.prosody.fingerprint
         settings = newSettings
         self.nrsConfig = nrsConfig
         guard isActive else { return }

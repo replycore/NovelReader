@@ -33,9 +33,11 @@ enum TTSAudioCache {
 
     static func key(text: String, settings: TTSSettings,
                     engineFingerprint: String = "azure") -> String {
+        // 韵律指纹进引擎段（D-45）：Manual 的 SSML silence 改变
+        // 音频本身，策略/风格/强度变化必须换键防串音
         key(text: text, voice: settings.effectiveVoice,
             rate: settings.rate, pitch: settings.pitch, pauses: settings.pauses,
-            engine: engineFingerprint)
+            engine: engineFingerprint + "|prosody:" + settings.prosody.fingerprint)
     }
 
     /// 过期判定：最后访问距今超过保留天数即过期（恰好等于保留）；

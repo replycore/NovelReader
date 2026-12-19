@@ -321,6 +321,9 @@ struct TTSSettings: Codable, Equatable {
     var preCacheChars: Int = 1000
     /// 已播放音频落盘保留天数 0...90（第六波追加）；0 = 不保留已播缓存
     var audioCacheDays: Int = 7
+    /// 自然听书韵律（D-45）：独立开关/风格/策略/强度/边界停顿，
+    /// 旧 JSON 无此字段取默认（开+小说+Hybrid+自然）
+    var prosody = ProsodySettings()
 
     /// 恢复默认（D-41）：语速/音调/停顿/缓存/睡眠/后台回默认；
     /// 区域、音色与引擎选择保留（密钥不在本结构、过滤规则独立，均不动）
@@ -331,6 +334,7 @@ struct TTSSettings: Codable, Equatable {
         sleepMinutes = d.sleepMinutes
         preCacheChars = d.preCacheChars
         audioCacheDays = d.audioCacheDays
+        prosody = d.prosody
     }
 
     var effectiveVoice: String {
@@ -347,7 +351,7 @@ struct TTSSettings: Codable, Equatable {
     init() {}
     private enum CodingKeys: String, CodingKey {
         case engine, nrsConfigID, region, voice, customVoiceName, rate, pitch, pauses
-        case backgroundPlayback, sleepMinutes, preCacheChars, audioCacheDays
+        case backgroundPlayback, sleepMinutes, preCacheChars, audioCacheDays, prosody
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -366,6 +370,8 @@ struct TTSSettings: Codable, Equatable {
                                 ?? d.preCacheChars, 0), 10000)
         audioCacheDays = min(max(try c.decodeIfPresent(Int.self, forKey: .audioCacheDays)
                                  ?? d.audioCacheDays, 0), 90)
+        prosody = try c.decodeIfPresent(ProsodySettings.self, forKey: .prosody)
+            ?? d.prosody
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -381,6 +387,7 @@ struct TTSSettings: Codable, Equatable {
         try c.encode(sleepMinutes, forKey: .sleepMinutes)
         try c.encode(preCacheChars, forKey: .preCacheChars)
         try c.encode(audioCacheDays, forKey: .audioCacheDays)
+        try c.encode(prosody, forKey: .prosody)
     }
 }
 
