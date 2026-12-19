@@ -3,5 +3,7 @@ DerivedData/
 .build/
 *.xcworkspace
 xcuserdata/
+dist/
+build/
 __pycache__/
 *.pyc
