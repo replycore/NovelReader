@@ -92,12 +92,12 @@ final class NovelReaderTests: XCTestCase {
         settings.pitch = -10
         let ssml = SSMLBuilder.build(title: "第一章", paragraphs: ["灯还亮着，他说。"],
                                      settings: settings)
-        XCTAssertTrue(ssml.contains("Comma-exact\" value=\"200ms\""))
-        XCTAssertTrue(ssml.contains("Enumerationcomma-exact\" value=\"200ms\""))
-        XCTAssertTrue(ssml.contains("Semicolon-exact\" value=\"300ms\""))
-        // 句间取 sentence(500)/ellipsis(600) 较大值
-        XCTAssertTrue(ssml.contains("Sentenceboundary-exact\" value=\"600ms\""))
-        XCTAssertTrue(ssml.contains("<break time=\"800ms\"/>"))
+        XCTAssertTrue(ssml.contains("Comma-exact\" value=\"100ms\""))
+        XCTAssertTrue(ssml.contains("Enumerationcomma-exact\" value=\"100ms\""))
+        XCTAssertTrue(ssml.contains("Semicolon-exact\" value=\"150ms\""))
+        // 句间取 sentence(250)/ellipsis(300) 较大值
+        XCTAssertTrue(ssml.contains("Sentenceboundary-exact\" value=\"300ms\""))
+        XCTAssertTrue(ssml.contains("<break time=\"400ms\"/>"))
         XCTAssertTrue(ssml.contains("rate=\"+20%\""))
         XCTAssertTrue(ssml.contains("pitch=\"-10%\""))
         XCTAssertTrue(ssml.contains("zh-CN-XiaoxiaoNeural"))
@@ -109,7 +109,7 @@ final class NovelReaderTests: XCTestCase {
                                      settings: TTSSettings())
         XCTAssertTrue(ssml.contains("A &amp; B &lt;测试&gt;"))
         XCTAssertTrue(ssml.contains("&quot;引号&quot;"))
-        XCTAssertTrue(ssml.contains("<break time=\"1000ms\"/>"))
+        XCTAssertTrue(ssml.contains("<break time=\"500ms\"/>"))
         XCTAssertFalse(ssml.contains("<测试>"))
     }
 

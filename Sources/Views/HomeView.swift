@@ -19,11 +19,53 @@ struct HomeView: View {
     }
 
     private var filteredBooks: [Book] {
-        store.books.filter { book in
+        let filtered = store.books.filter { book in
             (selectedFormat == nil || book.format == selectedFormat)
                 && (searchText.isEmpty
                     || book.title.localizedCaseInsensitiveContains(searchText)
                     || book.author.localizedCaseInsensitiveContains(searchText))
+        }
+        switch store.shelfSettings.sort {
+        case .recent:
+            return filtered.sorted {
+                ($0.lastReadAt ?? .distantPast) > ($1.lastReadAt ?? .distantPast)
+            }
+        case .title:
+            return filtered.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .added:
+            return filtered.sorted { $0.addedAt > $1.addedAt }
+        }
+    }
+
+    /// 书架自定义工具行（第六波）：布局/排序/封面大小，持久化
+    private var shelfToolbar: some View {
+        HStack(spacing: 14) {
+            Picker("布局", selection: $store.shelfSettings.layout) {
+                Image(systemName: "square.grid.2x2").tag(ShelfLayout.grid)
+                Image(systemName: "list.bullet").tag(ShelfLayout.list)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 110)
+            Menu {
+                Picker("排序", selection: $store.shelfSettings.sort) {
+                    ForEach(ShelfSort.allCases) { Text($0.rawValue).tag($0) }
+                }
+            } label: {
+                Label(store.shelfSettings.sort.rawValue, systemImage: "arrow.up.arrow.down")
+                    .font(.subheadline)
+            }
+            if store.shelfSettings.layout == .grid {
+                Menu {
+                    Picker("封面大小", selection: $store.shelfSettings.coverSize) {
+                        ForEach(CoverSize.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                } label: {
+                    Label("封面\(store.shelfSettings.coverSize.rawValue)",
+                          systemImage: "rectangle.on.rectangle")
+                        .font(.subheadline)
+                }
+            }
+            Spacer()
         }
     }
 
@@ -37,6 +79,7 @@ struct HomeView: View {
                     }
                     statsRow
                     formatChips
+                    shelfToolbar
                     bookshelf
                 }
                 .padding(.horizontal, 18)
@@ -166,12 +209,49 @@ struct HomeView: View {
             .padding(.top, 30)
         } else if filteredBooks.isEmpty {
             Text("没有符合条件的书").foregroundStyle(.secondary).padding(.top, 20)
+        } else if store.shelfSettings.layout == .list {
+            LazyVStack(spacing: 12) {
+                ForEach(filteredBooks) { book in
+                    NavigationLink { ReaderView(book: book) } label: {
+                        HStack(spacing: 12) {
+                            CoverView(book: book, width: 44, height: 62)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(book.title).font(.subheadline).lineLimit(1)
+                                    .foregroundStyle(.primary)
+                                Text(book.author.isEmpty ? book.formatLabel
+                                     : "\(book.author) · \(book.formatLabel)")
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                if book.progress > 0 {
+                                    ProgressView(value: book.progress)
+                                        .tint(Color(red: 0.13, green: 0.42, blue: 0.33))
+                                }
+                            }
+                            Spacer()
+                            if book.progress > 0 {
+                                Text("\(Int(book.progress * 100))%")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(10)
+                        .background(Color.white.opacity(0.75),
+                                    in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button(role: .destructive) { store.delete(book) } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+                }
+            }
         } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 16)], spacing: 20) {
+            let cover = store.shelfSettings.coverSize
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: cover.width), spacing: 16)],
+                      spacing: 20) {
                 ForEach(filteredBooks) { book in
                     NavigationLink { ReaderView(book: book) } label: {
                         VStack(alignment: .leading, spacing: 6) {
-                            CoverView(book: book, width: 96, height: 134)
+                            CoverView(book: book, width: cover.width, height: cover.height)
                             Text(book.title).font(.subheadline).lineLimit(2)
                                 .foregroundStyle(.primary)
                             HStack(spacing: 4) {
@@ -186,7 +266,7 @@ struct HomeView: View {
                                 }
                             }
                         }
-                        .frame(width: 96, alignment: .leading)
+                        .frame(width: cover.width, alignment: .leading)
                     }
                     .buttonStyle(.plain)
                     .contextMenu {

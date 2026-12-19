@@ -34,7 +34,7 @@ enum SSMLBuilder {
         return """
         <speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" \
         xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="zh-CN">\
-        <voice name="\(settings.voice)">\
+        <voice name="\(settings.effectiveVoice)">\
         <mstts:silence type="Comma-exact" value="\(p.comma)ms"/>\
         <mstts:silence type="Enumerationcomma-exact" value="\(p.comma)ms"/>\
         <mstts:silence type="Semicolon-exact" value="\(p.semicolon)ms"/>\

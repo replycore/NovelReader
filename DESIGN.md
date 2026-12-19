@@ -271,6 +271,73 @@ eventual refinement 明确报错、16 位回绕未实测。Swift 未编译
 - 保持暂不支持：RAR 压缩条目、漫画型 UMD、DRM。
 - 设置页版本 0.5.0（第五波），格式说明同步分级。
 
+## 第六波决策（2026-12-19，srv「增强自定义功能」+「音色多支持一些」+「关键词过滤按动作分组」+「所有默认停顿时长减一半」）
+
+- D-26 自定义体系：ReaderSettings 扩字重/字间距/首行缩进/对齐（NSAttributedString
+  段落样式真两端对齐）/左右上下边距分开/段首空行；自定义背景与文字色存 hex
+  覆盖主题、选主题恢复；亮度用阅读页黑色遮罩（不改系统亮度，避免退出阅读页
+  残留与权限面）；夜间开关切纯黑并记 preNightThemeName 切回；背景图相册/文件
+  选图存 Documents/ReaderAssets 转 JPEG、透明度滑杆、可清除；字体导入 ttf/otf
+  存 Documents/Fonts，CTFontManagerRegisterFontsForURL(.process) 注册、启动重注册，
+  失败明确报错，删字体进程内无法注销（重启生效、引用回退内置）；页眉页脚开关+
+  内容（书名/章名/时间/进度/电量，电量开 batteryMonitoring）+进度样式；
+  翻页三模式（点按步进含点按区比例/上下滚动/左右滑动换章手势）；预设内置
+  护眼/夜间/大字 + 用户命名预设存取删；书架网格/列表、封面三档、排序三式
+  持久化；每本书独立设置（ReaderSettingsResolver 纯逻辑，开时复制全局为起点、
+  关保留独立值）。兼容：ReaderSettings/TTSSettings/SettingsBundle 全部
+  decodeIfPresent 容错，旧 margin 跟随 horizontalMargin，旧 settings.json
+  无 resolver/presets/shelf 字段可解码迁移。
+- D-27 Azure 音色：内置表 30 个（zh-CN 女 13/男 9 含云杰+辽宁晓北/陕西晓妮+
+  zh-HK 粤语 3+zh-TW 3），ID 2026-12-19 核实来源为微软官方语言/音色支持页
+  与神经容器镜像清单（learn.microsoft.com language-support /
+  speech-container-ntts）并多源交叉，核不实的不写；在其之上在线拉取
+  {region}.tts.speech.microsoft.com/cognitiveservices/voices/list 区域全集，
+  UserDefaults 按区域缓存，失败明确报错回退内置；音色选择可搜索列表按
+  语言/性别筛选；自定义音色名手动输入覆盖 SSML voice name
+  （effectiveVoice），旧存 voice id 不变；试听复用逐句合成管线，无密钥明确提示。
+- D-28 过滤按动作分组：删除/替换/跳过整句/改读固定序，组标题启用数/总数，
+  组内开关/左滑删/点按编辑；每组底部内联添加行（关键词+替换/读音+正则小开关，
+  回车或点添加即建该动作规则并清空可连加，不弹表单），空关键词/缺替换文本
+  轻提示，同组同词提示已存在不重复建；空组空态文案；测试区命中按动作分组。
+  数据模型不变，旧规则按 action 自动归组。
+- D-29 默认停顿减半：逗号 100/分号 150/句间 250/省略号 300/段落 500/
+  标题后 400（ms），只改 PauseSettings 默认值，已保存用户设置不迁移覆盖。
+- D-30 提前缓存字符：TTSSettings.preCacheChars 默认 1000、范围 0–10000，
+  旧 JSON decodeIfPresent 兼容；播放管线按 PreCachePlanner 纯函数从当前句
+  向后整句预合成到已缓存未播字符达标，0 只合成当前句；推进持续补缓存、
+  已播句缓存淘汰；暂停保留缓存，停止/换章（新 play）全失效，音色/语速/
+  音调/区域变更经 updateSettings 失效内存缓存重补，过滤规则变更失效内存
+  缓存（规则完整生效在下次朗读）；并发合成上限 2 句防打爆 Azure 配额；
+  预合成失败记账、已缓存继续播，播到失败句重试一次仍失败明确报错不跳过。
+- D-31 翻页动画：ReaderSettings.pageAnimation（无/覆盖滑动/淡入淡出/
+  仿真卷曲，默认覆盖滑动，旧 JSON 兼容），Aa 面板可调；点按步进与左右
+  滑动换页/换章经 ReaderView.turnPage 播约 0.35s 动画（content 身份
+  章-段变化 + transition，覆盖新页滑入盖旧页、上一页反向，淡入交叉
+  淡化，卷曲为 rotation3D 绕左边缘+阴影近似、文案如实不宣称真纸张
+  物理），动画中防重复触发；上下滚动模式与自动滚动不播；朗读高亮与
+  进度不进页身份不受影响。
+- D-32 已播音频持久缓存：合成音频落盘 Application Support/TTSAudio
+  自管目录并排除备份（Caches 会被系统清、兑现不了保留天数；Documents
+  进用户文件与备份，故不用）；缓存键 SHA256（过滤后文本+音色+语速+
+  音调+六档停顿），同句重播/回退/重进章节命中直播不重复合成省配额，
+  提前缓存合成同样入盘；TTSSettings.audioCacheDays 默认 7、范围 0–90
+  （0 不保留：不读不写盘），旧 JSON 兼容；启动（LibraryStore init）与
+  天数变更时按最后访问时间（命中 touch 修改时间）清过期；TTSView 显示
+  占用文件数/大小与「立即清除缓存」。音色/语速/过滤文本变化自然换键，
+  旧文件靠过期回收。
+
+## 第六波范围清单（2026-12-19，本地未出包）
+
+- 新增：排版/颜色/亮度/夜间/背景图/字体导入/页眉页脚/翻页模式/预设/
+  书架自定义/每书独立设置；Azure 音色内置 30+在线拉取+自定义名+试听；
+  过滤规则按动作分组内联添加；追加提前缓存字符（默认 1000）、翻页动画
+  （默认覆盖滑动）、已播音频落盘缓存（默认保留 7 天）。版本 0.6.0
+  （第六波，本地未出包）。
+- Swift 未编译（本地无工具链）；新增 API 风险点：PhotosUI PhotosPickerItem
+  loadTransferable、CTFontManager 注册/描述符属性、ColorPicker 与
+  Color↔UIColor hex 往返、searchable、AttributedString(NSAttributedString)
+  段落样式，待 CI 编译+真机销账。
+
 ## 待 srv 定
 
 1. 产品名（暂定「书房」）与 bundle ID（暂定 `com.novelreader.app`）。

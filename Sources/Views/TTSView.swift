@@ -14,8 +14,15 @@ struct TTSView: View {
     @State private var keyDraft = ""
     @State private var hasSavedKey = Keychain.loadAzureKey() != nil
     @State private var testText = "桥洞里的灯还亮着，本章完，求推荐票。淼淼站在雾里，听见远处有钟声。"
-    @State private var showAddRule = false
     @State private var copied = false
+    @State private var showVoicePicker = false
+    @State private var editingRule: FilterRule?
+    @State private var inlineKeyword: [String: String] = [:]
+    @State private var inlineReplacement: [String: String] = [:]
+    @State private var inlineRegex: [String: Bool] = [:]
+    @State private var inlineHint: [String: String] = [:]
+    @State private var voiceMessage: String?
+    @State private var audioCacheStats = TTSAudioCache.stats()
 
     private var testResult: FilterPipeline.Result {
         FilterPipeline.apply(testText, rules: store.filterRules)
@@ -44,11 +51,29 @@ struct TTSView: View {
                     Button("完成") { dismiss() }
                 }
             }
-            .sheet(isPresented: $showAddRule) {
-                AddRuleView { rule in store.filterRules.append(rule) }
+            .sheet(isPresented: $showVoicePicker) { VoicePickerView() }
+            .sheet(item: $editingRule) { rule in
+                RuleEditView(rule: rule) { updated in
+                    if let i = store.filterRules.firstIndex(where: { $0.id == updated.id }) {
+                        store.filterRules[i] = updated
+                    }
+                }
             }
         }
         .presentationDetents([.large])
+        .onChange(of: store.ttsSettings) { _, newValue in
+            // 音色/语速/音调/区域变更失效已缓存音频；缓存字符数变更按新目标补齐
+            ttsPlayer.updateSettings(newValue)
+        }
+        .onChange(of: store.filterRules) { _, _ in
+            ttsPlayer.invalidateCache()
+        }
+        .onChange(of: store.ttsSettings.audioCacheDays) { _, days in
+            // 保留天数变更立即按新天数清理（0 = 清全部）
+            TTSAudioCache.prune(days: days)
+            audioCacheStats = TTSAudioCache.stats()
+        }
+        .onAppear { audioCacheStats = TTSAudioCache.stats() }
     }
 
     // MARK: - 播放
@@ -120,41 +145,218 @@ struct TTSView: View {
             Picker("区域", selection: $store.ttsSettings.region) {
                 ForEach(TTSSettings.regions, id: \.self) { Text($0).tag($0) }
             }
-            Picker("音色", selection: $store.ttsSettings.voice) {
-                ForEach(TTSSettings.voices, id: \.id) { voice in
-                    Text("\(voice.name)（\(voice.id)）").tag(voice.id)
+            Button {
+                showVoicePicker = true
+            } label: {
+                HStack {
+                    Text("音色")
+                    Spacer()
+                    Text(currentVoiceLabel).foregroundStyle(.secondary).lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.caption).foregroundStyle(.tertiary)
+                }
+            }
+            .foregroundStyle(.primary)
+            TextField("自定义音色名（高级，留空用所选）",
+                      text: $store.ttsSettings.customVoiceName)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .font(.caption)
+            HStack {
+                Button {
+                    previewVoice()
+                } label: {
+                    Label("试听", systemImage: "play.circle")
+                }
+                if let voiceMessage {
+                    Text(voiceMessage).font(.caption).foregroundStyle(.red)
                 }
             }
             sliderRow("语速", value: $store.ttsSettings.rate, range: -50...100, unit: "%")
             sliderRow("音调", value: $store.ttsSettings.pitch, range: -50...50, unit: "%")
+            preCacheRow
+            Text("播放时提前合成后面约 \(store.ttsSettings.preCacheChars) 字的音频，"
+                 + "断网或切后台更不容易卡；调大更费流量与 Azure 配额，"
+                 + "0 为关闭（只合成当前句）。")
+                .font(.caption).foregroundStyle(.secondary)
+            audioCacheRow
+            Text("已合成音频存本机，保留期内重播不重复合成、不耗配额；"
+                 + "超过天数未听自动清理，0 为不保留已播缓存。")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("缓存占用 \(audioCacheStats.count) 个文件 · "
+                     + ByteCountFormatter.string(
+                        fromByteCount: audioCacheStats.bytes, countStyle: .file))
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("立即清除缓存", role: .destructive) {
+                    TTSAudioCache.clearAll()
+                    audioCacheStats = TTSAudioCache.stats()
+                }
+                .font(.caption)
+                .disabled(audioCacheStats.count == 0)
+            }
         }
+    }
+
+    /// 已播音频保留天数：滑杆 + 步进，0 显示「不保留」
+    private var audioCacheRow: some View {
+        HStack {
+            Text("缓存保留").frame(width: 52, alignment: .leading)
+            Slider(value: Binding(
+                get: { Double(store.ttsSettings.audioCacheDays) },
+                set: { store.ttsSettings.audioCacheDays = Int($0) }),
+                in: 0...90, step: 1)
+            Stepper("", value: $store.ttsSettings.audioCacheDays,
+                    in: 0...90, step: 1)
+                .labelsHidden()
+            Text(store.ttsSettings.audioCacheDays == 0
+                 ? "不保留" : "\(store.ttsSettings.audioCacheDays)天")
+                .font(.caption).monospacedDigit()
+                .frame(width: 52, alignment: .trailing)
+        }
+    }
+
+    /// 提前缓存字符：滑杆 + 步进，0 显示「关闭」
+    private var preCacheRow: some View {
+        HStack {
+            Text("提前缓存").frame(width: 52, alignment: .leading)
+            Slider(value: Binding(
+                get: { Double(store.ttsSettings.preCacheChars) },
+                set: { store.ttsSettings.preCacheChars = Int($0) }),
+                in: 0...10000, step: 100)
+            Stepper("", value: $store.ttsSettings.preCacheChars,
+                    in: 0...10000, step: 100)
+                .labelsHidden()
+            Text(store.ttsSettings.preCacheChars == 0
+                 ? "关闭" : "\(store.ttsSettings.preCacheChars)字")
+                .font(.caption).monospacedDigit()
+                .frame(width: 52, alignment: .trailing)
+        }
+    }
+
+    private var currentVoiceLabel: String {
+        let id = store.ttsSettings.effectiveVoice
+        if let voice = AzureVoice.builtin.first(where: { $0.shortName == id }) {
+            return "\(voice.name) · \(voice.locale)"
+        }
+        return id
+    }
+
+    private func previewVoice() {
+        guard Keychain.loadAzureKey() != nil else {
+            voiceMessage = "未填密钥，先保存 Azure 密钥再试听"
+            return
+        }
+        voiceMessage = nil
+        ttsPlayer.play(sentences: ["你好，这是音色试听。雾桥夜话，第一章。"],
+                       settings: store.ttsSettings)
     }
 
     // MARK: - 关键词过滤
 
+    /// 按动作分组：删除/替换/跳过整句/改读，组内内联添加（不弹表单）
+    @ViewBuilder
     private var filterSection: some View {
-        Section {
-            ForEach($store.filterRules) { $rule in
-                HStack(spacing: 10) {
-                    Toggle("", isOn: $rule.enabled).labelsHidden()
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(rule.keyword).font(.subheadline)
-                        Text(ruleDescription(rule)).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
+        ForEach(FilterGrouping.groups(rules: store.filterRules)) { group in
+            Section {
+                if group.rules.isEmpty {
+                    Text("暂无\(group.action.rawValue)规则，在下方直接添加")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
+                ForEach(group.rules) { rule in
+                    HStack(spacing: 10) {
+                        Toggle("", isOn: Binding(
+                            get: { store.filterRules.first { $0.id == rule.id }?.enabled ?? false },
+                            set: { value in
+                                if let i = store.filterRules.firstIndex(where: { $0.id == rule.id }) {
+                                    store.filterRules[i].enabled = value
+                                }
+                            })).labelsHidden()
+                        Button {
+                            editingRule = rule
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(rule.keyword).font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                Text(ruleDescription(rule)).font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                        Image(systemName: "pencil").font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .onDelete { offsets in
+                    let ids = offsets.map { group.rules[$0].id }
+                    store.filterRules.removeAll { ids.contains($0.id) }
+                }
+                inlineAddRow(action: group.action)
+                if let hint = inlineHint[group.action.rawValue] {
+                    Text(hint).font(.caption).foregroundStyle(.orange)
+                }
+            } header: {
+                Text("关键词过滤 · \(group.title)")
             }
-            .onDelete { store.filterRules.remove(atOffsets: $0) }
-            Button {
-                showAddRule = true
-            } label: {
-                Label("添加规则", systemImage: "plus")
-            }
-        } header: {
-            Text("关键词过滤（合成前）")
-        } footer: {
-            Text("左滑删除规则。改读 = 以指定读音文本送合成；正则规则支持 $1 引用。")
         }
+    }
+
+    /// 组底部内联添加行：关键词（+替换文本）+ 正则小开关 + 添加，可连加
+    private func inlineAddRow(action: FilterAction) -> some View {
+        let key = action.rawValue
+        return HStack(spacing: 8) {
+            TextField("关键词", text: Binding(
+                get: { inlineKeyword[key] ?? "" },
+                set: { inlineKeyword[key] = $0 }))
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .onSubmit { addInlineRule(action: action) }
+            if action.needsReplacement {
+                TextField(action == .pronounce ? "读音" : "替换为", text: Binding(
+                    get: { inlineReplacement[key] ?? "" },
+                    set: { inlineReplacement[key] = $0 }))
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit { addInlineRule(action: action) }
+            }
+            Toggle("正则", isOn: Binding(
+                get: { inlineRegex[key] ?? false },
+                set: { inlineRegex[key] = $0 }))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .scaleEffect(0.8)
+            Text("正则").font(.caption2).foregroundStyle(.secondary)
+            Button("添加") { addInlineRule(action: action) }
+                .buttonStyle(.bordered)
+        }
+    }
+
+    private func addInlineRule(action: FilterAction) {
+        let key = action.rawValue
+        let keyword = (inlineKeyword[key] ?? "").trimmingCharacters(in: .whitespaces)
+        let replacement = (inlineReplacement[key] ?? "").trimmingCharacters(in: .whitespaces)
+        guard !keyword.isEmpty else {
+            inlineHint[key] = "先输入关键词"
+            return
+        }
+        if action.needsReplacement, replacement.isEmpty {
+            inlineHint[key] = action == .pronounce ? "先输入读音文本" : "先输入替换文本"
+            return
+        }
+        guard !store.filterRules.contains(where: {
+            $0.action == action && $0.keyword == keyword
+        }) else {
+            inlineHint[key] = "「\(keyword)」已存在，不重复添加"
+            return
+        }
+        store.filterRules.append(FilterRule(
+            keyword: keyword, action: action, replacement: replacement,
+            isRegex: inlineRegex[key] ?? false))
+        inlineKeyword[key] = ""
+        inlineReplacement[key] = ""
+        inlineHint[key] = nil
     }
 
     private func ruleDescription(_ rule: FilterRule) -> String {
@@ -177,9 +379,13 @@ struct TTSView: View {
             if testResult.hits.isEmpty {
                 Text("无规则命中").font(.caption).foregroundStyle(.secondary)
             } else {
-                ForEach(testResult.hits) { hit in
-                    Text("命中「\(hit.keyword)」\(hit.action.rawValue) × \(hit.count)")
-                        .font(.caption).foregroundStyle(.secondary)
+                ForEach(FilterGrouping.hitGroups(hits: testResult.hits)) { group in
+                    Text(group.action.rawValue)
+                        .font(.caption.bold()).foregroundStyle(.secondary)
+                    ForEach(group.hits) { hit in
+                        Text("命中「\(hit.keyword)」× \(hit.count)")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -238,47 +444,176 @@ struct TTSView: View {
     }
 }
 
-/// 新增过滤规则
-struct AddRuleView: View {
+/// 编辑过滤规则（点组内规则打开；添加走组内内联行，不弹表单）
+struct RuleEditView: View {
     @Environment(\.dismiss) private var dismiss
-    var onAdd: (FilterRule) -> Void
+    var onSave: (FilterRule) -> Void
+    @State private var draft: FilterRule
 
-    @State private var keyword = ""
-    @State private var action: FilterAction = .delete
-    @State private var replacement = ""
-    @State private var isRegex = false
+    init(rule: FilterRule, onSave: @escaping (FilterRule) -> Void) {
+        self.onSave = onSave
+        _draft = State(initialValue: rule)
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                TextField("关键词", text: $keyword)
+                TextField("关键词", text: $draft.keyword)
                     .autocorrectionDisabled()
-                Picker("动作", selection: $action) {
+                Picker("动作", selection: $draft.action) {
                     ForEach(FilterAction.allCases) { Text($0.rawValue).tag($0) }
                 }
-                if action.needsReplacement {
-                    TextField(action == .pronounce ? "读音文本" : "替换为", text: $replacement)
+                if draft.action.needsReplacement {
+                    TextField(draft.action == .pronounce ? "读音文本" : "替换为",
+                              text: $draft.replacement)
                         .autocorrectionDisabled()
                 }
-                Toggle("正则表达式", isOn: $isRegex)
+                Toggle("正则表达式", isOn: $draft.isRegex)
+                Toggle("启用", isOn: $draft.enabled)
             }
-            .navigationTitle("添加规则")
+            .navigationTitle("编辑规则")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("添加") {
-                        onAdd(FilterRule(keyword: keyword, action: action,
-                                         replacement: replacement, isRegex: isRegex))
+                    Button("保存") {
+                        onSave(draft)
                         dismiss()
                     }
-                    .disabled(keyword.isEmpty
-                              || (action.needsReplacement && replacement.isEmpty))
+                    .disabled(draft.keyword.trimmingCharacters(in: .whitespaces).isEmpty
+                              || (draft.action.needsReplacement
+                                  && draft.replacement.isEmpty))
                 }
             }
         }
         .presentationDetents([.medium])
+    }
+}
+
+/// 音色选择：内置 30 个 + 在线拉取区域全集（缓存本地），可搜索、按语言/性别筛选
+struct VoicePickerView: View {
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var voices: [AzureVoice] = AzureVoice.builtin
+    @State private var query = ""
+    @State private var localeFilter: String?
+    @State private var genderFilter: String?
+    @State private var fetching = false
+    @State private var message: String?
+    @State private var usingOnline = false
+
+    private var locales: [String] {
+        Array(Set(voices.map(\.locale))).sorted()
+    }
+    private var filtered: [AzureVoice] {
+        AzureVoice.filter(voices, query: query, locale: localeFilter, gender: genderFilter)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 10) {
+                        Menu {
+                            Button("全部语言") { localeFilter = nil }
+                            ForEach(locales, id: \.self) { locale in
+                                Button(locale) { localeFilter = locale }
+                            }
+                        } label: {
+                            Label(localeFilter ?? "全部语言", systemImage: "globe")
+                                .font(.subheadline)
+                        }
+                        Menu {
+                            Button("全部性别") { genderFilter = nil }
+                            Button("女") { genderFilter = "Female" }
+                            Button("男") { genderFilter = "Male" }
+                        } label: {
+                            Label(genderFilter == nil ? "全部性别"
+                                  : (genderFilter == "Female" ? "女" : "男"),
+                                  systemImage: "person")
+                                .font(.subheadline)
+                        }
+                        Spacer()
+                        Text("\(filtered.count) 个").font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button {
+                        fetchOnline()
+                    } label: {
+                        if fetching {
+                            Label("拉取中…", systemImage: "arrow.triangle.2.circlepath")
+                        } else {
+                            Label("在线拉取 \(store.ttsSettings.region) 全部音色",
+                                  systemImage: "cloud.download")
+                        }
+                    }
+                    .disabled(fetching)
+                    if let message {
+                        Text(message).font(.caption).foregroundStyle(.orange)
+                    }
+                    Text(usingOnline ? "当前为在线拉取的区域音色表（已缓存）"
+                         : "当前为内置中文音色表（\(AzureVoice.builtin.count) 个）")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section {
+                    ForEach(filtered) { voice in
+                        Button {
+                            store.ttsSettings.voice = voice.shortName
+                            store.ttsSettings.customVoiceName = ""
+                            dismiss()
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(voice.name).foregroundStyle(.primary)
+                                    Text("\(voice.shortName) · \(voice.locale) · \(voice.genderLabel)")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if store.ttsSettings.voice == voice.shortName,
+                                   store.ttsSettings.customVoiceName.isEmpty {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .searchable(text: $query, prompt: "搜索音色名或 ID")
+            .navigationTitle("选择音色")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            .onAppear {
+                if let cached = AzureVoiceService.cached(region: store.ttsSettings.region),
+                   !cached.isEmpty {
+                    voices = cached
+                    usingOnline = true
+                }
+            }
+        }
+    }
+
+    private func fetchOnline() {
+        fetching = true
+        message = nil
+        Task {
+            do {
+                voices = try await AzureVoiceService.fetch(region: store.ttsSettings.region)
+                usingOnline = true
+            } catch {
+                // 拉取失败明确报错并回退内置表
+                voices = AzureVoice.builtin
+                usingOnline = false
+                message = "\(error.localizedDescription)；已回退内置音色表"
+            }
+            fetching = false
+        }
     }
 }

@@ -40,7 +40,7 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("关于") {
-                    LabeledContent("版本", value: "0.5.0（第五波）")
+                    LabeledContent("版本", value: "0.6.0（第六波，本地未出包）")
                     Text("书与设置只存本机沙盒；Azure 密钥只存 Keychain。")
                         .font(.caption).foregroundStyle(.secondary)
                 }

@@ -135,11 +135,42 @@ struct ReaderTheme: Identifiable, Equatable {
 
 struct ReaderSettings: Codable, Equatable {
     var font: ReaderFont = .song
+    /// 自定义字体 PostScript 名；非 nil 时覆盖 font（第六波字体导入）
+    var customFontName: String? = nil
     var fontSize: Double = 19
+    var fontWeight: ReaderFontWeight = .regular
+    var letterSpacing: Double = 0
     var lineSpacing: Double = 8
     var paragraphSpacing: Double = 14
+    var paragraphBlankLine: Bool = false
+    var firstLineIndent: Int = 0 // 0/1/2 字
+    var alignment: ReaderAlignment = .leading
+    /// 旧版单边距；新版以 horizontalMargin 为准，保留字段兼容旧 JSON
     var margin: Double = 22
+    var horizontalMargin: Double = 22
+    var verticalMargin: Double = 24
     var themeName: String = "米黄"
+    var useCustomColors: Bool = false
+    var customBackgroundHex: String = "#F5EED8"
+    var customTextHex: String = "#40331F"
+    /// 阅读页亮度 0.3...1（黑色遮罩实现，不改系统亮度）
+    var brightness: Double = 1
+    var nightMode: Bool = false
+    /// 进夜间前的主题名，切回时恢复
+    var preNightThemeName: String? = nil
+    /// 背景图文件名（Documents/ReaderAssets/ 下），nil 为无
+    var backgroundImageName: String? = nil
+    var backgroundImageOpacity: Double = 0.35
+    var headerEnabled: Bool = false
+    var footerEnabled: Bool = true
+    var headerContent: HeaderFooterContent = .chapterTitle
+    var footerContent: HeaderFooterContent = .progress
+    var progressStyle: ProgressStyle = .percent
+    var pageTurnMode: PageTurnMode = .tapStep
+    /// 翻页动画（第六波追加）；滚动模式不播
+    var pageAnimation: PageAnimation = .cover
+    /// 左右点按区各占屏宽比例 0.2...0.45
+    var tapZoneRatio: Double = 1.0 / 3.0
     var traditional: Bool = false
     var autoScroll: Bool = false
     var autoScrollSpeed: Double = 30 // pt/s
@@ -147,35 +178,177 @@ struct ReaderSettings: Codable, Equatable {
     var theme: ReaderTheme {
         ReaderTheme.all.first { $0.name == themeName } ?? ReaderTheme.all[1]
     }
+    var effectiveBackground: Color {
+        useCustomColors ? Color(hex: customBackgroundHex) : theme.background
+    }
+    var effectiveText: Color {
+        useCustomColors ? Color(hex: customTextHex) : theme.text
+    }
+
+    init() {}
+
+    // 旧 JSON 兼容：所有字段 decodeIfPresent 缺省回退默认值；
+    // 旧版只有 margin 时 horizontalMargin 跟随 margin（第六波）
+    private enum CodingKeys: String, CodingKey {
+        case font, customFontName, fontSize, fontWeight, letterSpacing
+        case lineSpacing, paragraphSpacing, paragraphBlankLine, firstLineIndent
+        case alignment, margin, horizontalMargin, verticalMargin, themeName
+        case useCustomColors, customBackgroundHex, customTextHex, brightness
+        case nightMode, preNightThemeName, backgroundImageName
+        case backgroundImageOpacity, headerEnabled, footerEnabled
+        case headerContent, footerContent, progressStyle, pageTurnMode, pageAnimation
+        case tapZoneRatio, traditional, autoScroll, autoScrollSpeed
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ReaderSettings()
+        font = try c.decodeIfPresent(ReaderFont.self, forKey: .font) ?? d.font
+        customFontName = try c.decodeIfPresent(String.self, forKey: .customFontName)
+        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? d.fontSize
+        fontWeight = try c.decodeIfPresent(ReaderFontWeight.self, forKey: .fontWeight) ?? d.fontWeight
+        letterSpacing = try c.decodeIfPresent(Double.self, forKey: .letterSpacing) ?? d.letterSpacing
+        lineSpacing = try c.decodeIfPresent(Double.self, forKey: .lineSpacing) ?? d.lineSpacing
+        paragraphSpacing = try c.decodeIfPresent(Double.self, forKey: .paragraphSpacing) ?? d.paragraphSpacing
+        paragraphBlankLine = try c.decodeIfPresent(Bool.self, forKey: .paragraphBlankLine) ?? d.paragraphBlankLine
+        firstLineIndent = try c.decodeIfPresent(Int.self, forKey: .firstLineIndent) ?? d.firstLineIndent
+        alignment = try c.decodeIfPresent(ReaderAlignment.self, forKey: .alignment) ?? d.alignment
+        margin = try c.decodeIfPresent(Double.self, forKey: .margin) ?? d.margin
+        horizontalMargin = try c.decodeIfPresent(Double.self, forKey: .horizontalMargin) ?? margin
+        verticalMargin = try c.decodeIfPresent(Double.self, forKey: .verticalMargin) ?? d.verticalMargin
+        themeName = try c.decodeIfPresent(String.self, forKey: .themeName) ?? d.themeName
+        useCustomColors = try c.decodeIfPresent(Bool.self, forKey: .useCustomColors) ?? d.useCustomColors
+        customBackgroundHex = try c.decodeIfPresent(String.self, forKey: .customBackgroundHex) ?? d.customBackgroundHex
+        customTextHex = try c.decodeIfPresent(String.self, forKey: .customTextHex) ?? d.customTextHex
+        brightness = try c.decodeIfPresent(Double.self, forKey: .brightness) ?? d.brightness
+        nightMode = try c.decodeIfPresent(Bool.self, forKey: .nightMode) ?? d.nightMode
+        preNightThemeName = try c.decodeIfPresent(String.self, forKey: .preNightThemeName)
+        backgroundImageName = try c.decodeIfPresent(String.self, forKey: .backgroundImageName)
+        backgroundImageOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundImageOpacity) ?? d.backgroundImageOpacity
+        headerEnabled = try c.decodeIfPresent(Bool.self, forKey: .headerEnabled) ?? d.headerEnabled
+        footerEnabled = try c.decodeIfPresent(Bool.self, forKey: .footerEnabled) ?? d.footerEnabled
+        headerContent = try c.decodeIfPresent(HeaderFooterContent.self, forKey: .headerContent) ?? d.headerContent
+        footerContent = try c.decodeIfPresent(HeaderFooterContent.self, forKey: .footerContent) ?? d.footerContent
+        progressStyle = try c.decodeIfPresent(ProgressStyle.self, forKey: .progressStyle) ?? d.progressStyle
+        pageTurnMode = try c.decodeIfPresent(PageTurnMode.self, forKey: .pageTurnMode) ?? d.pageTurnMode
+        pageAnimation = try c.decodeIfPresent(PageAnimation.self, forKey: .pageAnimation) ?? d.pageAnimation
+        tapZoneRatio = try c.decodeIfPresent(Double.self, forKey: .tapZoneRatio) ?? d.tapZoneRatio
+        traditional = try c.decodeIfPresent(Bool.self, forKey: .traditional) ?? d.traditional
+        autoScroll = try c.decodeIfPresent(Bool.self, forKey: .autoScroll) ?? d.autoScroll
+        autoScrollSpeed = try c.decodeIfPresent(Double.self, forKey: .autoScrollSpeed) ?? d.autoScrollSpeed
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(font, forKey: .font)
+        try c.encodeIfPresent(customFontName, forKey: .customFontName)
+        try c.encode(fontSize, forKey: .fontSize)
+        try c.encode(fontWeight, forKey: .fontWeight)
+        try c.encode(letterSpacing, forKey: .letterSpacing)
+        try c.encode(lineSpacing, forKey: .lineSpacing)
+        try c.encode(paragraphSpacing, forKey: .paragraphSpacing)
+        try c.encode(paragraphBlankLine, forKey: .paragraphBlankLine)
+        try c.encode(firstLineIndent, forKey: .firstLineIndent)
+        try c.encode(alignment, forKey: .alignment)
+        try c.encode(margin, forKey: .margin)
+        try c.encode(horizontalMargin, forKey: .horizontalMargin)
+        try c.encode(verticalMargin, forKey: .verticalMargin)
+        try c.encode(themeName, forKey: .themeName)
+        try c.encode(useCustomColors, forKey: .useCustomColors)
+        try c.encode(customBackgroundHex, forKey: .customBackgroundHex)
+        try c.encode(customTextHex, forKey: .customTextHex)
+        try c.encode(brightness, forKey: .brightness)
+        try c.encode(nightMode, forKey: .nightMode)
+        try c.encodeIfPresent(preNightThemeName, forKey: .preNightThemeName)
+        try c.encodeIfPresent(backgroundImageName, forKey: .backgroundImageName)
+        try c.encode(backgroundImageOpacity, forKey: .backgroundImageOpacity)
+        try c.encode(headerEnabled, forKey: .headerEnabled)
+        try c.encode(footerEnabled, forKey: .footerEnabled)
+        try c.encode(headerContent, forKey: .headerContent)
+        try c.encode(footerContent, forKey: .footerContent)
+        try c.encode(progressStyle, forKey: .progressStyle)
+        try c.encode(pageTurnMode, forKey: .pageTurnMode)
+        try c.encode(pageAnimation, forKey: .pageAnimation)
+        try c.encode(tapZoneRatio, forKey: .tapZoneRatio)
+        try c.encode(traditional, forKey: .traditional)
+        try c.encode(autoScroll, forKey: .autoScroll)
+        try c.encode(autoScrollSpeed, forKey: .autoScrollSpeed)
+    }
 }
 
 // MARK: - TTS 设置与过滤规则
 
+/// 默认停顿（第六波 srv 定减半）：只改默认值，已保存的用户设置不迁移覆盖
 struct PauseSettings: Codable, Equatable {
-    var comma: Int = 200        // 逗号/顿号
-    var semicolon: Int = 300    // 分号/冒号
-    var sentence: Int = 500     // 句间
-    var ellipsis: Int = 600     // 省略号
-    var paragraph: Int = 1000   // 段落
-    var title: Int = 800        // 章节标题后
+    var comma: Int = 100        // 逗号/顿号
+    var semicolon: Int = 150    // 分号/冒号
+    var sentence: Int = 250     // 句间
+    var ellipsis: Int = 300     // 省略号
+    var paragraph: Int = 500    // 段落
+    var title: Int = 400        // 章节标题后
 }
 
 struct TTSSettings: Codable, Equatable {
     var region: String = "eastasia"
     var voice: String = "zh-CN-XiaoxiaoNeural"
+    /// 自定义音色名（高级手动输入）；非空时覆盖 voice 作 SSML voice name
+    var customVoiceName: String = ""
     var rate: Double = 0    // -50...100 (%)
     var pitch: Double = 0   // -50...50 (%)
     var pauses = PauseSettings()
     var backgroundPlayback: Bool = true
     var sleepMinutes: Int = 0 // 0 = 不定时
+    /// 提前缓存字符数 0...10000（第六波追加）：播放时向后预合成到
+    /// 已缓存未播字符达到该数；0 = 关闭，只合成当前句
+    var preCacheChars: Int = 1000
+    /// 已播放音频落盘保留天数 0...90（第六波追加）；0 = 不保留已播缓存
+    var audioCacheDays: Int = 7
+
+    var effectiveVoice: String {
+        let custom = customVoiceName.trimmingCharacters(in: .whitespaces)
+        return custom.isEmpty ? voice : custom
+    }
 
     static let regions = ["eastasia", "southeastasia", "eastus", "westeurope"]
-    static let voices: [(id: String, name: String)] = [
-        ("zh-CN-XiaoxiaoNeural", "晓晓"),
-        ("zh-CN-YunxiNeural", "云希"),
-        ("zh-CN-XiaoyiNeural", "晓伊"),
-        ("zh-CN-YunjianNeural", "云健"),
-    ]
+    /// 兼容旧引用；完整内置表见 AzureVoice.builtin（第六波扩至 30 个）
+    static var voices: [(id: String, name: String)] {
+        AzureVoice.builtin.map { ($0.shortName, $0.name) }
+    }
+
+    init() {}
+    private enum CodingKeys: String, CodingKey {
+        case region, voice, customVoiceName, rate, pitch, pauses
+        case backgroundPlayback, sleepMinutes, preCacheChars, audioCacheDays
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = TTSSettings()
+        region = try c.decodeIfPresent(String.self, forKey: .region) ?? d.region
+        voice = try c.decodeIfPresent(String.self, forKey: .voice) ?? d.voice
+        customVoiceName = try c.decodeIfPresent(String.self, forKey: .customVoiceName) ?? ""
+        rate = try c.decodeIfPresent(Double.self, forKey: .rate) ?? d.rate
+        pitch = try c.decodeIfPresent(Double.self, forKey: .pitch) ?? d.pitch
+        pauses = try c.decodeIfPresent(PauseSettings.self, forKey: .pauses) ?? d.pauses
+        backgroundPlayback = try c.decodeIfPresent(Bool.self, forKey: .backgroundPlayback) ?? d.backgroundPlayback
+        sleepMinutes = try c.decodeIfPresent(Int.self, forKey: .sleepMinutes) ?? d.sleepMinutes
+        preCacheChars = min(max(try c.decodeIfPresent(Int.self, forKey: .preCacheChars)
+                                ?? d.preCacheChars, 0), 10000)
+        audioCacheDays = min(max(try c.decodeIfPresent(Int.self, forKey: .audioCacheDays)
+                                 ?? d.audioCacheDays, 0), 90)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(region, forKey: .region)
+        try c.encode(voice, forKey: .voice)
+        try c.encode(customVoiceName, forKey: .customVoiceName)
+        try c.encode(rate, forKey: .rate)
+        try c.encode(pitch, forKey: .pitch)
+        try c.encode(pauses, forKey: .pauses)
+        try c.encode(backgroundPlayback, forKey: .backgroundPlayback)
+        try c.encode(sleepMinutes, forKey: .sleepMinutes)
+        try c.encode(preCacheChars, forKey: .preCacheChars)
+        try c.encode(audioCacheDays, forKey: .audioCacheDays)
+    }
 }
 
 enum FilterAction: String, Codable, CaseIterable, Identifiable {

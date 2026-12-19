@@ -1,0 +1,225 @@
+import Foundation
+import SwiftUI
+
+// MARK: - 第六波自定义枚举（D-26）
+
+enum ReaderFontWeight: String, Codable, CaseIterable, Identifiable {
+    case light = "细", regular = "常规", medium = "中", bold = "粗"
+    var id: String { rawValue }
+    var fontWeight: Font.Weight {
+        switch self {
+        case .light: return .light
+        case .regular: return .regular
+        case .medium: return .medium
+        case .bold: return .bold
+        }
+    }
+}
+
+enum ReaderAlignment: String, Codable, CaseIterable, Identifiable {
+    case leading = "左对齐", justified = "两端对齐"
+    var id: String { rawValue }
+    var textAlignment: TextAlignment { self == .justified ? .leading : .leading }
+    // SwiftUI Text 无原生两端对齐；justified 时正文 frame 撑满并配合
+    // AttributedString 段落样式（见 ReaderView），此处保留语义映射。
+}
+
+enum HeaderFooterContent: String, Codable, CaseIterable, Identifiable {
+    case bookTitle = "书名", chapterTitle = "章名", time = "时间"
+    case progress = "进度", battery = "电量"
+    var id: String { rawValue }
+}
+
+enum ProgressStyle: String, Codable, CaseIterable, Identifiable {
+    case percent = "百分比", bar = "进度条", none = "不显示"
+    var id: String { rawValue }
+}
+
+enum PageTurnMode: String, Codable, CaseIterable, Identifiable {
+    case tapStep = "点按步进", scroll = "上下滚动", swipeChapter = "左右滑动换章"
+    var id: String { rawValue }
+}
+
+/// 翻页动画（第六波追加）：点按/滑动换页换章时播放，滚动模式不播。
+/// curl 为 rotation3D 卷曲近似，非真纸张物理。
+enum PageAnimation: String, Codable, CaseIterable, Identifiable {
+    case none = "无", cover = "覆盖滑动", fade = "淡入淡出", curl = "仿真卷曲"
+    var id: String { rawValue }
+}
+
+enum ShelfLayout: String, Codable, CaseIterable, Identifiable {
+    case grid = "网格", list = "列表"
+    var id: String { rawValue }
+}
+
+enum ShelfSort: String, Codable, CaseIterable, Identifiable {
+    case recent = "最近阅读", title = "书名", added = "导入时间"
+    var id: String { rawValue }
+}
+
+enum CoverSize: String, Codable, CaseIterable, Identifiable {
+    case small = "小", medium = "中", large = "大"
+    var id: String { rawValue }
+    var width: CGFloat {
+        switch self { case .small: return 72; case .medium: return 96; case .large: return 124 }
+    }
+    var height: CGFloat { width * 1.4 }
+}
+
+struct ShelfSettings: Codable, Equatable {
+    var layout: ShelfLayout = .grid
+    var sort: ShelfSort = .recent
+    var coverSize: CoverSize = .medium
+
+    init() {}
+    private enum CodingKeys: String, CodingKey { case layout, sort, coverSize }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        layout = try c.decodeIfPresent(ShelfLayout.self, forKey: .layout) ?? .grid
+        sort = try c.decodeIfPresent(ShelfSort.self, forKey: .sort) ?? .recent
+        coverSize = try c.decodeIfPresent(CoverSize.self, forKey: .coverSize) ?? .medium
+    }
+}
+
+// MARK: - Hex 颜色
+
+enum HexColor {
+    /// "#RRGGBB" / "RRGGBB" → (r,g,b) 0...1；非法返回 nil
+    static func parse(_ hex: String) -> (r: Double, g: Double, b: Double)? {
+        var s = hex.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("#") { s.removeFirst() }
+        guard s.count == 6, let v = UInt32(s, radix: 16) else { return nil }
+        return (Double((v >> 16) & 0xFF) / 255,
+                Double((v >> 8) & 0xFF) / 255,
+                Double(v & 0xFF) / 255)
+    }
+    static func format(r: Double, g: Double, b: Double) -> String {
+        func byte(_ x: Double) -> Int { Int((min(max(x, 0), 1) * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", byte(r), byte(g), byte(b))
+    }
+}
+
+extension Color {
+    init(hex: String) {
+        if let rgb = HexColor.parse(hex) {
+            self.init(red: rgb.r, green: rgb.g, blue: rgb.b)
+        } else {
+            self.init(red: 0.96, green: 0.93, blue: 0.85)
+        }
+    }
+    var hexString: String {
+        let ui = UIColor(self)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard ui.getRed(&r, green: &g, blue: &b, alpha: &a) else { return "#000000" }
+        return HexColor.format(r: Double(r), g: Double(g), b: Double(b))
+    }
+}
+
+// MARK: - 阅读预设
+
+struct ReaderPreset: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var name: String
+    var settings: ReaderSettings
+
+    static var builtins: [ReaderPreset] {
+        var eye = ReaderSettings()
+        eye.themeName = "护眼绿"; eye.fontSize = 19; eye.lineSpacing = 10
+        var night = ReaderSettings()
+        night.themeName = "纯黑"; night.nightMode = true; night.brightness = 0.8
+        var large = ReaderSettings()
+        large.fontSize = 24; large.lineSpacing = 12; large.fontWeight = .medium
+        return [ReaderPreset(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+                             name: "护眼", settings: eye),
+                ReaderPreset(id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!,
+                             name: "夜间", settings: night),
+                ReaderPreset(id: UUID(uuidString: "00000000-0000-0000-0000-000000000003")!,
+                             name: "大字", settings: large)]
+    }
+}
+
+// MARK: - 每本书独立设置（纯逻辑，可单测）
+
+struct ReaderSettingsResolver: Codable, Equatable {
+    var global = ReaderSettings()
+    var perBookEnabled: Set<String> = []
+    var perBook: [String: ReaderSettings] = [:]
+
+    func isEnabled(bookID: UUID?) -> Bool {
+        guard let bookID else { return false }
+        return perBookEnabled.contains(bookID.uuidString)
+    }
+    func effective(bookID: UUID?) -> ReaderSettings {
+        guard let bookID, isEnabled(bookID: bookID),
+              let own = perBook[bookID.uuidString] else { return global }
+        return own
+    }
+    mutating func set(_ settings: ReaderSettings, bookID: UUID?) {
+        if let bookID, isEnabled(bookID: bookID) {
+            perBook[bookID.uuidString] = settings
+        } else {
+            global = settings
+        }
+    }
+    /// 开：以当前全局为起点复制一份独立设置；关：保留已存独立设置，切回全局
+    mutating func setEnabled(_ enabled: Bool, bookID: UUID) {
+        if enabled {
+            perBookEnabled.insert(bookID.uuidString)
+            if perBook[bookID.uuidString] == nil {
+                perBook[bookID.uuidString] = global
+            }
+        } else {
+            perBookEnabled.remove(bookID.uuidString)
+        }
+    }
+
+    init() {}
+    private enum CodingKeys: String, CodingKey { case global, perBookEnabled, perBook }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        global = try c.decodeIfPresent(ReaderSettings.self, forKey: .global) ?? ReaderSettings()
+        perBookEnabled = try c.decodeIfPresent(Set<String>.self, forKey: .perBookEnabled) ?? []
+        perBook = try c.decodeIfPresent([String: ReaderSettings].self, forKey: .perBook) ?? [:]
+    }
+}
+
+// MARK: - 自定义字体记录
+
+struct CustomFont: Identifiable, Codable, Equatable {
+    var id: String { postScriptName }
+    var fileName: String        // Documents/Fonts/ 下
+    var postScriptName: String
+    var displayName: String
+}
+
+// MARK: - 过滤规则按动作分组（纯逻辑，可单测）
+
+enum FilterGrouping {
+    /// 固定顺序：删除 / 替换 / 跳过整句 / 改读
+    static let order: [FilterAction] = [.delete, .replace, .skipSentence, .pronounce]
+
+    struct Group: Identifiable {
+        var action: FilterAction
+        var rules: [FilterRule]
+        var id: String { action.rawValue }
+        var enabledCount: Int { rules.filter(\.enabled).count }
+        var title: String { "\(action.rawValue)（\(enabledCount)/\(rules.count)）" }
+    }
+
+    static func groups(rules: [FilterRule]) -> [Group] {
+        order.map { action in Group(action: action, rules: rules.filter { $0.action == action }) }
+    }
+
+    struct HitGroup: Identifiable {
+        var action: FilterAction
+        var hits: [FilterHit]
+        var id: String { action.rawValue }
+    }
+
+    static func hitGroups(hits: [FilterHit]) -> [HitGroup] {
+        order.compactMap { action in
+            let group = hits.filter { $0.action == action }
+            return group.isEmpty ? nil : HitGroup(action: action, hits: group)
+        }
+    }
+}

@@ -1,12 +1,30 @@
+import CoreText
 import Foundation
+import UIKit
 
 /// 书库与设置持久化（D-08）：JSON 元数据 + Documents/Books/<id>/ 原书与章节缓存。
 @MainActor
 final class LibraryStore: ObservableObject {
     @Published var books: [Book] = []
-    @Published var readerSettings = ReaderSettings() { didSet { saveSettings() } }
+    /// 全局 + 每本书独立阅读设置（第六波 D-26）
+    @Published var settingsResolver = ReaderSettingsResolver() { didSet { saveSettings() } }
+    @Published var readerPresets: [ReaderPreset] = [] { didSet { saveSettings() } }
+    @Published var shelfSettings = ShelfSettings() { didSet { saveSettings() } }
+    @Published var customFonts: [CustomFont] = [] { didSet { saveSettings() } }
     @Published var ttsSettings = TTSSettings() { didSet { saveSettings() } }
     @Published var filterRules: [FilterRule] = FilterRule.defaults { didSet { saveSettings() } }
+
+    /// 全局阅读设置（兼容旧引用）
+    var readerSettings: ReaderSettings {
+        get { settingsResolver.global }
+        set { settingsResolver.global = newValue }
+    }
+    func effectiveSettings(bookID: UUID?) -> ReaderSettings {
+        settingsResolver.effective(bookID: bookID)
+    }
+    func setSettings(_ settings: ReaderSettings, bookID: UUID?) {
+        settingsResolver.set(settings, bookID: bookID)
+    }
 
     private let fm = FileManager.default
     private var documentsDir: URL {
@@ -16,16 +34,29 @@ final class LibraryStore: ObservableObject {
     private var libraryFile: URL { documentsDir.appendingPathComponent("library.json") }
     private var settingsFile: URL { documentsDir.appendingPathComponent("settings.json") }
 
+    /// 设置包：全部字段可选，旧版 settings.json（只有 reader/tts/rules）可解码
     private struct SettingsBundle: Codable {
-        var reader: ReaderSettings
+        var reader: ReaderSettings?
+        var resolver: ReaderSettingsResolver?
+        var presets: [ReaderPreset]?
+        var shelf: ShelfSettings?
+        var customFonts: [CustomFont]?
         var tts: TTSSettings
         var rules: [FilterRule]
     }
 
+    var fontsDir: URL { documentsDir.appendingPathComponent("Fonts", isDirectory: true) }
+    var assetsDir: URL { documentsDir.appendingPathComponent("ReaderAssets", isDirectory: true) }
+
     init() {
         try? fm.createDirectory(at: booksDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: fontsDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: assetsDir, withIntermediateDirectories: true)
         loadLibrary()
         loadSettings()
+        // 启动清理过期已播音频缓存（保留天数见 TTS 设置，D-32）
+        TTSAudioCache.prune(days: ttsSettings.audioCacheDays)
+        registerCustomFonts()
     }
 
     func bookDir(_ book: Book) -> URL {
@@ -158,15 +189,101 @@ final class LibraryStore: ObservableObject {
     private func loadSettings() {
         guard let data = try? Data(contentsOf: settingsFile),
               let bundle = try? JSONDecoder().decode(SettingsBundle.self, from: data) else { return }
-        readerSettings = bundle.reader
+        if let resolver = bundle.resolver {
+            settingsResolver = resolver
+        } else if let reader = bundle.reader {
+            settingsResolver.global = reader // 旧版迁移：全局设置原样保留
+        }
+        readerPresets = bundle.presets ?? []
+        shelfSettings = bundle.shelf ?? ShelfSettings()
+        customFonts = bundle.customFonts ?? []
         ttsSettings = bundle.tts
         filterRules = bundle.rules
     }
 
     private func saveSettings() {
-        let bundle = SettingsBundle(reader: readerSettings, tts: ttsSettings, rules: filterRules)
+        let bundle = SettingsBundle(reader: settingsResolver.global,
+                                    resolver: settingsResolver,
+                                    presets: readerPresets,
+                                    shelf: shelfSettings,
+                                    customFonts: customFonts,
+                                    tts: ttsSettings, rules: filterRules)
         if let data = try? JSONEncoder().encode(bundle) {
             try? data.write(to: settingsFile, options: .atomic)
         }
+    }
+
+    // MARK: 自定义字体与背景图（第六波）
+
+    enum AssetError: LocalizedError {
+        case fontRegisterFailed(String), fontUnreadable, imageUnreadable
+        var errorDescription: String? {
+            switch self {
+            case .fontRegisterFailed(let name): return "字体注册失败：\(name)，文件可能损坏或不受支持"
+            case .fontUnreadable: return "读不到字体信息，请换一个 ttf/otf 文件"
+            case .imageUnreadable: return "读不到这张图片，请换一张"
+            }
+        }
+    }
+
+    /// 启动时注册沙盒里已导入的字体（注册是进程级，重启需重注册）
+    func registerCustomFonts() {
+        for font in customFonts {
+            let url = fontsDir.appendingPathComponent(font.fileName)
+            var error: Unmanaged<CFError>?
+            CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error)
+        }
+    }
+
+    /// 导入 ttf/otf：拷贝沙盒 → 取 PostScript 名 → 注册；失败明确抛错
+    @discardableResult
+    func importFont(from sourceURL: URL) throws -> CustomFont {
+        let ext = sourceURL.pathExtension.lowercased()
+        let fileName = UUID().uuidString + "." + ext
+        let dest = fontsDir.appendingPathComponent(fileName)
+        try fm.copyItem(at: sourceURL, to: dest)
+        do {
+            guard let descriptors = CTFontManagerCreateFontDescriptorsFromURL(dest as CFURL)
+                    as? [CTFontDescriptor], let first = descriptors.first,
+                  let psName = CTFontDescriptorCopyAttribute(first, kCTFontNameAttribute) as? String
+            else { throw AssetError.fontUnreadable }
+            let display = CTFontDescriptorCopyAttribute(first, kCTFontDisplayNameAttribute) as? String
+                ?? sourceURL.deletingPathExtension().lastPathComponent
+            var error: Unmanaged<CFError>?
+            guard CTFontManagerRegisterFontsForURL(dest as CFURL, .process, &error) else {
+                throw AssetError.fontRegisterFailed(display)
+            }
+            let font = CustomFont(fileName: fileName, postScriptName: psName, displayName: display)
+            customFonts.removeAll { $0.postScriptName == psName }
+            customFonts.append(font)
+            return font
+        } catch {
+            try? fm.removeItem(at: dest)
+            throw error
+        }
+    }
+
+    func deleteFont(_ font: CustomFont) {
+        customFonts.removeAll { $0.postScriptName == font.postScriptName }
+        try? fm.removeItem(at: fontsDir.appendingPathComponent(font.fileName))
+        // 已注册字体进程内无法注销，重启后不再注册；设置里引用它的书回退内置字体
+    }
+
+    /// 保存背景图到沙盒，返回文件名
+    func saveBackgroundImage(data: Data) throws -> String {
+        guard UIImage(data: data) != nil else { throw AssetError.imageUnreadable }
+        let fileName = UUID().uuidString + ".jpg"
+        // 统一转 JPEG 控体积；转不了就存原数据
+        let stored = UIImage(data: data)?.jpegData(compressionQuality: 0.85) ?? data
+        try stored.write(to: assetsDir.appendingPathComponent(fileName), options: .atomic)
+        return fileName
+    }
+
+    func backgroundImageURL(name: String) -> URL {
+        assetsDir.appendingPathComponent(name)
+    }
+
+    func deleteBackgroundImage(name: String) {
+        try? fm.removeItem(at: assetsDir.appendingPathComponent(name))
     }
 }
