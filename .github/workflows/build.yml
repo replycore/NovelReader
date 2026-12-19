@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
 jobs:
   build-test:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
@@ -19,7 +19,9 @@ jobs:
             CODE_SIGNING_REQUIRED=NO
       - name: Unit tests (simulator)
         run: |
+          UDID=$(xcrun simctl list devices available | grep -E 'iPhone' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          echo "Simulator UDID: $UDID"
           xcodebuild test \
             -scheme NovelReader \
-            -destination 'platform=iOS Simulator,name=iPhone 15' \
+            -destination "platform=iOS Simulator,id=$UDID" \
             CODE_SIGNING_ALLOWED=NO
