@@ -351,14 +351,13 @@ struct AaView: View {
 
     // MARK: 导入
 
-    private func handleImport(_ result: Result<[URL], Error>) {
+    private func handleImport(_ result: Result<URL, Error>) {
         let mode = importMode
         importMode = nil
         switch result {
         case .failure(let error):
             errorMessage = error.localizedDescription
-        case .success(let urls):
-            guard let url = urls.first else { return }
+        case .success(let url):
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
