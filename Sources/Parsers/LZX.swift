@@ -118,6 +118,10 @@ private struct LZXBitReader {
     private(set) var bitPos = 0
     private var paddedBits = 0
 
+    init(bytes: [UInt8]) {
+        self.bytes = bytes
+    }
+
     mutating func seek(byteOffset: Int) {
         bitPos = byteOffset * 8
     }
