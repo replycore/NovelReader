@@ -25,12 +25,15 @@ jobs:
           test -d "$APP_PATH"
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/
+          VER=$(grep -m1 'MARKETING_VERSION' project.yml | sed 's/.*"\(.*\)".*/\1/')
+          BUILD=$(grep -m1 'CURRENT_PROJECT_VERSION' project.yml | sed 's/.*"\(.*\)".*/\1/')
+          echo "IPA_NAME=NovelReader-$VER-$BUILD-unsigned" >> "$GITHUB_ENV"
           cd build/ipa
-          zip -r ../NovelReader-0.5.0-1-unsigned.ipa Payload
-          ls -lh ../NovelReader-0.5.0-1-unsigned.ipa
+          zip -r "../NovelReader-$VER-$BUILD-unsigned.ipa" Payload
+          ls -lh "../NovelReader-$VER-$BUILD-unsigned.ipa"
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: NovelReader-0.5.0-1-unsigned
-          path: build/NovelReader-0.5.0-1-unsigned.ipa
+          name: ${{ env.IPA_NAME }}
+          path: build/${{ env.IPA_NAME }}.ipa
           if-no-files-found: error
