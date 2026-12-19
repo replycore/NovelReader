@@ -1,0 +1,25 @@
+name: build
+on:
+  workflow_dispatch:
+jobs:
+  build-test:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        run: xcodegen generate
+      - name: Build (unsigned, generic iOS)
+        run: |
+          xcodebuild build \
+            -scheme NovelReader \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+      - name: Unit tests (simulator)
+        run: |
+          xcodebuild test \
+            -scheme NovelReader \
+            -destination 'platform=iOS Simulator,name=iPhone 15' \
+            CODE_SIGNING_ALLOWED=NO

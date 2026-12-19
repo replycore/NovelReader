@@ -1,0 +1,7 @@
+*.xcodeproj
+DerivedData/
+.build/
+*.xcworkspace
+xcuserdata/
+__pycache__/
+*.pyc
