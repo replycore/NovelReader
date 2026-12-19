@@ -129,8 +129,9 @@ final class Wave8NRSTests: XCTestCase {
     }
 
     func testParseArrayAndWrapper() throws {
-        let arrayJSON = "[\(getConfigJSON),\(getConfigJSON.replacingOccurrences(
-            of: "cfg-get", with: "cfg-2"))]"
+        let secondJSON = getConfigJSON.replacingOccurrences(
+            of: "cfg-get", with: "cfg-2")
+        let arrayJSON = "[\(getConfigJSON),\(secondJSON)]"
         let fromArray = try NRSConfigParser.parse(data: Data(arrayJSON.utf8))
         XCTAssertEqual(fromArray.map(\.id), ["cfg-get", "cfg-2"])
 
