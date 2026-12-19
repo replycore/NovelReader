@@ -152,7 +152,10 @@ final class Wave6CustomizationTests: XCTestCase {
         XCTAssertEqual(AzureVoice.filter(all, query: "", locale: "zh-HK", gender: nil).count, 3)
         XCTAssertEqual(AzureVoice.filter(all, query: "", locale: "zh-TW", gender: "Female").count, 2)
         XCTAssertEqual(AzureVoice.filter(all, query: "晓晓", locale: nil, gender: nil).count, 1)
-        XCTAssertEqual(AzureVoice.filter(all, query: "yunxi", locale: nil, gender: nil).count, 1)
+        // "yunxi" 子串同时命中 Yunxi 与 Yunxia，用完整短名区分
+        XCTAssertEqual(AzureVoice.filter(all, query: "yunxi", locale: nil, gender: nil).count, 2)
+        XCTAssertEqual(AzureVoice.filter(all, query: "YunxiNeural", locale: nil, gender: nil)
+            .map(\.shortName), ["zh-CN-YunxiNeural"])
         XCTAssertTrue(AzureVoice.filter(all, query: "不存在", locale: nil, gender: nil).isEmpty)
     }
 
