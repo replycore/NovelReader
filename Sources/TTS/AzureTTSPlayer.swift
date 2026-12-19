@@ -2,18 +2,30 @@ import AVFoundation
 import Foundation
 import MediaPlayer
 
-/// Azure REST 逐句合成 + 顺序播放（D-05）。
-/// 每句一个 SSML 请求；按 settings.preCacheChars 提前缓存后续句子
-/// （整句为单位、最多 2 并行合成）；句间按句末标点档位等待。
+/// 逐句合成 + 顺序播放（D-05）：Azure REST 或爱阅记 .nrs 导入
+/// 配置（D-43）按引擎分发；按 settings.preCacheChars 提前缓存
+/// 后续句子（整句为单位、最多 2 并行合成）；句间按句末标点
+/// 档位等待。过滤/停顿/提前缓存/已播缓存/高亮/Now Playing
+/// 两引擎共用同一管线。
 @MainActor
 final class AzureTTSPlayer: NSObject, ObservableObject {
     enum State: Equatable { case idle, synthesizing, playing, paused, failed(String) }
+
+    /// 合成结果（String 不能作 Result 的 Failure，故自定义）
+    enum SynthesisOutcome {
+        case success(Data)
+        case failure(String)
+    }
 
     @Published private(set) var state: State = .idle
     @Published private(set) var currentSentenceIndex: Int = -1
     @Published private(set) var sentences: [String] = []
 
     private var settings = TTSSettings()
+    /// 当前 .nrs 配置（engine=.nrs 时由 play/updateSettings 传入，D-43）
+    private var nrsConfig: NRSConfig?
+    /// 最近一次合成失败原因（播到失败句时明确报错，不只说 Azure）
+    private var lastSynthesisError: String?
     private var player: AVAudioPlayer?
     /// Now Playing 显示（书名/章名），play 时传入
     private var nowPlayingTitle = ""
@@ -31,7 +43,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
 
     // 提前缓存：已合成音频 / 合成中任务 / 待合成队列 / 预合成失败句
     private var audioCache: [Int: Data] = [:]
-    private var inFlight: [Int: Task<Data?, Never>] = [:]
+    private var inFlight: [Int: Task<SynthesisOutcome, Never>] = [:]
     private var pendingQueue: [Int] = []
     private var failedIndices: Set<Int> = []
     private var retriedIndices: Set<Int> = []
@@ -154,11 +166,13 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 换章/重播走这里：旧缓存全部失效。
     func play(sentences: [String], from startIndex: Int = 0, settings: TTSSettings,
               title: String = "", chapterTitle: String = "",
-              pauseOverrides: [Int: Int] = [:]) {
+              pauseOverrides: [Int: Int] = [:], nrsConfig: NRSConfig? = nil) {
         stop()
         guard !sentences.isEmpty else { return }
         self.sentences = sentences
         self.settings = settings
+        self.nrsConfig = nrsConfig
+        lastSynthesisError = nil
         nowPlayingTitle = title
         nowPlayingChapter = chapterTitle
         self.pauseOverrides = pauseOverrides
@@ -224,12 +238,16 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 设置变更同步（TTSView 调用）：音色/语速/音调/区域变了则失效
     /// 已缓存与合成中音频并按新设置补缓存；只改提前缓存字符数则
     /// 保留已有缓存、按新目标补齐。当前正在播的音频不受影响。
-    func updateSettings(_ newSettings: TTSSettings) {
+    func updateSettings(_ newSettings: TTSSettings, nrsConfig: NRSConfig? = nil) {
         let synthesisChanged = newSettings.region != settings.region
             || newSettings.effectiveVoice != settings.effectiveVoice
             || newSettings.rate != settings.rate
             || newSettings.pitch != settings.pitch
+            || newSettings.engine != settings.engine
+            || newSettings.nrsConfigID != settings.nrsConfigID
+            || nrsConfig?.fingerprint != self.nrsConfig?.fingerprint
         settings = newSettings
+        self.nrsConfig = nrsConfig
         guard isActive else { return }
         if synthesisChanged {
             clearCache()
@@ -284,27 +302,34 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             runningCount += 1
             let sentence = sentences[index]
             let snapshot = settings
+            let configSnapshot = nrsConfig
             let gen = generation
             inFlight[index] = Task { [weak self] in
-                let data = await Self.synthesize(sentence: sentence, settings: snapshot)
-                await self?.synthesisFinished(index: index, data: data, generation: gen)
-                return data
+                let result = await Self.synthesize(sentence: sentence,
+                                                   settings: snapshot,
+                                                   nrsConfig: configSnapshot)
+                await self?.synthesisFinished(index: index, result: result,
+                                              generation: gen)
+                return result
             }
         }
     }
 
-    private func synthesisFinished(index: Int, data: Data?, generation gen: Int) {
+    private func synthesisFinished(index: Int, result: SynthesisOutcome,
+                                   generation gen: Int) {
         // 缓存已被 clearCache 作废（stop/换设置）时 inFlight 已清空，
         // 旧任务完成不再动计数与缓存
         guard inFlight[index] != nil else { return }
         inFlight[index] = nil
         runningCount = max(runningCount - 1, 0)
         if gen == generation {
-            if let data {
+            switch result {
+            case .success(let data):
                 audioCache[index] = data
-            } else {
+            case .failure(let message):
                 // 预合成失败先记账：已缓存的继续播，播到该句再明确报错
                 failedIndices.insert(index)
+                lastSynthesisError = message
             }
         }
         pumpQueue()
@@ -322,8 +347,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 failedIndices.remove(index)
             }
             if let task = inFlight[index] {
-                let data = await task.value
-                if data != nil { return data }
+                let result = await task.value
+                if case .success(let data) = result { return data }
                 continue // 失败已记账，下一圈走重试/报错路径
             }
             // 尚未排进队列（如目标字符数刚调大）：插队首优先合成当前句
@@ -367,7 +392,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             guard gen == generation else { return }
             if pendingJump != nil { continue }
             guard let data else {
-                state = .failed("第 \(i + 1) 句 Azure 合成失败，请检查密钥、区域与网络")
+                state = .failed("第 \(i + 1) 句合成失败："
+                    + (lastSynthesisError ?? "请检查引擎配置与网络"))
                 updateNowPlaying()
                 return
             }
@@ -429,20 +455,60 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Azure REST
+    // MARK: - 合成（按引擎分发，D-43）
 
-    private nonisolated static func synthesize(sentence: String,
-                                               settings: TTSSettings) async -> Data? {
-        // 已播/提前缓存的音频落盘复用：同键直接播，不重复合成省配额
-        let cacheKey = TTSAudioCache.key(text: sentence, settings: settings)
+    /// 合成一句：先查已播落盘缓存（键含引擎指纹防串音），
+    /// 再按引擎走 Azure SSML 或 .nrs 配置执行；失败带明确原因。
+    private nonisolated static func synthesize(
+        sentence: String, settings: TTSSettings,
+        nrsConfig: NRSConfig?) async -> SynthesisOutcome {
+        let engineFingerprint: String
+        switch settings.engine {
+        case .azure:
+            engineFingerprint = "azure:\(settings.region)"
+        case .nrs:
+            guard let nrsConfig else {
+                return .failure("未选中听书配置，或选中的配置已被删除，请在朗读面板重新选择引擎")
+            }
+            engineFingerprint = nrsConfig.fingerprint
+        }
+        let cacheKey = TTSAudioCache.key(text: sentence, settings: settings,
+                                         engineFingerprint: engineFingerprint)
         if let cached = TTSAudioCache.load(key: cacheKey,
                                            days: settings.audioCacheDays) {
-            return cached
+            return .success(cached)
         }
-        guard let key = Keychain.loadAzureKey(), !key.isEmpty else { return nil }
+        let result: SynthesisOutcome
+        switch settings.engine {
+        case .azure:
+            result = await synthesizeAzure(sentence: sentence, settings: settings)
+        case .nrs:
+            do {
+                // 上面 switch 已 guard nrsConfig 非空，此处必有值
+                result = .success(try await NRSExecutor.synthesize(
+                    config: nrsConfig ?? NRSConfig(id: "", name: "", loginUrl: nil,
+                                                   headers: [:], handles: [],
+                                                   sourceFileName: nil),
+                    text: sentence))
+            } catch {
+                result = .failure(error.localizedDescription)
+            }
+        }
+        if case .success(let data) = result {
+            TTSAudioCache.store(data: data, key: cacheKey,
+                                days: settings.audioCacheDays)
+        }
+        return result
+    }
+
+    private nonisolated static func synthesizeAzure(
+        sentence: String, settings: TTSSettings) async -> SynthesisOutcome {
+        guard let key = Keychain.loadAzureKey(), !key.isEmpty else {
+            return .failure("未填 Azure 密钥，请在朗读面板保存密钥")
+        }
         let region = settings.region
         guard let url = URL(string: "https://\(region).tts.speech.microsoft.com/cognitiveservices/v1")
-        else { return nil }
+        else { return .failure("Azure 区域不合法：\(region)") }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue(key, forHTTPHeaderField: "Ocp-Apim-Subscription-Key")
@@ -452,12 +518,15 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         request.httpBody = Data(SSMLBuilder.buildSentence(sentence, settings: settings).utf8)
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
-            TTSAudioCache.store(data: data, key: cacheKey,
-                                days: settings.audioCacheDays)
-            return data
+            guard let http = response as? HTTPURLResponse else {
+                return .failure("Azure 无响应")
+            }
+            guard http.statusCode == 200 else {
+                return .failure("Azure HTTP \(http.statusCode)，请检查密钥与区域")
+            }
+            return .success(data)
         } catch {
-            return nil
+            return .failure("Azure 网络失败：\(error.localizedDescription)")
         }
     }
 

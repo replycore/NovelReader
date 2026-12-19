@@ -9,6 +9,8 @@ import UniformTypeIdentifiers
 /// 不再自带 NavigationStack/sheet，面板外正文可见可操作。
 struct AaView: View {
     @EnvironmentObject private var store: LibraryStore
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var fontDownloads = FontDownloadManager.shared
     /// 从阅读页打开时传入；nil 表示改全局设置
     var book: Book?
 
@@ -19,6 +21,7 @@ struct AaView: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var importMode: ImportMode?
     @State private var errorMessage: String?
+    @State private var showResetConfirm = false
 
     private enum ImportMode: Identifiable {
         case font, background
@@ -68,6 +71,15 @@ struct AaView: View {
                        UTType(filenameExtension: "otf") ?? .data]
                     : [.image]) { result in
                 handleImport(result)
+            }
+            .confirmationDialog("恢复默认阅读设置？", isPresented: $showResetConfirm,
+                                titleVisibility: .visible) {
+                Button("恢复默认", role: .destructive) { draft = ReaderSettings() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text(book != nil && store.settingsResolver.isEnabled(bookID: book?.id)
+                     ? "只重置本书的独立设置，全局与其他书不受影响。"
+                     : "重置全局阅读设置（字体/排版/主题/翻页等全部回出厂默认）。")
             }
             .alert("保存预设", isPresented: $showSavePreset) {
                 TextField("预设名", text: $presetName)
@@ -127,6 +139,12 @@ struct AaView: View {
                         Label("存预设", systemImage: "plus")
                     }
                     .buttonStyle(.bordered)
+                    Button(role: .destructive) {
+                        showResetConfirm = true
+                    } label: {
+                        Label("恢复默认", systemImage: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(.bordered)
                 }
             }
         }
@@ -136,31 +154,28 @@ struct AaView: View {
 
     private var fontSection: some View {
         Section("字体") {
-            HStack(spacing: 8) {
-            Picker("字体", selection: Binding(
-                get: { draft.customFontName ?? draft.font.rawValue },
-                set: { value in
-                    if let builtin = ReaderFont(rawValue: value) {
-                        draft.font = builtin
-                        draft.customFontName = nil
-                    } else {
-                        draft.customFontName = value
+            // 字体标签云（D-41）：每项用该字体预览「字体」二字，
+            // 宋/楷/圆为 iOS 可下载字体，未下载明示「需下载」，
+            // 点选即触发按需下载，下载中/失败如实显示可重试
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(ReaderFont.allCases) { font in
+                        fontChip(font)
                     }
-                })) {
-                ForEach(ReaderFont.allCases) { font in
-                    Text(font.rawValue).tag(font.rawValue)
-                }
-                ForEach(store.customFonts) { font in
-                    Text(font.displayName).tag(font.postScriptName)
+                    ForEach(store.customFonts) { font in
+                        customFontChip(font)
+                    }
+                    Button {
+                        importMode = .font
+                    } label: {
+                        Label("导入", systemImage: "plus")
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("导入字体（ttf/otf）")
                 }
             }
-            Button {
-                importMode = .font
-            } label: {
-                Label("导入", systemImage: "plus")
-            }
-            .buttonStyle(.bordered)
-            .accessibilityLabel("导入字体（ttf/otf）")
+            if let status = selectedFontStatus {
+                Text(status).font(.caption2).foregroundStyle(.secondary)
             }
             ForEach(store.customFonts) { font in
                 HStack {
@@ -179,8 +194,92 @@ struct AaView: View {
                 ForEach(ReaderFontWeight.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
+            if draft.customFontName == nil,
+               !draft.font.hasExactWeightFace(draft.fontWeight) {
+                Text("\(draft.font.rawValue)无「\(draft.fontWeight.rawValue)」字重面，已用最接近的字面。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             sliderRow("字号", value: $draft.fontSize, range: 14...30, format: "%.0f")
             sliderRow("字间距", value: $draft.letterSpacing, range: 0...4, format: "%.1f")
+        }
+    }
+
+    private func fontChip(_ font: ReaderFont) -> some View {
+        let selected = draft.customFontName == nil && draft.font == font
+        let name = font.postScriptName(weight: draft.fontWeight)
+        let available = font.isAvailable(weight: draft.fontWeight)
+        let state = name.flatMap { fontDownloads.state(for: $0) }
+        return Button {
+            draft.font = font
+            draft.customFontName = nil
+            if let name, !available {
+                fontDownloads.ensureDownloaded(postScriptName: name)
+            }
+        } label: {
+            VStack(spacing: 2) {
+                Text("字体")
+                    .font(available ? font.font(size: 17) : .system(size: 17))
+                Text(font.rawValue).font(.caption2)
+                if name != nil, !available {
+                    Text(state == .downloading ? "下载中…"
+                         : state == .failed ? "下载失败，点重试" : "需下载")
+                        .font(.caption2)
+                        .foregroundStyle(state == .failed ? .red : .secondary)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(selected ? Color.accentColor.opacity(0.18)
+                                 : Color.secondary.opacity(0.10),
+                        in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+    }
+
+    private func customFontChip(_ font: CustomFont) -> some View {
+        let selected = draft.customFontName == font.postScriptName
+        let available = UIFont(name: font.postScriptName, size: 12) != nil
+        return Button {
+            draft.customFontName = font.postScriptName
+        } label: {
+            VStack(spacing: 2) {
+                Text("字体")
+                    .font(available ? .custom(font.postScriptName, size: 17)
+                                    : .system(size: 17))
+                Text(font.displayName).font(.caption2).lineLimit(1)
+                if !available {
+                    Text("未生效").font(.caption2).foregroundStyle(.red)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(selected ? Color.accentColor.opacity(0.18)
+                                 : Color.secondary.opacity(0.10),
+                        in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+    }
+
+    /// 当前选中字体的可用状态说明；可用时 nil 不占行
+    private var selectedFontStatus: String? {
+        if let custom = draft.customFontName {
+            return UIFont(name: custom, size: 12) == nil
+                ? "导入字体当前未生效（注册失效），正文暂用内置字体；删除后重新导入可恢复。"
+                : nil
+        }
+        guard let name = draft.font.postScriptName(weight: draft.fontWeight),
+              !draft.font.isAvailable(weight: draft.fontWeight) else { return nil }
+        switch fontDownloads.state(for: name) {
+        case .downloading:
+            return "\(draft.font.rawValue)是系统可下载字体，正在下载，完成后正文自动换上。"
+        case .failed:
+            return "\(draft.font.rawValue)下载失败（需联网），正文暂用黑体；点字体标签重试。"
+        case nil:
+            return "\(draft.font.rawValue)是系统可下载字体，尚未下载，正文暂用黑体；点字体标签下载。"
         }
     }
 
@@ -214,6 +313,11 @@ struct AaView: View {
                         draft.themeName = theme.name
                         draft.useCustomColors = false
                         if theme.name != "纯黑" { draft.nightMode = false }
+                        // 深色外观下手动点选浅色主题 = 明确不要自动
+                        // 夜间，关跟随尊重手动选择（D-41）
+                        if colorScheme == .dark, !theme.isDark {
+                            draft.followAppearanceTheme = false
+                        }
                     } label: {
                         VStack(spacing: 6) {
                             RoundedRectangle(cornerRadius: 10)
@@ -231,6 +335,9 @@ struct AaView: View {
                     .buttonStyle(.plain)
                 }
             }
+            Toggle("跟随外观自动夜间", isOn: $draft.followAppearanceTheme)
+            Text("深色外观时阅读页自动纯黑，切回浅色恢复原主题；自定义颜色/背景图不受影响。")
+                .font(.caption2).foregroundStyle(.secondary)
             Toggle("自定义颜色", isOn: $draft.useCustomColors)
             if draft.useCustomColors {
                 HStack {

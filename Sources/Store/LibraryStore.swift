@@ -13,6 +13,18 @@ final class LibraryStore: ObservableObject {
     @Published var customFonts: [CustomFont] = [] { didSet { saveSettings() } }
     @Published var ttsSettings = TTSSettings() { didSet { saveSettings() } }
     @Published var filterRules: [FilterRule] = FilterRule.defaults { didSet { saveSettings() } }
+    /// App 外观三档（D-41），默认跟随系统
+    @Published var appearanceMode: AppearanceMode = .system { didSet { saveSettings() } }
+    /// 爱阅记 .nrs 导入的听书配置（D-43）；本体单独存 Application
+    /// Support 并排除备份——headers 里可能带 authorization token，
+    /// 不进 Documents/settings.json
+    @Published var nrsConfigs: [NRSConfig] = [] { didSet { saveNRSConfigs() } }
+
+    /// 当前选中的 .nrs 配置（engine=.nrs 时）；选中 ID 失效返回 nil
+    var selectedNRSConfig: NRSConfig? {
+        guard ttsSettings.engine == .nrs, let id = ttsSettings.nrsConfigID else { return nil }
+        return nrsConfigs.first { $0.id == id }
+    }
 
     /// 全局阅读设置（兼容旧引用）
     var readerSettings: ReaderSettings {
@@ -43,6 +55,7 @@ final class LibraryStore: ObservableObject {
         var customFonts: [CustomFont]?
         var tts: TTSSettings
         var rules: [FilterRule]
+        var appearance: AppearanceMode?
     }
 
     var fontsDir: URL { documentsDir.appendingPathComponent("Fonts", isDirectory: true) }
@@ -54,6 +67,7 @@ final class LibraryStore: ObservableObject {
         try? fm.createDirectory(at: assetsDir, withIntermediateDirectories: true)
         loadLibrary()
         loadSettings()
+        loadNRSConfigs()
         // 启动清理过期已播音频缓存（保留天数见 TTS 设置，D-32）
         TTSAudioCache.prune(days: ttsSettings.audioCacheDays)
         registerCustomFonts()
@@ -214,6 +228,7 @@ final class LibraryStore: ObservableObject {
         customFonts = bundle.customFonts ?? []
         ttsSettings = bundle.tts
         filterRules = bundle.rules
+        appearanceMode = bundle.appearance ?? .system
     }
 
     private func saveSettings() {
@@ -222,9 +237,64 @@ final class LibraryStore: ObservableObject {
                                     presets: readerPresets,
                                     shelf: shelfSettings,
                                     customFonts: customFonts,
-                                    tts: ttsSettings, rules: filterRules)
+                                    tts: ttsSettings, rules: filterRules,
+                                    appearance: appearanceMode)
         if let data = try? JSONEncoder().encode(bundle) {
             try? data.write(to: settingsFile, options: .atomic)
+        }
+    }
+
+    // MARK: 爱阅记 .nrs 听书配置（D-43）
+
+    private var nrsConfigsFile: URL {
+        let base = fm.urls(for: .applicationSupportDirectory,
+                           in: .userDomainMask).first ?? documentsDir
+        return base.appendingPathComponent("NRSConfigs.json")
+    }
+
+    private func loadNRSConfigs() {
+        guard let data = try? Data(contentsOf: nrsConfigsFile),
+              let configs = try? JSONDecoder().decode([NRSConfig].self, from: data)
+        else { return }
+        nrsConfigs = configs
+    }
+
+    private func saveNRSConfigs() {
+        let dir = nrsConfigsFile.deletingLastPathComponent()
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        var dirURL = dir
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? dirURL.setResourceValues(values)
+        if let data = try? JSONEncoder().encode(nrsConfigs) {
+            try? data.write(to: nrsConfigsFile, options: .atomic)
+        }
+    }
+
+    /// 导入 .nrs/.json：解析后同 ID 覆盖、新增追加；返回导入的配置。
+    /// 导入不自动切换引擎，由用户在列表里选中（防误触换引擎）。
+    @discardableResult
+    func importNRSConfigs(data: Data, sourceFileName: String?) throws -> [NRSConfig] {
+        let imported = try NRSConfigParser.parse(data: data,
+                                                 sourceFileName: sourceFileName)
+        var merged = nrsConfigs
+        for config in imported {
+            if let i = merged.firstIndex(where: { $0.id == config.id }) {
+                merged[i] = config
+            } else {
+                merged.append(config)
+            }
+        }
+        nrsConfigs = merged
+        return imported
+    }
+
+    /// 删除配置；删的是当前选中则引擎切回 Azure，不留悬空选择
+    func deleteNRSConfig(id: String) {
+        nrsConfigs.removeAll { $0.id == id }
+        if ttsSettings.nrsConfigID == id {
+            ttsSettings.nrsConfigID = nil
+            if ttsSettings.engine == .nrs { ttsSettings.engine = .azure }
         }
     }
 

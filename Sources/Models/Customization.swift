@@ -3,6 +3,38 @@ import SwiftUI
 
 // MARK: - 第六波自定义枚举（D-26）
 
+/// App 外观三档（D-41 自动深色）：默认跟随系统
+enum AppearanceMode: String, Codable, CaseIterable, Identifiable {
+    case system = "跟随系统", light = "浅色", dark = "深色"
+    var id: String { rawValue }
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
+extension ReaderTheme {
+    var isDark: Bool { name == "深灰" || name == "纯黑" }
+}
+
+extension ReaderSettings {
+    /// 实际渲染用设置（D-41）：深色外观 + 跟随自动夜间开启 +
+    /// 浅色主题 + 未用自定义色/背景图 → 以纯黑主题渲染；
+    /// 只返回显示副本，不改存储设置，切回浅色自动恢复原主题。
+    /// 自定义色/背景图是用户显式选择，永不被自动夜间覆盖。
+    func displaySettings(colorScheme: ColorScheme) -> ReaderSettings {
+        guard colorScheme == .dark, followAppearanceTheme,
+              !useCustomColors, backgroundImageName == nil,
+              !theme.isDark else { return self }
+        var copy = self
+        copy.themeName = "纯黑"
+        return copy
+    }
+}
+
 enum ReaderFontWeight: String, Codable, CaseIterable, Identifiable {
     case light = "细", regular = "常规", medium = "中", bold = "粗"
     var id: String { rawValue }

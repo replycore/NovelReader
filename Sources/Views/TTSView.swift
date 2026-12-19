@@ -1,7 +1,9 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
-/// Azure 朗读面板：配置 / 关键词过滤 / 测试区 / 六档停顿 / SSML 预览 / 播放控制。
+/// 朗读面板：引擎选择（Azure 内置 / 爱阅记 .nrs 导入，D-43）/
+/// 配置 / 关键词过滤 / 测试区 / 六档停顿 / SSML 预览 / 播放控制。
 struct TTSView: View {
     @EnvironmentObject private var store: LibraryStore
     @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
@@ -23,6 +25,9 @@ struct TTSView: View {
     @State private var inlineHint: [String: String] = [:]
     @State private var voiceMessage: String?
     @State private var audioCacheStats = TTSAudioCache.stats()
+    @State private var showResetConfirm = false
+    @State private var showNRSImporter = false
+    @State private var nrsMessage: String?
 
     private var testResult: FilterPipeline.Result {
         FilterPipeline.apply(testText, rules: store.filterRules)
@@ -38,14 +43,29 @@ struct TTSView: View {
         NavigationStack {
             Form {
                 playbackSection
-                azureSection
+                engineSection
+                if store.ttsSettings.engine == .azure {
+                    azureSection
+                }
+                cacheSection
                 filterSection
                 testSection
                 pauseSection
-                ssmlSection
+                if store.ttsSettings.engine == .azure {
+                    ssmlSection
+                }
+                Section {
+                    Button(role: .destructive) {
+                        showResetConfirm = true
+                    } label: {
+                        Label("恢复默认", systemImage: "arrow.counterclockwise")
+                    }
+                    Text("语速/音调/六档停顿/提前缓存/音频保留/睡眠定时/后台播放回默认；区域、音色、引擎选择、密钥与关键词过滤不动。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
             }
             .denseSettingsForm()
-            .navigationTitle("Azure 朗读")
+            .navigationTitle("听书朗读")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -53,6 +73,17 @@ struct TTSView: View {
                 }
             }
             .sheet(isPresented: $showVoicePicker) { VoicePickerView() }
+            .fileImporter(isPresented: $showNRSImporter,
+                          allowedContentTypes: Self.nrsImportTypes) { result in
+                importNRSFile(result)
+            }
+            .alert("听书配置", isPresented: Binding(
+                get: { nrsMessage != nil },
+                set: { if !$0 { nrsMessage = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(nrsMessage ?? "")
+            }
             .sheet(item: $editingRule) { rule in
                 RuleEditView(rule: rule) { updated in
                     if let i = store.filterRules.firstIndex(where: { $0.id == updated.id }) {
@@ -61,10 +92,24 @@ struct TTSView: View {
                 }
             }
         }
+        .confirmationDialog("恢复默认朗读设置？", isPresented: $showResetConfirm,
+                            titleVisibility: .visible) {
+            Button("恢复默认", role: .destructive) {
+                store.ttsSettings.resetToDefaultsKeepingVoice()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("密钥与关键词过滤规则不会动。")
+        }
         .presentationDetents([.large])
         .onChange(of: store.ttsSettings) { _, newValue in
-            // 音色/语速/音调/区域变更失效已缓存音频；缓存字符数变更按新目标补齐
-            ttsPlayer.updateSettings(newValue)
+            // 音色/语速/音调/区域/引擎变更失效已缓存音频；缓存字符数变更按新目标补齐
+            ttsPlayer.updateSettings(newValue, nrsConfig: store.selectedNRSConfig)
+        }
+        .onChange(of: store.nrsConfigs) { _, _ in
+            // 配置内容被同 ID 导入覆盖时，指纹变化失效已缓存音频
+            ttsPlayer.updateSettings(store.ttsSettings,
+                                     nrsConfig: store.selectedNRSConfig)
         }
         .onChange(of: store.filterRules) { _, _ in
             ttsPlayer.invalidateCache()
@@ -118,6 +163,107 @@ struct TTSView: View {
                 .font(.caption).foregroundStyle(.red)
         case .idle:
             EmptyView()
+        }
+    }
+
+    // MARK: - 引擎选择（D-43）
+
+    /// .nrs 无系统 UTType，按扩展名构造；同收 .json
+    private static var nrsImportTypes: [UTType] {
+        [UTType(filenameExtension: "nrs") ?? .data, .json, .plainText]
+    }
+
+    @ViewBuilder
+    private var engineSection: some View {
+        Section("朗读引擎") {
+            engineRow(title: "Azure 内置", subtitle: "微软在线合成，自备密钥",
+                      selected: store.ttsSettings.engine == .azure) {
+                store.ttsSettings.engine = .azure
+            }
+            ForEach(store.nrsConfigs) { config in
+                engineRow(title: config.name,
+                          subtitle: configSubtitle(config),
+                          selected: store.ttsSettings.engine == .nrs
+                              && store.ttsSettings.nrsConfigID == config.id) {
+                    store.ttsSettings.engine = .nrs
+                    store.ttsSettings.nrsConfigID = config.id
+                }
+                .swipeActions(edge: .trailing) {
+                    Button("删除", role: .destructive) {
+                        store.deleteNRSConfig(id: config.id)
+                    }
+                }
+            }
+            Button {
+                showNRSImporter = true
+            } label: {
+                Label("导入听书配置（.nrs）", systemImage: "square.and.arrow.down")
+            }
+            Text("兼容爱阅记在线语音库配置：导入后点选为当前引擎，过滤/停顿/提前缓存照常生效；语速音调由配置自身参数决定。")
+                .font(.caption2).foregroundStyle(.secondary)
+            if store.ttsSettings.engine == .nrs {
+                HStack {
+                    Button {
+                        previewVoice()
+                    } label: {
+                        Label("试听当前配置", systemImage: "play.circle")
+                    }
+                    if let voiceMessage {
+                        Text(voiceMessage).font(.caption).foregroundStyle(.red)
+                    }
+                }
+                if let config = store.selectedNRSConfig,
+                   let loginUrl = config.loginUrl, !loginUrl.isEmpty {
+                    Text("此配置带登录地址，若合成报未登录，需先在爱阅记里登录该来源。")
+                        .font(.caption2).foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+
+    private func engineRow(title: String, subtitle: String, selected: Bool,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).foregroundStyle(.primary).lineLimit(1)
+                    Text(subtitle).font(.caption2)
+                        .foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                }
+            }
+        }
+    }
+
+    private func configSubtitle(_ config: NRSConfig) -> String {
+        var parts = ["\(config.handles.count) 步请求"]
+        if let host = config.handles.first.flatMap({ URL(string: $0.url)?.host }) {
+            parts.append(host)
+        }
+        if let source = config.sourceFileName { parts.append(source) }
+        return parts.joined(separator: " · ")
+    }
+
+    private func importNRSFile(_ result: Result<URL, Error>) {
+        switch result {
+        case .failure(let error):
+            nrsMessage = "导入失败：\(error.localizedDescription)"
+        case .success(let url):
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                let imported = try store.importNRSConfigs(
+                    data: data, sourceFileName: url.lastPathComponent)
+                nrsMessage = "已导入 \(imported.count) 个听书配置："
+                    + imported.map(\.name).joined(separator: "、")
+                    + "。点选即可设为当前引擎。"
+            } catch {
+                nrsMessage = "导入失败：\(error.localizedDescription)"
+            }
         }
     }
 
@@ -175,6 +321,12 @@ struct TTSView: View {
             }
             sliderRow("语速", value: $store.ttsSettings.rate, range: -50...100, unit: "%")
             sliderRow("音调", value: $store.ttsSettings.pitch, range: -50...50, unit: "%")
+        }
+    }
+
+    /// 提前缓存/已播缓存：两引擎共用
+    private var cacheSection: some View {
+        Section("缓存") {
             preCacheRow
             Text("提前合成约 \(store.ttsSettings.preCacheChars) 字，调大更费配额，0 关闭。")
                 .font(.caption2).foregroundStyle(.secondary)
@@ -242,13 +394,21 @@ struct TTSView: View {
     }
 
     private func previewVoice() {
-        guard Keychain.loadAzureKey() != nil else {
-            voiceMessage = "未填密钥，先保存 Azure 密钥再试听"
-            return
+        if store.ttsSettings.engine == .azure {
+            guard Keychain.loadAzureKey() != nil else {
+                voiceMessage = "未填密钥，先保存 Azure 密钥再试听"
+                return
+            }
+        } else {
+            guard store.selectedNRSConfig != nil else {
+                voiceMessage = "未选中听书配置，先导入并点选"
+                return
+            }
         }
         voiceMessage = nil
         ttsPlayer.play(sentences: ["你好，这是音色试听。雾桥夜话，第一章。"],
-                       settings: store.ttsSettings, title: "音色试听")
+                       settings: store.ttsSettings, title: "音色试听",
+                       nrsConfig: store.selectedNRSConfig)
     }
 
     // MARK: - 关键词过滤

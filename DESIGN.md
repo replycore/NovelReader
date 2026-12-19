@@ -504,6 +504,107 @@ eventual refinement 明确报错、16 位回绕未实测。Swift 未编译
   锁屏见书名章名且可暂停/上下句；关后台播放切后台即停、
   开则继续；来电中断后自动续播；段落/标题停顿可闻。
 
+### D-41 自动深色 / 恢复默认 / 字体下载（2026-12-19 srv 真机反馈三项）
+
+- 自动深色（撤 D-33 锁定浅色）：外观三档跟随系统（默认）/
+  浅色/深色，设置页 segmented，持久化进 settings.json
+  （SettingsBundle.appearance 可选字段，旧包兼容）；根视图
+  preferredColorScheme(mode.colorScheme)，跟随系统为 nil。
+  首页底/卡片/chip/搜索框/强调色按 colorScheme 双色，文字
+  语义色；设置/TTS/目录为系统 Form/List 语义配色自动适配；
+  Aa 悬浮面板表单 colorScheme 跟随面板底色明暗（自动夜间
+  纯黑面板配深色表单），不混搭白行。
+- 阅读页自动夜间规则：深色外观 + followAppearanceTheme 开
+  （默认，Aa 主题区可关）+ 当前浅色主题 + 未用自定义色/
+  背景图 → displaySettings 显示副本以纯黑渲染，不改存储
+  themeName，切回浅色自动恢复原主题；自定义色/背景图是
+  显式选择永不覆盖；深色下手动点选浅色主题自动关跟随，
+  尊重手动选择；手动浅/深档同理（colorScheme 即所选档）。
+  颜色类读取（正文/栏/面板/页眉页脚）一律走 displaySettings。
+- 恢复默认：Aa 预设行「恢复默认」确认后 draft=出厂默认，
+  作用域随每书独立开关（开=只重置本书，关=全局），确认
+  文案写明，正文实时可见；TTS 页底部「恢复默认」重置
+  语速/音调/六档停顿/提前缓存/音频保留/睡眠/后台播放，
+  区域/音色保留，密钥（Keychain）与过滤规则不动，文案写明。
+- 字体无效根因（论证后修）：宋体-简/楷体-简/圆体-简在
+  iOS 是 Apple 可下载字体、不预装，STSongti-SC-Regular /
+  STKaiti-SC-Regular 等 PostScript 名本身正确，未下载时
+  UIFont(name:) 返回 nil，旧 uiFont 静默回退系统黑体，
+  故选楷体正文仍黑体样（srv 截图）。黑体走系统苹方始终
+  可用。修法 FontSupport：字重面映射（宋体 Light/Regular/
+  Bold/Black，楷体无 Light 面细=Regular、中=Bold、粗=Black，
+  圆体 Light/Regular/Bold；无对应面 Aa 明示已用最接近面），
+  选中未下载面经 CTFontDescriptorMatchFontDescriptorsWith
+  ProgressHandler 按需下载（Apple 官方 downloadable 路径，
+  需联网），FontDownloadManager 记下载中/失败状态，Aa
+  字体改标签云：每项以该字体预览「字体」二字 + 需下载/
+  下载中/失败点重试标注，导入字体同样预览与未生效标注；
+  阅读页渲染时若选中面未下载自动触发下载，完成后状态
+  变化重渲染换真字体，下载期间暂黑体且面板明示不冒充。
+- 未编译（本地无工具链）。风险点：可下载字体在 LS 容器
+  宿主进程内的下载/注册归属、CTFontDescriptor 进度回调
+  线程、Aa 标签云在 Form 行内高度、preferredColorScheme
+  nil 跟随在容器内的投递。真机复验点：系统深色首页/设置/
+  TTS/Aa/目录深色可读无白底白字；阅读页自动纯黑、切浅色
+  恢复米黄、深色下手选米黄后不再自动黑；外观三档切换；
+  Aa/TTS 恢复默认作用域与保留项；选楷体见需下载→下载中
+  →正文真楷体，宋体/圆体同，字重面变化可见。
+
+### D-42 应用图标含深色/tinted（2026-12-19 srv 追加）
+
+- 此前无图标（默认白）。Tools/make_app_icon.py 程序化绘制
+  （PIL 超采样，无外部素材）：深绿渐变底 + 米黄打开的书
+  （页弧/书脊/文字行）+ 金色书签带，1024 PNG 三版：
+  浅色深绿底、深色近黑绿底书页提亮、tinted 灰度明度分层。
+- Sources/Assets.xcassets/AppIcon.appiconset Contents.json
+  配 universal iOS any/dark/tinted luminosity appearances，
+  project.yml ASSETCATALOG_COMPILER_APPICON_NAME=AppIcon，
+  Sources 目录 glob 自动纳入。源图即三版 PNG，脚本留 Tools。
+- IPA 验证方法（下次出包执行）：解包后 Payload/NovelReader
+  .app 内应有 Assets.car 且 Info.plist CFBundleIcons/
+  CFBundlePrimaryIcon 指向 AppIcon（actool 编译产物），
+  或 AppIcon*.png 散图；真机主屏浅/深色模式图标随外观
+  切换，tinted 在主屏自定义着色时生效。未编译未出包，
+  本轮只核 PNG 尺寸/Contents.json 合法。
+
+### D-43 爱阅记 .nrs 听书配置导入兼容（2026-12-19 srv 追加）
+
+- schema 按公开生成器核实（yy4382/ms-ra-forwarder、
+  tts-importer）：JxdAdvCustomTTS 顶层 + ttsHandles 多步，
+  forGetMethod 1=GET/0=POST，params 文本占位 %@，
+  parser.playData=ResponseData 为响应体即音频。
+- 解析层（NRSConfigParser）：JSON 直读单对象/数组/顶层
+  包装键探测（configs/list/data/items/ttsConfigs 等一层）；
+  校验 _ClassName 与 ttsHandles/url，错误报明字段与第几
+  步；.nrs 若为 zip/plist 包装格式明确报错请 srv 发真实
+  样本再补，不猜内部结构。params 数字/布尔保真。
+- 执行引擎（NRSExecutor）：按 handles 顺序请求，%@ 替换
+  过滤后句文本（GET 查询编码、POST 依 Content-Type 走
+  JSON 体或 form，默认 form）；playData 支持 ResponseData
+  与 JSON 路径（a.b[0].c）提取 base64/data URI/音频链接
+  再取；前步 parser 字段进变量表，后步 {字段}/$字段/整值
+  引用替换；不支持的 processType/解析规则（正则/xpath）
+  明确报错不静默；200 返回 JSON 错误体冒充音频也报错。
+  useCookies=false 整条无 cookie 会话；loginUrl 只提示
+  需先在爱阅记登录，不做网页登录。
+- 整合：引擎选择（Azure 内置/.nrs 配置）持久化在
+  TTSSettings，配置本体存 Application Support/NRSConfigs
+  .json 排除备份（headers 可能带 token，不进 Documents）；
+  同 ID 导入覆盖，删选中配置自动切回 Azure，导入不自动
+  切换引擎。逐句/提前缓存/已播缓存/停顿/过滤/高亮/
+  Now Playing 全复用同一管线，合成按引擎分发，失败原因
+  带步号进播放错误提示（不再只说 Azure）。音频缓存键含
+  引擎指纹（Azure 区域/.nrs 配置内容哈希）防串音，旧键
+  格式变化后旧缓存文件靠过期清理回收。语速/音调只对
+  Azure 生效，.nrs 由配置 params 决定，面板文案写明。
+- 构造样本单测 12 个（GET/POST form/POST JSON 请求构造、
+  JSON 路径 base64 与链接提取、数组/包装导入、坏文件
+  报字段、变量替换、processType 不支持、引擎旧 JSON
+  兼容、缓存键分离、指纹）。未编译（本地无工具链）。
+  真机复验点：导入真实 .nrs 见配置名、点选后试听出声、
+  朗读本章逐句高亮与停顿、切回 Azure 正常、删配置回
+  Azure；真实样本若为包装格式按报错发样本补解析。
+
 ## 待 srv 定
 
 1. 产品名（暂定「书房」）与 bundle ID（暂定 `com.novelreader.app`）。

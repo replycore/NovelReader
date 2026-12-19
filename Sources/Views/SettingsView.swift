@@ -24,14 +24,24 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Azure 在线合成") {
+                Section("外观") {
+                    Picker("外观模式", selection: $store.appearanceMode) {
+                        ForEach(AppearanceMode.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("跟随系统：随 iOS 深色模式自动切换，阅读页自动夜间（可在 Aa 关）。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Section("在线听书") {
                     Button {
                         showTTS = true
                     } label: {
                         HStack {
                             Label("合成配置与关键词过滤", systemImage: "speaker.wave.2")
                             Spacer()
-                            Text(Keychain.loadAzureKey() == nil ? "未填密钥" : "已填密钥")
+                            Text(store.ttsSettings.engine == .nrs
+                                 ? (store.selectedNRSConfig?.name ?? "未选配置")
+                                 : (Keychain.loadAzureKey() == nil ? "Azure 未填密钥" : "Azure 已填密钥"))
                                 .font(.caption).foregroundStyle(.secondary)
                             Image(systemName: "chevron.right")
                                 .font(.caption).foregroundStyle(.tertiary)
@@ -96,7 +106,7 @@ struct SettingsView: View {
                 TTSView(chapter: nil, onPlayChapter: nil)
             }
             .onChange(of: store.ttsSettings.backgroundPlayback) { _, _ in
-                ttsPlayer.updateSettings(store.ttsSettings)
+                ttsPlayer.updateSettings(store.ttsSettings, nrsConfig: store.selectedNRSConfig)
             }
             .onAppear {
                 audioCacheStats = TTSAudioCache.stats()

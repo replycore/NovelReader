@@ -4,6 +4,21 @@ import UniformTypeIdentifiers
 /// 单首页（无底部 Tab）：左上＋导入、右上设置、搜索、继续阅读、统计、筛选、书架网格。
 struct HomeView: View {
     @EnvironmentObject private var store: LibraryStore
+    @Environment(\.colorScheme) private var colorScheme
+
+    // 深色配色（D-41）：底/卡片/chip 按外观双色，文字走语义色，
+    // 杜绝 D-33 前的浅底白字
+    private var pageBackground: Color {
+        colorScheme == .dark ? Color(red: 0.07, green: 0.08, blue: 0.07)
+                             : Color(red: 0.97, green: 0.95, blue: 0.91)
+    }
+    private var cardBackground: Color {
+        colorScheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.75)
+    }
+    private var accent: Color {
+        colorScheme == .dark ? Color(red: 0.35, green: 0.75, blue: 0.60)
+                             : Color(red: 0.13, green: 0.42, blue: 0.33)
+    }
     @State private var searchText = ""
     @State private var selectedFormat: String? = nil
     @State private var showImporter = false
@@ -85,7 +100,7 @@ struct HomeView: View {
                 .padding(.horizontal, 18)
                 .padding(.bottom, 28)
             }
-            .background(Color(red: 0.97, green: 0.95, blue: 0.91).ignoresSafeArea())
+            .background(pageBackground.ignoresSafeArea())
             .navigationTitle("书房")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -131,7 +146,7 @@ struct HomeView: View {
             }
         }
         .padding(10)
-        .background(Color.white.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func continueCard(_ book: Book) -> some View {
@@ -142,7 +157,7 @@ struct HomeView: View {
                     Text("继续阅读").font(.caption).foregroundStyle(.secondary)
                     Text(book.title).font(.headline).foregroundStyle(.primary).lineLimit(1)
                     ProgressView(value: book.progress)
-                        .tint(Color(red: 0.13, green: 0.42, blue: 0.33))
+                        .tint(accent)
                     Text("第 \(book.currentChapter + 1) / \(book.totalChapters) 章 · \(Int(book.progress * 100))%")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -150,7 +165,7 @@ struct HomeView: View {
                 Image(systemName: "chevron.right").foregroundStyle(.tertiary)
             }
             .padding(14)
-            .background(Color.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 16))
+            .background(cardBackground, in: RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(.plain)
     }
@@ -170,7 +185,7 @@ struct HomeView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)
-        .background(Color.white.opacity(0.75), in: RoundedRectangle(cornerRadius: 14))
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private var formatChips: some View {
@@ -191,9 +206,9 @@ struct HomeView: View {
             Text(title)
                 .font(.subheadline.weight(selected ? .semibold : .regular))
                 .padding(.horizontal, 14).padding(.vertical, 7)
-                .background(selected ? Color(red: 0.13, green: 0.42, blue: 0.33) : Color.white.opacity(0.75),
+                .background(selected ? accent : cardBackground,
                             in: Capsule())
-                .foregroundStyle(selected ? .white : .primary)
+                .foregroundStyle(selected ? (colorScheme == .dark ? Color.black : Color.white) : .primary)
         }
         .buttonStyle(.plain)
     }
@@ -223,7 +238,7 @@ struct HomeView: View {
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 if book.progress > 0 {
                                     ProgressView(value: book.progress)
-                                        .tint(Color(red: 0.13, green: 0.42, blue: 0.33))
+                                        .tint(accent)
                                 }
                             }
                             Spacer()
@@ -233,7 +248,7 @@ struct HomeView: View {
                             }
                         }
                         .padding(10)
-                        .background(Color.white.opacity(0.75),
+                        .background(cardBackground,
                                     in: RoundedRectangle(cornerRadius: 12))
                     }
                     .buttonStyle(.plain)
@@ -258,7 +273,7 @@ struct HomeView: View {
                                 Text(book.formatLabel)
                                     .font(.caption2.bold())
                                     .padding(.horizontal, 5).padding(.vertical, 2)
-                                    .background(Color(red: 0.13, green: 0.42, blue: 0.33).opacity(0.15),
+                                    .background(accent.opacity(0.18),
                                                 in: RoundedRectangle(cornerRadius: 4))
                                 if book.progress > 0 {
                                     Text("\(Int(book.progress * 100))%")

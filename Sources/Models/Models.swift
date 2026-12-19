@@ -101,12 +101,13 @@ enum ReaderFont: String, Codable, CaseIterable, Identifiable {
     case song = "宋体", kai = "楷体", hei = "黑体", yuan = "圆体"
     var id: String { rawValue }
     func font(size: Double) -> Font {
-        switch self {
-        case .song: return .custom("STSongti-SC-Regular", size: size)
-        case .kai: return .custom("STKaiti-SC-Regular", size: size)
-        case .hei: return .system(size: size)
-        case .yuan: return .system(size: size, design: .rounded)
+        // 宋/楷/圆为 iOS 可下载字体（D-41）：未下载时 custom 名
+        // 静默回退系统字体，下载由 FontDownloadManager 触发，
+        // 状态在 Aa 面板明示，不在此冒充已生效
+        if let name = postScriptName(weight: .regular) {
+            return .custom(name, size: size)
         }
+        return .system(size: size)
     }
 }
 
@@ -156,6 +157,11 @@ struct ReaderSettings: Codable, Equatable {
     /// 阅读页亮度 0.3...1（黑色遮罩实现，不改系统亮度）
     var brightness: Double = 1
     var nightMode: Bool = false
+    /// 跟随外观自动夜间（D-41）：深色外观且当前为浅色主题、
+    /// 未用自定义色/背景图时，阅读页自动以纯黑主题渲染
+    /// （只改显示不改存储的 themeName，切回浅色即恢复原主题）。
+    /// 深色下手动点选浅色主题会关掉此项，尊重手动选择。
+    var followAppearanceTheme: Bool = true
     /// 进夜间前的主题名，切回时恢复
     var preNightThemeName: String? = nil
     /// 背景图文件名（Documents/ReaderAssets/ 下），nil 为无
@@ -194,7 +200,7 @@ struct ReaderSettings: Codable, Equatable {
         case lineSpacing, paragraphSpacing, paragraphBlankLine, firstLineIndent
         case alignment, margin, horizontalMargin, verticalMargin, themeName
         case useCustomColors, customBackgroundHex, customTextHex, brightness
-        case nightMode, preNightThemeName, backgroundImageName
+        case nightMode, followAppearanceTheme, preNightThemeName, backgroundImageName
         case backgroundImageOpacity, headerEnabled, footerEnabled
         case headerContent, footerContent, progressStyle, pageTurnMode, pageAnimation
         case tapZoneRatio, traditional, autoScroll, autoScrollSpeed
@@ -222,6 +228,7 @@ struct ReaderSettings: Codable, Equatable {
         customTextHex = try c.decodeIfPresent(String.self, forKey: .customTextHex) ?? d.customTextHex
         brightness = try c.decodeIfPresent(Double.self, forKey: .brightness) ?? d.brightness
         nightMode = try c.decodeIfPresent(Bool.self, forKey: .nightMode) ?? d.nightMode
+        followAppearanceTheme = try c.decodeIfPresent(Bool.self, forKey: .followAppearanceTheme) ?? d.followAppearanceTheme
         preNightThemeName = try c.decodeIfPresent(String.self, forKey: .preNightThemeName)
         backgroundImageName = try c.decodeIfPresent(String.self, forKey: .backgroundImageName)
         backgroundImageOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundImageOpacity) ?? d.backgroundImageOpacity
@@ -259,6 +266,7 @@ struct ReaderSettings: Codable, Equatable {
         try c.encode(customTextHex, forKey: .customTextHex)
         try c.encode(brightness, forKey: .brightness)
         try c.encode(nightMode, forKey: .nightMode)
+        try c.encode(followAppearanceTheme, forKey: .followAppearanceTheme)
         try c.encodeIfPresent(preNightThemeName, forKey: .preNightThemeName)
         try c.encodeIfPresent(backgroundImageName, forKey: .backgroundImageName)
         try c.encode(backgroundImageOpacity, forKey: .backgroundImageOpacity)
@@ -288,7 +296,17 @@ struct PauseSettings: Codable, Equatable {
     var title: Int = 400        // 章节标题后
 }
 
+/// 朗读引擎：Azure 内置 / 爱阅记 .nrs 导入配置（D-43）
+enum TTSEngine: String, Codable, Equatable {
+    case azure
+    case nrs
+}
+
 struct TTSSettings: Codable, Equatable {
+    /// 当前引擎（D-43），旧 JSON 无此字段默认 Azure
+    var engine: TTSEngine = .azure
+    /// engine=.nrs 时选中的导入配置 ID（配置本体存沙盒，见 LibraryStore）
+    var nrsConfigID: String?
     var region: String = "eastasia"
     var voice: String = "zh-CN-XiaoxiaoNeural"
     /// 自定义音色名（高级手动输入）；非空时覆盖 voice 作 SSML voice name
@@ -304,6 +322,17 @@ struct TTSSettings: Codable, Equatable {
     /// 已播放音频落盘保留天数 0...90（第六波追加）；0 = 不保留已播缓存
     var audioCacheDays: Int = 7
 
+    /// 恢复默认（D-41）：语速/音调/停顿/缓存/睡眠/后台回默认；
+    /// 区域、音色与引擎选择保留（密钥不在本结构、过滤规则独立，均不动）
+    mutating func resetToDefaultsKeepingVoice() {
+        let d = TTSSettings()
+        rate = d.rate; pitch = d.pitch; pauses = d.pauses
+        backgroundPlayback = d.backgroundPlayback
+        sleepMinutes = d.sleepMinutes
+        preCacheChars = d.preCacheChars
+        audioCacheDays = d.audioCacheDays
+    }
+
     var effectiveVoice: String {
         let custom = customVoiceName.trimmingCharacters(in: .whitespaces)
         return custom.isEmpty ? voice : custom
@@ -317,12 +346,14 @@ struct TTSSettings: Codable, Equatable {
 
     init() {}
     private enum CodingKeys: String, CodingKey {
-        case region, voice, customVoiceName, rate, pitch, pauses
+        case engine, nrsConfigID, region, voice, customVoiceName, rate, pitch, pauses
         case backgroundPlayback, sleepMinutes, preCacheChars, audioCacheDays
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = TTSSettings()
+        engine = try c.decodeIfPresent(TTSEngine.self, forKey: .engine) ?? d.engine
+        nrsConfigID = try c.decodeIfPresent(String.self, forKey: .nrsConfigID)
         region = try c.decodeIfPresent(String.self, forKey: .region) ?? d.region
         voice = try c.decodeIfPresent(String.self, forKey: .voice) ?? d.voice
         customVoiceName = try c.decodeIfPresent(String.self, forKey: .customVoiceName) ?? ""
@@ -338,6 +369,8 @@ struct TTSSettings: Codable, Equatable {
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(engine, forKey: .engine)
+        try c.encodeIfPresent(nrsConfigID, forKey: .nrsConfigID)
         try c.encode(region, forKey: .region)
         try c.encode(voice, forKey: .voice)
         try c.encode(customVoiceName, forKey: .customVoiceName)

@@ -16,12 +16,14 @@ enum TTSAudioCache {
 
     // MARK: - 纯函数（单测覆盖）
 
+    /// engine 指纹进键（D-43）：Azure 与 .nrs 配置、不同配置之间
+    /// 同句不串音；默认 "azure" 保持旧调用兼容
     static func key(text: String, voice: String, rate: Double, pitch: Double,
-                    pauses: PauseSettings) -> String {
+                    pauses: PauseSettings, engine: String = "azure") -> String {
         let pausePart = [pauses.comma, pauses.semicolon, pauses.sentence,
                          pauses.ellipsis, pauses.paragraph, pauses.title]
             .map(String.init).joined(separator: ",")
-        let raw = [text, voice,
+        let raw = [engine, text, voice,
                    String(format: "%.2f", rate),
                    String(format: "%.2f", pitch),
                    pausePart].joined(separator: "\u{1}")
@@ -29,9 +31,11 @@ enum TTSAudioCache {
             .map { String(format: "%02x", $0) }.joined()
     }
 
-    static func key(text: String, settings: TTSSettings) -> String {
+    static func key(text: String, settings: TTSSettings,
+                    engineFingerprint: String = "azure") -> String {
         key(text: text, voice: settings.effectiveVoice,
-            rate: settings.rate, pitch: settings.pitch, pauses: settings.pauses)
+            rate: settings.rate, pitch: settings.pitch, pauses: settings.pauses,
+            engine: engineFingerprint)
     }
 
     /// 过期判定：最后访问距今超过保留天数即过期（恰好等于保留）；

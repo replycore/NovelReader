@@ -7,6 +7,8 @@ struct ReaderView: View {
     @EnvironmentObject private var store: LibraryStore
     @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var fontDownloads = FontDownloadManager.shared
     let book: Book
 
     @State private var chapters: [Chapter] = []
@@ -40,13 +42,17 @@ struct ReaderView: View {
     }
 
     private var settings: ReaderSettings { store.effectiveSettings(bookID: book.id) }
+    /// 渲染用设置（D-41 自动夜间）：颜色类一律读它，其余读 settings
+    private var displaySettings: ReaderSettings {
+        settings.displaySettings(colorScheme: colorScheme)
+    }
     private var chapter: Chapter? {
         chapters.indices.contains(chapterIndex) ? chapters[chapterIndex] : nil
     }
 
     var body: some View {
         ZStack {
-            settings.effectiveBackground.ignoresSafeArea()
+            displaySettings.effectiveBackground.ignoresSafeArea()
             backgroundImageLayer
             content
                 .id(pageIdentity)
@@ -221,7 +227,7 @@ struct ReaderView: View {
                 VStack(alignment: .leading, spacing: settings.paragraphSpacing + (settings.paragraphBlankLine ? settings.fontSize : 0)) {
                     Text(display(chapter.title))
                         .font(.title3.bold())
-                        .foregroundStyle(settings.effectiveText)
+                        .foregroundStyle(displaySettings.effectiveText)
                         .padding(.bottom, 6)
                     ForEach(Array(chapter.paragraphs.enumerated()), id: \.offset) { index, paragraph in
                         paragraphText(paragraph)
@@ -274,7 +280,7 @@ struct ReaderView: View {
                     Text(headerFooterText(settings.headerContent))
                     Spacer()
                 }
-                .font(.caption2).foregroundStyle(settings.theme.secondary)
+                .font(.caption2).foregroundStyle(displaySettings.theme.secondary)
                 .padding(.horizontal, settings.horizontalMargin).padding(.top, 8)
             }
             Spacer()
@@ -284,7 +290,7 @@ struct ReaderView: View {
                     footerProgress
                     Text(headerFooterText(settings.footerContent))
                 }
-                .font(.caption2).foregroundStyle(settings.theme.secondary)
+                .font(.caption2).foregroundStyle(displaySettings.theme.secondary)
                 .padding(.horizontal, settings.horizontalMargin).padding(.bottom, 8)
             }
         }
@@ -351,7 +357,7 @@ struct ReaderView: View {
         let full = NSRange(location: 0, length: attributed.length)
         attributed.addAttribute(.font, value: uiFont(), range: full)
         attributed.addAttribute(.foregroundColor,
-                                value: UIColor(settings.effectiveText), range: full)
+                                value: UIColor(displaySettings.effectiveText), range: full)
         if settings.letterSpacing != 0 {
             attributed.addAttribute(.kern, value: settings.letterSpacing, range: full)
         }
@@ -375,35 +381,15 @@ struct ReaderView: View {
     }
 
     private func uiFont() -> UIFont {
-        let size = CGFloat(settings.fontSize)
-        if let name = settings.customFontName, let font = UIFont(name: name, size: size) {
-            return font
-        }
-        switch settings.font {
-        case .song:
-            return UIFont(name: "STSongti-SC-Regular", size: size)
-                ?? .systemFont(ofSize: size, weight: uiWeight)
-        case .kai:
-            return UIFont(name: "STKaiti-SC-Regular", size: size)
-                ?? .systemFont(ofSize: size, weight: uiWeight)
-        case .hei:
-            return .systemFont(ofSize: size, weight: uiWeight)
-        case .yuan:
-            let base = UIFont.systemFont(ofSize: size, weight: uiWeight)
-            if let descriptor = base.fontDescriptor.withDesign(.rounded) {
-                return UIFont(descriptor: descriptor, size: size)
+        // 宋/楷/圆为可下载字体（D-41）：未下载时触发按需下载，
+        // 下载完成 fontDownloads 状态变化触发重渲染换真字体；
+        // 下载中暂回退系统字体，Aa 面板明示状态不冒充
+        if let pending = ReaderFontResolver.pendingDownloadName(settings: settings) {
+            Task { @MainActor in
+                FontDownloadManager.shared.ensureDownloaded(postScriptName: pending)
             }
-            return base
         }
-    }
-
-    private var uiWeight: UIFont.Weight {
-        switch settings.fontWeight {
-        case .light: return .light
-        case .regular: return .regular
-        case .medium: return .medium
-        case .bold: return .bold
-        }
+        return ReaderFontResolver.uiFont(settings: settings)
     }
 
     private func display(_ text: String) -> String {
@@ -419,15 +405,15 @@ struct ReaderView: View {
                 .disabled(chapterIndex >= chapters.count - 1)
         }
         .font(.subheadline)
-        .foregroundStyle(settings.effectiveText)
+        .foregroundStyle(displaySettings.effectiveText)
     }
 
     // MARK: - 菜单条
 
     /// 栏内次级色：主题文字色 65% 透明度叠栏底，六主题与自定义色下
     /// 对比度均跟随正文（主题 secondary 的系统绿/棕在浅底上偏弱，D-35）
-    private var barSecondary: Color { settings.effectiveText.opacity(0.65) }
-    private var barDivider: Color { settings.effectiveText.opacity(0.14) }
+    private var barSecondary: Color { displaySettings.effectiveText.opacity(0.65) }
+    private var barDivider: Color { displaySettings.effectiveText.opacity(0.14) }
 
     /// 顶栏：底色取主题 effectiveBackground（自定义色/背景图时同为近似底），
     /// 文字/图标取 effectiveText，纯黑夜间即黑底浅字（D-35）
@@ -454,10 +440,10 @@ struct ReaderView: View {
             }
             .accessibilityLabel("朗读")
         }
-        .foregroundStyle(settings.effectiveText)
+        .foregroundStyle(displaySettings.effectiveText)
         .padding(.horizontal, 16).padding(.vertical, 10)
         .frame(maxWidth: .infinity)
-        .background(settings.effectiveBackground)
+        .background(displaySettings.effectiveBackground)
         .overlay(alignment: .bottom) {
             Rectangle().fill(barDivider).frame(height: 0.5)
         }
@@ -473,7 +459,7 @@ struct ReaderView: View {
                         goChapter(Int((sliderValue * Double(chapters.count - 1)).rounded()))
                     }
                 }
-                .tint(settings.effectiveText)
+                .tint(displaySettings.effectiveText)
                 Text("\(chapters.count)").font(.caption).monospacedDigit()
                     .foregroundStyle(barSecondary)
                 if settings.progressStyle == .percent {
@@ -505,10 +491,10 @@ struct ReaderView: View {
                     .accessibilityLabel("阅读设置")
             }
         }
-        .foregroundStyle(settings.effectiveText)
+        .foregroundStyle(displaySettings.effectiveText)
         .padding(.horizontal, 18).padding(.vertical, 12)
         .frame(maxWidth: .infinity)
-        .background(settings.effectiveBackground)
+        .background(displaySettings.effectiveBackground)
         .overlay(alignment: .top) {
             Rectangle().fill(barDivider).frame(height: 0.5)
         }
@@ -547,9 +533,15 @@ struct ReaderView: View {
             aaPanelHeader
             Divider().overlay(barDivider)
             AaView(book: book)
+                // 表单行/文字按面板底色明暗取色（D-41）：自动夜间
+                // 纯黑面板配深色表单，浅主题配浅色表单，不混搭
+                .environment(\.colorScheme,
+                             (displaySettings.theme.isDark
+                              || (displaySettings.useCustomColors && colorScheme == .dark))
+                                 ? .dark : .light)
         }
         .frame(height: aaPanelHeightResolved)
-        .background(settings.effectiveBackground.opacity(0.97))
+        .background(displaySettings.effectiveBackground.opacity(0.97))
         .clipShape(UnevenRoundedRectangle(
             topLeadingRadius: 20, bottomLeadingRadius: 20,
             bottomTrailingRadius: 20, topTrailingRadius: 20,
@@ -582,7 +574,7 @@ struct ReaderView: View {
                 .accessibilityLabel("关闭阅读设置")
             }
         }
-        .foregroundStyle(settings.effectiveText)
+        .foregroundStyle(displaySettings.effectiveText)
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 8)
@@ -719,7 +711,8 @@ struct ReaderView: View {
         }
         ttsPlayer.play(sentences: sentences, settings: store.ttsSettings,
                        title: book.title, chapterTitle: chapter.title,
-                       pauseOverrides: pauseOverrides)
+                       pauseOverrides: pauseOverrides,
+                       nrsConfig: store.selectedNRSConfig)
     }
 }
 
