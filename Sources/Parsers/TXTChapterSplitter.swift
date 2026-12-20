@@ -158,6 +158,36 @@ return chapters
 /// 目录区之后的首个真标题不受影响。仅抑制出现在正文开始
 /// 前或紧跟卷标题后的连续标题串（书中段连续短章标题后跟
 /// 正文的正常结构每章都有正文，不会连续 4 标题）。
+
+/// 提取「第X章/节/回/话/幕」章号（阿拉伯/中文数字），无则 nil
+static func chapterNumber(_ line: String) -> Int? {
+let chinese: [Character: Int] = ["零": 0, "〇": 0, "一": 1, "二": 2,
+"两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7,
+"八": 8, "九": 9]
+guard let start = line.firstIndex(of: "第") else { return nil }
+var idx = line.index(after: start)
+var digits = ""
+var value = 0
+var saw = false
+while idx < line.endIndex {
+let c = line[idx]
+if c.isNumber, let d = c.wholeNumberValue {
+digits += String(d); saw = true
+} else if let d = chinese[c] {
+value = value * 10 + d; saw = true
+} else if c == "十" {
+value = (value == 0 ? 1 : value) * 10; saw = true
+} else if c == "百" {
+value = (value == 0 ? 1 : value) * 100; saw = true
+} else { break }
+idx = line.index(after: idx)
+}
+guard saw, idx < line.endIndex,
+"章节回话幕".contains(line[idx]) else { return nil }
+if !digits.isEmpty { return Int(digits) }
+return value
+}
+
 static func suppressTOC(lines: [String], kinds: inout [LineKind]) {
 var i = 0
 var sawBody = false
@@ -172,8 +202,20 @@ let run = j - i
 // 阈值取 4 且要求串中标题互不相同（重复标题是正文
 // 呼应不是目录）才抑制。
 let titles = Array(lines[i..<j])
-if run >= tocRunThreshold, Set(titles).count == run,!sawBody {
-for k in i..<j { kinds[k] = .body}
+if run >= tocRunThreshold, Set(titles).count == run, !sawBody {
+// 目录串后紧跟真第一章时章号重启（第8章→第一章）：
+// 只抑制重启点之前的目录区，真标题保留切章
+var cut = j
+var maxNumber = 0
+for k in i..<j {
+if let n = chapterNumber(lines[k]) {
+if maxNumber > 0, n <= maxNumber { cut = k; break }
+maxNumber = max(maxNumber, n)
+}
+}
+if cut - i >= tocRunThreshold {
+for k in i..<cut { kinds[k] = .body}
+}
 // 目录行前插入标记由调用方无法改 lines：借首行
 // 仍为正文段落，章名走默认「正文」；为让目录可辨，
 // 把首行改判 special 标题「目录」语义——但 lines
