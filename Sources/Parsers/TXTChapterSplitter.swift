@@ -27,7 +27,8 @@ static let fallbackChapterChars = 6000
 
 private static let numerals = "0-9０-９零〇一二三四五六七八九十百千两万亿"
 /// 装饰符包裹：[]《》〈〉「」『』()（）*★☆◆◇■□·—-=~# 等
-private static let deco = "[\\]》〉」』）)\\*★☆◆◇■□·\\-—=~#\\s]*"
+private static let decoEnd = "[\\]】》〉」』）)\\*★☆◆◇■□·\\-—=~#\\s]*"
+private static let deco = "[\\[【《〈「『（(\\*★☆◆◇■□·\\-—=~#\\s]*"
 
 private static func regex(_ pattern: String) -> NSRegularExpression? {
 try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
@@ -62,8 +63,8 @@ regex("^\(deco)(\\d{1,4})([、.．:：\\s]+[^。！？!?；;]{1,30})?\(decoEnd)$
 
 /// 单行分类（不含目录页上下文抑制）。trim 后判定。
 static func classify(_ rawLine: String) -> LineKind {
-let line = rawLine.trimmingCharacters(in:.whitespaces)
-guard!line.isEmpty, line.count <= maxTitleLength else { return.body}
+let line = rawLine.trimmingCharacters(in: .whitespaces)
+guard !line.isEmpty, line.count <= maxTitleLength else { return.body}
 // 含句末标点的行基本是正文（标题副题已在正则里排除，
 // 这里再挡装饰符包裹的正文句）
 func matches(_ r: NSRegularExpression?) -> Bool {
@@ -91,9 +92,9 @@ static func split(_ text: String) -> [Chapter] {
 let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
 .replacingOccurrences(of: "\r", with: "\n")
 let rawLines = normalized.components(separatedBy: "\n")
-.map { $0.trimmingCharacters(in:.whitespaces)}
+.map { $0.trimmingCharacters(in: .whitespaces)}
 let lines = rawLines.filter {!$0.isEmpty}
-guard!lines.isEmpty else { return []}
+guard !lines.isEmpty else { return []}
 
 var kinds = lines.map(classify)
 suppressTOC(lines: lines, kinds: &kinds)
@@ -110,7 +111,7 @@ var sawTitle = false
 
 func flush() {
 let body = paragraphs.filter {!$0.isEmpty}
-guard!body.isEmpty || sawTitle else { return}
+guard !body.isEmpty || sawTitle else { return}
 // 卷标题章本身无正文时不单独成章（卷名进后续章标题前缀）
 if body.isEmpty, chapters.isEmpty || title == currentVolume {
 return
@@ -124,14 +125,14 @@ switch kind {
 case.volume:
 flush()
 currentVolume = cleanTitle(line)
-title = currentVolume?? line
+title = currentVolume ??  line
 paragraphs = []
 sawTitle = true
 case.chapter,.special:
 flush()
 let own = cleanTitle(line)
 // 卷分级：章标题带卷名前缀，目录里能看出层级
-title = currentVolume.map { "\($0) · \(own)"}?? own
+title = currentVolume.map { "\($0) · \(own)"} ??  own
 paragraphs = []
 sawTitle = true
 case.body:
@@ -200,7 +201,7 @@ numericIndices.append(i)
 realTitles += 1
 }
 }
-guard!numericIndices.isEmpty else { return}
+guard !numericIndices.isEmpty else { return}
 let bodyCount = kinds.filter { $0 == .body}.count
 if realTitles > 0 || numericIndices.count > bodyCount * 2 {
 for i in numericIndices { kinds[i] = .body}
@@ -213,7 +214,7 @@ static func fallbackSplit(_ paragraphs: [String],
 firstTitle: String? = nil) -> [Chapter] {
 let total = paragraphs.reduce(0) { $0 + $1.count}
 guard total > fallbackChapterChars else {
-return [Chapter(index: 0, title: firstTitle?? "正文",
+return [Chapter(index: 0, title: firstTitle ??  "正文",
 paragraphs: paragraphs)]
 }
 let target = max(fallbackChapterChars, total / max(total / fallbackChapterChars, 1))
@@ -221,11 +222,11 @@ var chapters: [Chapter] = []
 var current: [String] = []
 var chars = 0
 func flush() {
-guard!current.isEmpty else { return}
+guard !current.isEmpty else { return}
 let n = chapters.count + 1
 chapters.append(Chapter(
 index: chapters.count,
-title: n == 1 ? (firstTitle ?? "第1部分") : "第\(n)部分",
+title: n == 1 ? (firstTitle  ??  "第1部分") : "第\(n)部分",
 paragraphs: current))
 current = []
 chars = 0
@@ -241,13 +242,13 @@ return chapters
 
 /// 标题清理：去装饰符与多余空白，保留原文主体
 static func cleanTitle(_ line: String) -> String {
-var s = line.trimmingCharacters(in:.whitespaces)
+var s = line.trimmingCharacters(in: .whitespaces)
 let decoSet = CharacterSet(
 charactersIn: "《》〈〉「」『』*★☆◆◇■□=~#")
 s = s.trimmingCharacters(in: decoSet)
-.trimmingCharacters(in:.whitespaces)
+.trimmingCharacters(in: .whitespaces)
 // 连续空白压成单空格
-while s.contains(" ") { s = s.replacingOccurrences(of: " ", with: " ")}
+while s.contains("  ") { s = s.replacingOccurrences(of: "  ", with: " ") }
 s = s.replacingOccurrences(of: "　", with: " ")
 return s.isEmpty ? line : s
 }
