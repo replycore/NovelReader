@@ -82,7 +82,7 @@ final class FontDownloadManager: ObservableObject {
     static let downloadTimeoutSeconds: TimeInterval = 60
 
     /// 超时判定（纯函数）：下载中且已超过上限才算超时
-    static func isTimedOut(startedAt: Date, now: Date,
+    nonisolated static func isTimedOut(startedAt: Date, now: Date,
                            state: State?) -> Bool {
         state == .downloading
             && now.timeIntervalSince(startedAt) >= downloadTimeoutSeconds
