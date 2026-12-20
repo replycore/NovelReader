@@ -162,7 +162,7 @@ final class LibraryStore: ObservableObject {
 
     /// 清单/缓存来源文件名单组件校验（审计 B H-2）：拒路径
     /// 分隔符/.. /隐藏文件，非法返回 nil 调用方跳过删除/读取。
-    static func safeBasename(_ name: String) -> String? {
+    nonisolated static func safeBasename(_ name: String) -> String? {
         let base = (name as NSString).lastPathComponent
         guard base == name, !base.isEmpty, !base.hasPrefix("."),
               !base.contains("/"), !base.contains("\\") else { return nil }
@@ -643,7 +643,7 @@ final class LibraryStore: ObservableObject {
     /// 图片按最长边上限等比缩小后转 JPEG（第十三波 D-52）：
     /// 原图直存会让一张手机照片封面占数 MB、内存缓存抱
     /// 全尺寸图；已在上限内不放大、不重采样。
-    static func downscaledJPEG(data: Data,
+    nonisolated static func downscaledJPEG(data: Data,
                                maxDimension: CGFloat) -> Data? {
         // ImageIO 限尺寸解码（第十五波 D-54 审计：旧实现
         // 先 UIImage(data:) 全尺寸解码再缩小，大照片
@@ -663,7 +663,7 @@ final class LibraryStore: ObservableObject {
 
     /// 限尺寸解码图片文件（旧备份/旧版本存的大图读时不
     /// 全尺寸进内存）：ImageIO 缩略图路径，最长边封顶。
-    static func downsampledImage(at url: URL,
+    nonisolated static func downsampledImage(at url: URL,
                                  maxDimension: CGFloat) -> UIImage? {
         guard let source = CGImageSourceCreateWithURL(
             url as CFURL, nil) else { return nil }
