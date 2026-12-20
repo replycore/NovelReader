@@ -60,13 +60,14 @@ enum ComicPages {
 /// DOCX = ZIP + word/document.xml。XMLParser 抽 w:t、w:p 分段，
 /// 标题样式（Heading1/2、标题 1/2 或 outlineLvl 0/1）切章，core.xml 取标题作者。
 enum DOCXParser {
-    static func parse(url: URL) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL? = nil) throws -> ParsedBook {
         let archive: Archive
         do { archive = try Archive(url: url, accessMode: .read) }
         catch { throw ParseError.corrupt("DOCX 不是有效的 ZIP") }
 
         func entryData(_ path: String) -> Data? {
-            guard let entry = archive[path] else { return nil }
+            guard let entry = archive[path],
+                  entry.uncompressedSize <= 100_000_000 else { return nil }
             var data = Data()
             do { _ = try archive.extract(entry) { data.append($0) } } catch { return nil }
             return data
@@ -87,13 +88,49 @@ enum DOCXParser {
             }
         }
 
+        // 图片关系表（第十波 D-48）：word/_rels/document.xml.rels
+        // rId -> Target（相对 word/，如 media/image1.png）
+        var imageRels: [String: String] = [:]
+        if let relsData = entryData("word/_rels/document.xml.rels"),
+           let rels = String(data: relsData, encoding: .utf8),
+           let regex = try? NSRegularExpression(pattern: "<Relationship\\b[^>]*>") {
+            for m in regex.matches(in: rels, range: NSRange(rels.startIndex..., in: rels)) {
+                let tag = String(rels[Range(m.range, in: rels)!])
+                if let id = TextCleaner.firstMatch("Id\\s*=\\s*\"([^\"]+)\"", in: tag),
+                   let target = TextCleaner.firstMatch(
+                       "Target\\s*=\\s*\"([^\"]+)\"", in: tag) {
+                    imageRels[id] = target
+                }
+            }
+        }
+
         let delegate = DOCXDelegate()
         let parser = XMLParser(data: document)
         parser.delegate = delegate
         guard parser.parse() else {
             throw ParseError.corrupt("DOCX document.xml 解析失败：\(parser.parserError?.localizedDescription ?? "未知")")
         }
-        let chapters = delegate.chapters()
+        var writer = InlineImageWriter(workDir: workDir, prefix: "docx")
+        let chapters = delegate.chapters().map { chapter -> Chapter in
+            let extracted = InlineImageExtractor.extractMarkers(
+                paragraphs: chapter.paragraphs) { key in
+                // key 为 rId；关系缺失/目标文件缺失/EMF·WMF 等
+                // iOS 解不了的格式跳过该图，正文不受影响
+                guard let target = imageRels[key] else { return nil }
+                let path = target.hasPrefix("/")
+                    ? String(target.dropFirst())
+                    : InlineImageExtractor.resolveRelative(
+                        baseDir: "word", src: target)
+                guard let data = entryData(path),
+                      let ext = InlineImageExtractor.imageExtension(data: data)
+                else { return nil }
+                return writer.save(key: path, data: data, ext: ext)
+            }
+            return Chapter(index: chapter.index, title: chapter.title,
+                           paragraphs: extracted.paragraphs,
+                           imageNames: chapter.imageNames,
+                           inlineImages: extracted.inlineImages)
+        }
         guard !chapters.isEmpty else { throw ParseError.emptyContent }
         return ParsedBook(title: title, author: author, chapters: chapters)
     }
@@ -129,6 +166,12 @@ private final class DOCXDelegate: NSObject, XMLParserDelegate {
             }
         case "w:t":
             inText = true
+        case "a:blip", "v:imagedata":
+            // 内嵌图引用（第十波）：r:embed（DrawingML）/ r:id（VML）
+            if inParagraph,
+               let rid = attributes["r:embed"] ?? attributes["r:id"] {
+                current += "\u{E000}\(rid)\u{E001}"
+            }
         case "w:tab" where inParagraph:
             current += " "
         case "w:br", "w:cr":
@@ -177,10 +220,23 @@ private final class DOCXDelegate: NSObject, XMLParserDelegate {
             }
             body = []
         }
+        // 纯图章 body 只有标记段，同样保留（extractMarkers 后段落可为空）
         for (text, isHeading) in paragraphs {
             if isHeading {
                 flush()
-                title = text
+                // 标题段里的图片标记不进标题，作新章首段标记保留位置
+                var cleanTitle = ""
+                var rest = text[...]
+                var markers: [String] = []
+                while let open = rest.firstIndex(of: "\u{E000}"),
+                      let close = rest[open...].firstIndex(of: "\u{E001}") {
+                    cleanTitle += rest[..<open]
+                    markers.append(String(rest[open...close]))
+                    rest = rest[rest.index(after: close)...]
+                }
+                cleanTitle += rest
+                title = cleanTitle.trimmingCharacters(in: .whitespaces)
+                body.append(contentsOf: markers)
             } else {
                 body.append(text)
             }
@@ -196,10 +252,25 @@ private final class DOCXDelegate: NSObject, XMLParserDelegate {
 /// \uN Unicode（跳过 \uc 个回退字符）、\par 分段、跳过 fonttbl/colortbl/info/pict
 /// 等目标组与 \* 未知目标组、\{ \} \\ 转义。分章走 TXT 章节正则。
 enum RTFParser {
-    static func parse(url: URL) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL? = nil) throws -> ParsedBook {
         let data = try Data(contentsOf: url)
-        let text = parseText([UInt8](data))
-        let chapters = TXTParser.splitChapters(text)
+        let (text, images) = parseTextWithImages([UInt8](data))
+        var writer = InlineImageWriter(workDir: workDir, prefix: "rtf")
+        let chapters = TXTParser.splitChapters(text).map { chapter -> Chapter in
+            let extracted = InlineImageExtractor.extractMarkers(
+                paragraphs: chapter.paragraphs) { key in
+                // key 为图片序号；EMF/WMF 等魔数判不出的跳过该图
+                guard let index = Int(key), images.indices.contains(index),
+                      let ext = InlineImageExtractor.imageExtension(
+                          data: images[index])
+                else { return nil }
+                return writer.save(key: key, data: images[index], ext: ext)
+            }
+            return Chapter(index: chapter.index, title: chapter.title,
+                           paragraphs: extracted.paragraphs,
+                           imageNames: chapter.imageNames,
+                           inlineImages: extracted.inlineImages)
+        }
         guard !chapters.isEmpty else { throw ParseError.emptyContent }
         return ParsedBook(title: BookParser.fallbackTitle(url), author: "", chapters: chapters)
     }
@@ -208,10 +279,16 @@ enum RTFParser {
         var codepage: Int = 1252
         var ucSkip: Int = 1
         var ignore: Bool = false
+        /// \pict 捕获（第十波）：所在组深度（stack.count），
+        /// hex 文本与 \bin 原始字节二选一累积
+        var pictDepth: Int?
+        var pictHex: String = ""
+        var pictBinary = Data()
+        var pictBinRemaining: Int = 0
     }
 
     private static let skipDestinations: Set<String> = [
-        "fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "header",
+        "fonttbl", "colortbl", "stylesheet", "info", "object", "header",
         "footer", "headerl", "headerr", "headerf", "footerl", "footerr", "footerf",
         "footnote", "annotation", "generator", "themedata", "colorschememapping",
         "latentstyles", "datastore", "listtable", "listoverridetable", "rsidtbl",
@@ -220,6 +297,15 @@ enum RTFParser {
     ]
 
     static func parseText(_ bytes: [UInt8]) -> String {
+        parseTextWithImages(bytes).text
+    }
+
+    /// 正文 + 内嵌图数据（第十波）：\pict 组 hex/\bin 捕获，
+    /// 正文在图位置留私有标记（序号）；{\*\shppict{\pict}} 取
+    /// 新格式、{\nonshppict} 旧回退整组跳过防重复图。
+    static func parseTextWithImages(_ bytes: [UInt8])
+        -> (text: String, images: [Data]) {
+        var images: [Data] = []
         var out = ""
         var pending: [UInt8] = [] // 待按代码页解码的字节（\'xx 与裸高位字节）
         var stack: [State] = [State()]
@@ -238,6 +324,13 @@ enum RTFParser {
 
         while i < bytes.count {
             let byte = bytes[i]
+            // \binN 原始字节：可含花括号/反斜杠，逐字节吞不走词法
+            if let top = stack.last, top.pictBinRemaining > 0 {
+                stack[stack.count - 1].pictBinary.append(byte)
+                stack[stack.count - 1].pictBinRemaining -= 1
+                i += 1
+                continue
+            }
             switch byte {
             case 0x7B: // {
                 flushPending()
@@ -245,6 +338,28 @@ enum RTFParser {
                 i += 1
             case 0x7D: // }
                 flushPending()
+                if let top = stack.last, top.pictDepth == stack.count {
+                    // \pict 组结束：hex 解码（奇数位/非法字符容错），
+                    // 有数据才留标记；空 pict 不留空位
+                    var data = top.pictBinary
+                    if data.isEmpty {
+                        let hex = top.pictHex.filter { $0.isHexDigit }
+                        var index = hex.startIndex
+                        while let next = hex.index(index, offsetBy: 2,
+                                                   limitedBy: hex.endIndex),
+                              next > index {
+                            if let byte = UInt8(hex[index..<next], radix: 16) {
+                                data.append(byte)
+                            }
+                            index = next
+                        }
+                    }
+                    if !data.isEmpty {
+                        flushPending() // 图前待解码字节先入正文保序
+                        out += "\u{E000}\(images.count)\u{E001}"
+                        images.append(data)
+                    }
+                }
                 if stack.count > 1 { stack.removeLast() }
                 i += 1
             case 0x5C: // \ 控制字/控制符号
@@ -279,6 +394,17 @@ enum RTFParser {
                     if !digits.isEmpty { number = sign * (Int(digits) ?? 0) }
                     if k < bytes.count, bytes[k] == 0x20 { k += 1 } // 分隔空格不算正文
                     i = k
+                    if word == "pict", stack.last?.ignore != true {
+                        flushPending()
+                        stack[stack.count - 1].pictDepth = stack.count
+                        stack[stack.count - 1].pictHex = ""
+                        stack[stack.count - 1].pictBinary = Data()
+                    } else if word == "bin", let number, number > 0,
+                              stack.last?.pictDepth != nil {
+                        stack[stack.count - 1].pictBinRemaining = number
+                        // \binN 后紧跟一个分隔空格不算数据（RTF 规范）
+                        if i < bytes.count, bytes[i] == 0x20 { i += 1 }
+                    }
                     let result = handleControlWord(
                         word, number: number,
                         ignore: stack.last?.ignore == true,
@@ -302,8 +428,16 @@ enum RTFParser {
                         case 0x7B, 0x7D, 0x5C: // \{ \} \\
                             if skipFallback > 0 { skipFallback -= 1 }
                             else { appendText(String(Character(UnicodeScalar(next)))) }
-                        case 0x2A: // \* 未知目标组：整组跳过
-                            if !stack.isEmpty { stack[stack.count - 1].ignore = true }
+                        case 0x2A: // \* 未知目标组：整组跳过；
+                            // 但 {\*\shppict{\pict}} 是新格式图片，
+                            // 不跳过（旧回退 nonshppict 在跳过表内）
+                            let lookahead = String(
+                                bytes: Array(bytes[i..<min(i + 9, bytes.count)]),
+                                encoding: .ascii) ?? ""
+                            if !lookahead.hasPrefix("\\shppict"),
+                               !stack.isEmpty {
+                                stack[stack.count - 1].ignore = true
+                            }
                         case 0x7E: appendText("\u{00A0}") // \~ 不换行空格
                         case 0x5F: appendText("-")        // \_ 不换行连字符
                         case 0x2D: break                  // \- 可选连字符
@@ -317,6 +451,14 @@ enum RTFParser {
                 i += 1 // RTF 源码换行不算正文
             default:
                 i += 1
+                if let top = stack.last, top.pictDepth == stack.count {
+                    // \pict 组内裸字符是 hex 数据（空白忽略）
+                    if byte != 0x20, byte != 0x09 {
+                        stack[stack.count - 1].pictHex.append(
+                            Character(UnicodeScalar(byte)))
+                    }
+                    continue
+                }
                 if stack.last?.ignore == true { continue }
                 if skipFallback > 0 {
                     skipFallback -= 1
@@ -330,7 +472,7 @@ enum RTFParser {
             }
         }
         flushPending()
-        return out
+        return (out, images)
     }
 
     private struct ControlResult {
@@ -509,11 +651,17 @@ enum ZIPContainerParser {
         do { archive = try Archive(url: url, accessMode: .read) }
         catch { throw ParseError.corrupt("ZIP 无法打开") }
         var books: [InnerBook] = []
+        var totalBytes: UInt64 = 0
         for entry in archive where entry.type == .file {
             let name = (entry.path as NSString).lastPathComponent
             let ext = (name as NSString).pathExtension.lowercased()
             guard BookFormat.supported.contains(ext),
                   !entry.path.contains("__MACOSX"), !name.hasPrefix(".") else { continue }
+            totalBytes += entry.uncompressedSize
+            guard entry.uncompressedSize <= 200_000_000,
+                  totalBytes <= 500_000_000 else {
+                throw ParseError.corrupt("ZIP 内书籍解压总量过大")
+            }
             var data = Data()
             _ = try archive.extract(entry) { data.append($0) }
             books.append(InnerBook(name: name, data: data))
@@ -527,6 +675,7 @@ enum ZIPContainerParser {
         do { archive = try Archive(url: url, accessMode: .read) }
         catch { throw ParseError.corrupt("ZIP 无法打开") }
         var images: [(name: String, data: Data)] = []
+        var totalBytes: UInt64 = 0
         var hasBooks = false
         for entry in archive where entry.type == .file {
             let name = (entry.path as NSString).lastPathComponent
@@ -534,6 +683,11 @@ enum ZIPContainerParser {
             if BookFormat.supported.contains(ext) { hasBooks = true }
             guard ComicPages.imageExts.contains(ext),
                   !entry.path.contains("__MACOSX") else { continue }
+            totalBytes += entry.uncompressedSize
+            guard entry.uncompressedSize <= 50_000_000,
+                  totalBytes <= 500_000_000 else {
+                throw ParseError.corrupt("ZIP 内图片解压总量过大")
+            }
             var data = Data()
             _ = try archive.extract(entry) { data.append($0) }
             images.append((entry.path, data))
@@ -549,31 +703,78 @@ enum ZIPContainerParser {
     }
 }
 
-// MARK: - RAR / CBR（仅 stored 条目）
+// MARK: - RAR / CBR（UnRAR 真解压，D-47 取代 D-14）
 
-/// RAR4/RAR5 头解析，只抽 stored（不压缩）图片条目；
-/// 压缩条目明确抛「RAR 压缩暂不支持」，不写未经验证的 RAR 解压器（D-14）。
+/// RAR4/RAR5 压缩与 stored 条目均经 vendored UnRAR（7.1.8，
+/// 许可见 Sources/UnRAR/license.txt，仅解压）真解压；
+/// 加密档案无口令明确报错不猜。旧 parseRAR4/5 头解析保留作
+/// 结构对照与单测，不再是导入路径。
 enum RARParser {
-    static func parse(url: URL, workDir: URL) throws -> ParsedBook {
-        let bytes = [UInt8](try Data(contentsOf: url))
-        let entries: [(name: String, data: Data)]
-        if bytes.starts(with: [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00]) {
-            entries = try parseRAR5(bytes)
-        } else if bytes.starts(with: [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00]) {
-            entries = try parseRAR4(bytes)
-        } else {
-            throw ParseError.corrupt("不是 RAR 文件（签名不匹配）")
+    /// 解压全部条目到临时目录并读回（条目名=相对路径）。
+    static func extractEntries(url: URL) throws -> [(name: String, data: Data)] {
+        let fm = FileManager.default
+        let dest = fm.temporaryDirectory
+            .appendingPathComponent("nr-unrar-\(UUID().uuidString)",
+                                    isDirectory: true)
+        try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dest) }
+        let code = nr_unrar_extract_all(url.path, dest.path)
+        guard code == 0 else {
+            switch code {
+            case 22, 24:
+                throw ParseError.unsupportedFeature(
+                    "该 RAR/CBR 已加密，需要口令，暂不支持导入")
+            case 13, 14:
+                throw ParseError.corrupt("不是有效的 RAR 文件（UnRAR 错误 \(code)）")
+            default:
+                throw ParseError.corrupt("RAR 解压失败（UnRAR 错误 \(code)）")
+            }
         }
+        var entries: [(name: String, data: Data)] = []
+        if let enumerator = fm.enumerator(
+            at: dest, includingPropertiesForKeys: [.isRegularFileKey]) {
+            for case let file as URL in enumerator {
+                guard (try? file.resourceValues(forKeys: [.isRegularFileKey]))?
+                        .isRegularFile == true,
+                      let data = try? Data(contentsOf: file) else { continue }
+                let relative = String(file.path.dropFirst(dest.path.count + 1))
+                entries.append((relative, data))
+            }
+        }
+        return entries.sorted {
+            $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+
+    /// RAR 包内书籍条目（与 ZIP 容器同路逐本导入）；无书籍 nil。
+    static func bookEntries(url: URL) throws -> [ZIPContainerParser.InnerBook]? {
+        let books = try extractEntries(url: url).compactMap { entry
+            -> ZIPContainerParser.InnerBook? in
+            let name = (entry.name as NSString).lastPathComponent
+            let ext = (name as NSString).pathExtension.lowercased()
+            guard BookFormat.supported.contains(ext),
+                  ext != "rar", ext != "cbr",
+                  !entry.name.contains("__MACOSX"),
+                  !name.hasPrefix(".") else { return nil }
+            return ZIPContainerParser.InnerBook(name: name, data: entry.data)
+        }
+        return books.isEmpty ? nil : books
+    }
+
+    static func parse(url: URL, workDir: URL) throws -> ParsedBook {
+        let entries = try extractEntries(url: url)
         let images = entries.filter {
             ComicPages.imageExts.contains(($0.name as NSString).pathExtension.lowercased())
         }
-        guard !images.isEmpty else { throw ParseError.corrupt("RAR 内没有图片页") }
+        guard !images.isEmpty else {
+            throw ParseError.corrupt("RAR 内没有图片页（内含书籍请从导入入口逐本导入）")
+        }
         return try ComicPages.book(title: BookParser.fallbackTitle(url),
                                    images: images, workDir: workDir)
     }
 
     private static let compressedError = ParseError.unsupportedFeature(
-        "该 RAR/CBR 内图片为压缩存储，RAR 压缩暂不支持（仅支持 stored 不压缩条目；可先解压后打包为 CBZ）")
+        "RAR 压缩条目（旧头解析路径已停用，导入走 UnRAR 解压）")
 
     /// RAR4 块：CRC u16、类型 u8、flags u16、头长 u16，flags&0x8000 时跟 ADD_SIZE u32。
     /// 文件头 0x74（字段在块头与可选 ADD_SIZE 之后）：PACK_SIZE/UNP_SIZE u32、HOST_OS u8、CRC u32、时间 u32、
@@ -704,7 +905,7 @@ enum RARParser {
 /// 长度=载荷+9）、'$' 正文 zlib 块（长度=压缩字节+9）、0xF1 块尾、0x81 块索引、0x0C 文件尾。
 /// 结构经 umdlib 写入端源码核实；真实文件未实测，解析全程防御性校验。
 enum UMDParser {
-    static func parse(url: URL) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL? = nil) throws -> ParsedBook {
         let bytes = [UInt8](try Data(contentsOf: url))
         guard bytes.count > 12, Array(bytes[0..<4]) == [0x89, 0x9B, 0x9A, 0xDE] else {
             throw ParseError.corrupt("不是 UMD 文件（头签名不匹配）")
@@ -886,7 +1087,7 @@ enum CHMParser {
         var length: Int
     }
 
-    static func parse(url: URL) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL? = nil) throws -> ParsedBook {
         let bytes = [UInt8](try Data(contentsOf: url))
         let (entries, contentOffset) = try directory(bytes)
         let htmlEntries = entries.filter {
@@ -897,11 +1098,45 @@ enum CHMParser {
         guard !htmlEntries.isEmpty else {
             throw ParseError.corrupt("CHM 内没有 HTML 主题")
         }
-        // MSCompressed 段（section 1）整段 LZX 解压（实验性），失败明确报错
+        // MSCompressed 段（section 1）整段 LZX 解压（实验性）。
+        // HTML 在压缩段时失败明确报错（原行为）；只有图片在压缩段
+        // 时解压失败降级为无图，正文照常读（第十波 D-48）
         var compressedSection: [UInt8]?
+        let imageExts: Set<String> = ["jpg", "jpeg", "png", "gif", "bmp", "webp"]
+        let hasCompressedImage = entries.contains {
+            $0.section == 1 && imageExts.contains(
+                ($0.name as NSString).pathExtension.lowercased())
+        }
         if htmlEntries.contains(where: { $0.section == 1 }) {
             compressedSection = try decompressMSCompressed(
                 entries: entries, bytes: bytes, contentOffset: contentOffset)
+        } else if hasCompressedImage {
+            compressedSection = try? decompressMSCompressed(
+                entries: entries, bytes: bytes, contentOffset: contentOffset)
+        }
+        // 图片条目索引：规范化路径（去前导 /、小写）-> 条目
+        var imageEntries: [String: Entry] = [:]
+        for entry in entries where !entry.name.hasPrefix("::") {
+            let key = entry.name.hasPrefix("/")
+                ? String(entry.name.dropFirst()).lowercased()
+                : entry.name.lowercased()
+            imageEntries[key] = entry
+        }
+        var writer = InlineImageWriter(workDir: workDir, prefix: "chm")
+        func entryBytes(_ entry: Entry) -> Data? {
+            if entry.section == 1 {
+                guard let section = compressedSection,
+                      entry.offset >= 0, entry.length >= 0,
+                      entry.offset + entry.length <= section.count
+                else { return nil }
+                return Data(section[entry.offset..<(entry.offset + entry.length)])
+            }
+            guard entry.section == 0 else { return nil }
+            let start = contentOffset + entry.offset
+            guard entry.offset >= 0, entry.length >= 0,
+                  start >= 0, start + entry.length <= bytes.count
+            else { return nil }
+            return Data(bytes[start..<(start + entry.length)])
         }
         if let other = htmlEntries.first(where: { $0.section != 0 && $0.section != 1 }) {
             throw ParseError.unsupportedFeature(
@@ -928,8 +1163,23 @@ enum CHMParser {
                 data = Data(bytes[start..<end])
             }
             guard let html = TXTParser.decode(data) else { continue }
-            let paragraphs = TextCleaner.paragraphs(fromHTML: html)
-            guard !paragraphs.isEmpty else { continue }
+            // 内嵌图按原文位置（第十波）：src 相对主题目录解析，
+            // 条目缺失/段解不出/格式判不出跳过该图不崩
+            let entryDir = (entry.name as NSString).deletingLastPathComponent
+            let split = InlineImageExtractor.split(html: html) { src in
+                let path = InlineImageExtractor.resolveRelative(
+                    baseDir: entryDir.hasPrefix("/")
+                        ? String(entryDir.dropFirst()) : entryDir,
+                    src: src).lowercased()
+                guard let imageEntry = imageEntries[path]
+                        ?? imageEntries[String(path.drop(while: { $0 == "/" }))],
+                      let imageData = entryBytes(imageEntry),
+                      let ext = InlineImageExtractor.imageExtension(data: imageData)
+                else { return nil }
+                return writer.save(key: path, data: imageData, ext: ext)
+            }
+            let paragraphs = split.paragraphs
+            guard !paragraphs.isEmpty || !split.inlineImages.isEmpty else { continue }
             let heading = TextCleaner.firstMatch("<title[^>]*>(.*?)</title>", in: html)
                 .map(TextCleaner.stripTags)
                 ?? TextCleaner.firstMatch("<h[1-3][^>]*>(.*?)</h[1-3]>", in: html)
@@ -937,8 +1187,16 @@ enum CHMParser {
                 ?? (entry.name as NSString).lastPathComponent
             if bookTitle == nil { bookTitle = heading }
             var body = paragraphs
-            if body.first == heading { body.removeFirst() }
-            chapters.append(Chapter(index: chapters.count, title: heading, paragraphs: body))
+            var inlineImages = split.inlineImages
+            if body.first == heading {
+                body.removeFirst()
+                inlineImages = inlineImages.map {
+                    InlineImage(paragraphIndex: max($0.paragraphIndex - 1, 0),
+                                fileName: $0.fileName)
+                }
+            }
+            chapters.append(Chapter(index: chapters.count, title: heading,
+                                    paragraphs: body, inlineImages: inlineImages))
         }
         guard !chapters.isEmpty else { throw ParseError.emptyContent }
         return ParsedBook(title: bookTitle ?? BookParser.fallbackTitle(url),

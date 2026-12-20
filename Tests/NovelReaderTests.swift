@@ -414,15 +414,15 @@ final class NovelReaderTests: XCTestCase {
         return Data(bytes)
     }
 
-    func testRAR4StoredAndCompressed() throws {
-        let url = try tempFile("a.cbr", makeRAR4(method: 0x30))
-        let book = try RARParser.parse(url: url, workDir: url.deletingLastPathComponent())
-        XCTAssertEqual(book.chapters.first?.imageNames, ["0000.jpg"])
-
-        let compressedURL = try tempFile("b.cbr", makeRAR4(method: 0x33))
-        XCTAssertThrowsError(try RARParser.parse(
-            url: compressedURL, workDir: compressedURL.deletingLastPathComponent())) {
-            XCTAssertTrue(($0 as? ParseError)?.errorDescription?.contains("RAR 压缩暂不支持") == true)
+    func testRAR4ConstructedZeroCRCRejected() throws {
+        // D-47 起走 UnRAR 真解压：手写零 CRC 样本会被判坏档（本地 nrtest 实测 rc=14），
+        // 必须明确报错不假装；真压缩样本见 Wave12UnRARTests（rar 工具造）。
+        for method: UInt8 in [0x30, 0x33] {
+            let url = try tempFile("a.cbr", makeRAR4(method: method))
+            XCTAssertThrowsError(try RARParser.parse(
+                url: url, workDir: url.deletingLastPathComponent())) {
+                XCTAssertTrue(($0 as? ParseError)?.errorDescription?.contains("损坏") == true)
+            }
         }
     }
 

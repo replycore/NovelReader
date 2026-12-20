@@ -9,9 +9,14 @@ import Foundation
 ///   的 XHTML 再切章（图片不渲染）；索引缺失或重组任一步对不上时退回直抽
 ///   文本记录（骨架+片段原文拼接，靠 mbp:pagebreak 与 h1/h2 切章），不整本失败。
 ///   MOBI+KF8 合并文件（BOUNDARY）的 KF8 部分未处理，走直抽。
+/// - 内嵌图（第九波 D-46）：MOBI 头 firstImageIndex（记录 0 偏移 108）
+///   起的图片记录，按 img recindex（经典 MOBI，1 起）与
+///   kindle:embed:XXXX（KF8，base32 序号）引用提取落盘
+///   workDir/images/，按原文位置插入。KF8 embed 序号映射未经
+///   真实样本验证（见 DESIGN D-46 风险），recindex 为规格直读。
 enum MOBIParser {
 
-    static func parse(url: URL) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL? = nil) throws -> ParsedBook {
         let data = try Data(contentsOf: url)
         let bytes = [UInt8](data)
         let records = try pdbRecords(bytes)
@@ -35,6 +40,7 @@ enum MOBIParser {
         var fileVersion: UInt32 = 0
         var huffmanRecordOffset: UInt32 = 0
         var huffmanRecordCount: UInt32 = 0
+        var firstImageIndex: UInt32 = 0xFFFF_FFFF
         var fdstRecord: UInt32 = 0xFFFF_FFFF
         var fragmentIndexRecord: UInt32 = 0xFFFF_FFFF
         var skeletonIndexRecord: UInt32 = 0xFFFF_FFFF
@@ -52,6 +58,8 @@ enum MOBIParser {
                 huffmanRecordOffset = be32(record0, 112)
                 huffmanRecordCount = be32(record0, 116)
             }
+            // firstImageIndex（记录 0 偏移 108）：图片记录起始
+            if record0.count >= 112 { firstImageIndex = be32(record0, 108) }
             // KF8 字段（记录 0 偏移 192 FDST、248 片段索引、252 骨架索引）
             if record0.count >= 196 { fdstRecord = be32(record0, 192) }
             if record0.count >= 256 {
@@ -132,7 +140,39 @@ enum MOBIParser {
 
         let pdbName = pdbTitle(bytes)
         let title = exthTitle ?? fullName ?? pdbName ?? BookParser.fallbackTitle(url)
-        let chapters = chapters(fromMOBIHTML: html)
+        // 内嵌图提取（D-46）：recindex/kindle:embed → 图片记录落盘
+        var extractedImages: [Int: String] = [:]
+        func extractImage(recordIndex: Int) -> String? {
+            guard let workDir, records.indices.contains(recordIndex) else { return nil }
+            if let existing = extractedImages[recordIndex] { return existing }
+            let data = Data(records[recordIndex])
+            guard !data.isEmpty else { return nil }
+            let name = "mobi-\(recordIndex).\(imageExtension(data))"
+            let dir = workDir.appendingPathComponent("images", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(
+                    at: dir, withIntermediateDirectories: true)
+                try data.write(to: dir.appendingPathComponent(name))
+            } catch { return nil }
+            extractedImages[recordIndex] = name
+            return name
+        }
+        let chapters = chapters(fromMOBIHTML: html) { source in
+            guard firstImageIndex != 0xFFFF_FFFF else { return nil }
+            let base = Int(firstImageIndex)
+            if source.hasPrefix("recindex:"),
+               let n = Int(source.dropFirst("recindex:".count)), n >= 1 {
+                return extractImage(recordIndex: base + n - 1)
+            }
+            if source.hasPrefix("kindle:embed:") {
+                let token = String(source.dropFirst("kindle:embed:".count))
+                    .split(separator: "?").first.map(String.init) ?? ""
+                if let n = Int(token, radix: 32), n >= 1 {
+                    return extractImage(recordIndex: base + n - 1)
+                }
+            }
+            return nil
+        }
         guard !chapters.isEmpty else { throw ParseError.emptyContent }
         return ParsedBook(title: title, author: exthAuthor ?? "", chapters: chapters)
     }
@@ -278,7 +318,20 @@ enum MOBIParser {
     // MARK: HTML 分章
 
     /// mbp:pagebreak 与 h1/h2 切章；无标记则整本一章。
-    static func chapters(fromMOBIHTML html: String) -> [Chapter] {
+    /// 图片记录扩展名按魔数判定（记录本身无文件名）
+    static func imageExtension(_ data: Data) -> String {
+        let b = [UInt8](data.prefix(12))
+        if b.count >= 3, b[0] == 0xFF, b[1] == 0xD8 { return "jpg" }
+        if b.count >= 4, Array(b[0..<4]) == [0x89, 0x50, 0x4E, 0x47] { return "png" }
+        if b.count >= 3, Array(b[0..<3]) == Array("GIF".utf8) { return "gif" }
+        if b.count >= 12, Array(b[0..<4]) == Array("RIFF".utf8),
+           Array(b[8..<12]) == Array("WEBP".utf8) { return "webp" }
+        if b.count >= 2, Array(b[0..<2]) == Array("BM".utf8) { return "bmp" }
+        return "img"
+    }
+
+    static func chapters(fromMOBIHTML html: String,
+                         resolveImage: (String) -> String? = { _ in nil }) -> [Chapter] {
         var marked = html.replacingOccurrences(
             of: "(?i)<mbp:pagebreak[^>]*/>", with: "\u{1}CHAPTER\u{1}",
             options: .regularExpression)
@@ -292,14 +345,23 @@ enum MOBIParser {
         let parts = marked.components(separatedBy: "\u{1}CHAPTER\u{1}")
         var chapters: [Chapter] = []
         for part in parts {
-            let paragraphs = TextCleaner.paragraphs(fromHTML: part)
-            guard !paragraphs.isEmpty else { continue }
+            let split = InlineImageExtractor.split(html: part, resolve: resolveImage)
+            let paragraphs = split.paragraphs
+            guard !paragraphs.isEmpty || !split.inlineImages.isEmpty else { continue }
             let heading = TextCleaner.firstMatch("<h[1-6][^>]*>(.*?)</h[1-6]>", in: part)
                 .map(TextCleaner.stripTags)
             var body = paragraphs
-            if let heading, body.first == heading { body.removeFirst() }
+            var inlineImages = split.inlineImages
+            if let heading, body.first == heading {
+                body.removeFirst()
+                inlineImages = inlineImages.map {
+                    InlineImage(paragraphIndex: max($0.paragraphIndex - 1, 0),
+                                fileName: $0.fileName)
+                }
+            }
             let title = heading ?? "第\(chapters.count + 1)章"
-            chapters.append(Chapter(index: chapters.count, title: title, paragraphs: body))
+            chapters.append(Chapter(index: chapters.count, title: title,
+                                    paragraphs: body, inlineImages: inlineImages))
         }
         return chapters
     }

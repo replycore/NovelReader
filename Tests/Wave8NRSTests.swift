@@ -221,13 +221,16 @@ final class Wave8NRSTests: XCTestCase {
         XCTAssertEqual(settings.engine, .nrs)
 
         // 缓存键含引擎指纹：同句不同引擎/配置不串音
-        let pauses = PauseSettings()
+        var azureSettings = TTSSettings()
+        azureSettings.voice = "v"
+        var nrsSettings = azureSettings
+        nrsSettings.engine = .nrs
         let azureKey = TTSAudioCache.key(
-            text: "雾桥。", voice: "v", rate: 0, pitch: 0,
-            pauses: pauses, engine: "azure:eastasia")
+            text: "雾桥。", settings: azureSettings,
+            engineFingerprint: "azure:eastasia")
         let nrsKey = TTSAudioCache.key(
-            text: "雾桥。", voice: "v", rate: 0, pitch: 0,
-            pauses: pauses, engine: "nrs:abc")
+            text: "雾桥。", settings: nrsSettings,
+            engineFingerprint: "nrs:abc")
         XCTAssertNotEqual(azureKey, nrsKey)
     }
 

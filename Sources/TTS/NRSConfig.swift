@@ -70,11 +70,21 @@ struct NRSConfig: Codable, Equatable, Identifiable {
     var handles: [NRSHandle]
     var sourceFileName: String?    // 导入来源文件名（展示用）
 
-    /// 配置指纹：进音频缓存键，配置内容变了不串旧音
+    /// 配置指纹：进音频缓存键，配置内容变了不串旧音。
+    /// 第十三波 D-52 收窄：只含真正参与合成请求的字段
+    /// （登录地址/顶层请求头/各步 handle），id/名称/来源
+    /// 文件名只是标识与展示，改名不换键、不失效缓存。
     var fingerprint: String {
+        struct AudioRelevant: Encodable {
+            var loginUrl: String?
+            var headers: [String: String]
+            var handles: [NRSHandle]
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let data = (try? encoder.encode(self)) ?? Data()
+        let data = (try? encoder.encode(AudioRelevant(
+            loginUrl: loginUrl, headers: headers,
+            handles: handles))) ?? Data()
         return "nrs:" + SHA256.hash(data: data)
             .map { String(format: "%02x", $0) }.joined()
     }
@@ -265,6 +275,19 @@ enum NRSExecuteError: LocalizedError, Equatable {
             return "听书配置第 \(step) 步取音频失败：\(detail)"
         case .emptyAudio(let step):
             return "听书配置第 \(step) 步返回空音频"
+        }
+    }
+
+    /// 可重试性（第十一波）：网络/超时/429/5xx/空音频重试；
+    /// 配置本身问题（地址/规则/processType/提取）重试无用
+    var isRetryable: Bool {
+        switch self {
+        case .network, .emptyAudio: return true
+        case .httpStatus(let code, _, _):
+            return SynthesisRetryPolicy.isRetryableHTTP(code)
+        case .unsupportedProcessType, .unsupportedParserRule,
+             .badURL, .extractFailed:
+            return false
         }
     }
 }
@@ -472,19 +495,26 @@ enum NRSExecutor {
     static func synthesize(config: NRSConfig, text: String) async throws -> Data {
         var variables: [String: String] = [:]
         // 任一步 useCookies=false 则整条用无 cookie 会话
+        // 任一步 useCookies=false 则整条用无 cookie 会话；
+        // 允许 cookie 时用 shared 保登录态跨句（第十一波超时
+        // 走单请求 timeoutInterval，不换 session 丢 cookie）
         let session: URLSession = config.handles.contains { $0.useCookies == false }
             ? URLSession(configuration: .ephemeral)
             : .shared
         for (index, handle) in config.handles.enumerated() {
             let step = index + 1
             let isLast = index == config.handles.count - 1
-            let request = try makeRequest(handle: handle, step: step, text: text,
+            var request = try makeRequest(handle: handle, step: step, text: text,
                                           variables: variables,
                                           globalHeaders: config.headers)
+            request.timeoutInterval = 20
             let body: Data
             let response: URLResponse
             do {
                 (body, response) = try await session.data(for: request)
+            } catch let error as URLError where error.code == .timedOut {
+                throw NRSExecuteError.network(
+                    "请求超时（20 秒），该听书来源可能较慢或已失效", step: step)
             } catch {
                 throw NRSExecuteError.network(error.localizedDescription, step: step)
             }
@@ -543,6 +573,7 @@ enum NRSExecutor {
                         substitute(value, text: text, variables: variables),
                         forHTTPHeaderField: key)
                 }
+                audioRequest.timeoutInterval = 30
                 do {
                     let (audio, audioResponse) = try await session.data(for: audioRequest)
                     if let http = audioResponse as? HTTPURLResponse,

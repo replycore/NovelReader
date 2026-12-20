@@ -14,12 +14,22 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 合成结果（String 不能作 Result 的 Failure，故自定义）
     enum SynthesisOutcome {
         case success(Data)
-        case failure(String)
+        /// retryable：网络/限流/5xx 可自动重试退避（第十一波）
+        case failure(String, retryable: Bool = false)
     }
 
     @Published private(set) var state: State = .idle
     @Published private(set) var currentSentenceIndex: Int = -1
     @Published private(set) var sentences: [String] = []
+    /// 合成缓存进度（第十一波）：阅读页小条/悬浮球实时显示
+    @Published private(set) var cacheProgress = SynthesisCacheProgress()
+    /// 自然播完回调（第九波跨章连续朗读 D-46）：仅整章播完触发，
+    /// 手动停止/睡眠定时/合成失败不触发。ReaderView 在 playChapter
+    /// 时设置，stop 时由调用方作废其等待任务。
+    var onNaturalFinish: (() -> Void)?
+    /// 当前是否试听播放（第十三波 D-52）：听书历史记录
+    /// 据此排除试听句，不把试听位置记进书的历史
+    @Published private(set) var isPreviewPlayback = false
 
     private var settings = TTSSettings()
     /// 当前 .nrs 配置（engine=.nrs 时由 play/updateSettings 传入，D-43）
@@ -32,6 +42,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     private var nowPlayingChapter = ""
     /// 句后停顿覆盖（段落档/标题档，毫秒）：下标→停顿，play 时传入（D-40）
     private var pauseOverrides: [Int: Int] = [:]
+    /// 与 sentences 等长：对话句标记（D-53 多音色），
+    /// 缺省/试听为空数组全旁白
+    private var dialogueFlags: [Bool] = []
     /// 用户/后台/中断暂停请求：合成中暂停也生效，播前等待（D-40）
     private var pauseRequested = false
     private var pauseContinuation: CheckedContinuation<Void, Never>?
@@ -39,11 +52,27 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     private var pendingJump: Int?
     private var wasPlayingBeforeInterruption = false
     private var sleepTask: Task<Void, Never>?
+    /// 睡眠定时截止时间（审计 H1）：自动续章不重置，仅手动
+    /// 开始朗读/播放中改定时才重排；试听与手动停止清除。
+    private var sleepDeadline: Date?
+    /// 按章睡眠淡出（第十五波 D-54）：本章是否为按章停
+    /// 的最后一章（ReaderView 按 remaining==1 传入），
+    /// 最后一句最后至多 5 秒渐弱；分钟淡出走 sleepDeadline
+    /// 最后 30 秒。手动停/试听/换章即清，暂停冻结淡出、
+    /// 继续时按剩余时间重排，不误淡出。
+    private var isFinalSleepChapter = false
+    private var currentSentenceIsLast = false
+    private var sleepFadeTask: Task<Void, Never>?
     private var generation = 0 // stop/重播时作废旧回调
 
     // 提前缓存：已合成音频 / 合成中任务 / 待合成队列 / 预合成失败句
     private var audioCache: [Int: Data] = [:]
-    private var inFlight: [Int: Task<SynthesisOutcome, Never>] = [:]
+    /// 合成任务带身份令牌（审计 B M-1）：换设置/换章后旧任务
+    /// 完成不顶掉新任务记账、不写旧音进缓存
+    private var inFlight: [Int: (token: UUID,
+                                 task: Task<SynthesisOutcome, Never>)] = [:]
+    /// 设置版本：clearCache 递增，取音/播前复查防旧音播出
+    private var settingsVersion = 0
     private var pendingQueue: [Int] = []
     private var failedIndices: Set<Int> = []
     private var retriedIndices: Set<Int> = []
@@ -166,8 +195,20 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 换章/重播走这里：旧缓存全部失效。
     func play(sentences: [String], from startIndex: Int = 0, settings: TTSSettings,
               title: String = "", chapterTitle: String = "",
-              pauseOverrides: [Int: Int] = [:], nrsConfig: NRSConfig? = nil) {
+              pauseOverrides: [Int: Int] = [:], dialogueFlags: [Bool] = [],
+              nrsConfig: NRSConfig? = nil,
+              isPreview: Bool = false, resetSleepTimer: Bool = true,
+              isFinalSleepChapter: Bool = false) {
+        // 自动续章保留原睡眠截止（H1）；试听清回调防误续章（H2）
+        let preservedDeadline = (resetSleepTimer || isPreview)
+            ? nil : sleepDeadline
         stop()
+        self.isFinalSleepChapter = isPreview ? false : isFinalSleepChapter
+        isPreviewPlayback = isPreview
+        if isPreview {
+            onNaturalFinish = nil
+            sleepDeadline = nil
+        }
         guard !sentences.isEmpty else { return }
         self.sentences = sentences
         self.settings = settings
@@ -176,16 +217,38 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         nowPlayingTitle = title
         nowPlayingChapter = chapterTitle
         self.pauseOverrides = pauseOverrides
+        self.dialogueFlags = dialogueFlags
         generation += 1
         let gen = generation
         configureAudioSession()
-        startSleepTimer(minutes: settings.sleepMinutes, generation: gen)
+        if isPreview {
+            // 试听不启睡眠定时
+        } else if let deadline = preservedDeadline {
+            if deadline <= Date() {
+                // 章间等待期间已到点：不再续播
+                sleepDeadline = nil
+                state = .idle
+                return
+            }
+            sleepDeadline = deadline
+            armSleepTask(until: deadline)
+        } else {
+            armSleepTimer(minutes: settings.sleepMinutes)
+        }
         Task { await playFrom(index: startIndex, generation: gen) }
     }
 
     func pause() {
         guard state == .playing || state == .synthesizing else { return }
         pauseRequested = true
+        // 冻结淡出（D-54）：取消按章渐弱任务，音量定格
+        // 到当前分钟淡出口径（无分钟淡出回满），继续时重排
+        sleepFadeTask?.cancel()
+        sleepFadeTask = nil
+        if let player {
+            player.setVolume(Float(currentMinuteFadeVolume()),
+                             fadeDuration: 0)
+        }
         player?.pause()
         state = .paused
         updateNowPlaying()
@@ -204,6 +267,13 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         }
         pauseContinuation?.resume()
         pauseContinuation = nil
+        // 继续播放按剩余时间重排淡出（D-54）
+        if let player {
+            applySleepFade(to: player,
+                           isLastSentence: currentSentenceIsLast,
+                           audioRemaining: max(
+                               player.duration - player.currentTime, 0))
+        }
         updateNowPlaying()
     }
 
@@ -216,11 +286,26 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         }
     }
 
+    /// 手动停止入口：连带清自然播完回调与睡眠截止（审计 H2），
+    /// 防停止后再试听/重播误触发续章。play 内部的 stop 不清，
+    /// 自动续章靠 preservedDeadline 传递。
+    func stopAndClearCallbacks() {
+        onNaturalFinish = nil
+        sleepDeadline = nil
+        stop()
+    }
+
     func stop() {
         generation += 1
         clearCache()
         sleepTask?.cancel()
         sleepTask = nil
+        // 手动停立即停、不淡出，淡出状态全清（D-54），
+        // 下次播放音量从满开始
+        sleepFadeTask?.cancel()
+        sleepFadeTask = nil
+        isFinalSleepChapter = false
+        currentSentenceIsLast = false
         player?.stop()
         player = nil
         playbackContinuation?.resume() // stop 不触发 delegate，手动放行等待中的循环
@@ -232,6 +317,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         pauseContinuation?.resume()
         pauseContinuation = nil
         if state != .idle { state = .idle }
+        isPreviewPlayback = false
         updateNowPlaying()
     }
 
@@ -239,20 +325,65 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 已缓存与合成中音频并按新设置补缓存；只改提前缓存字符数则
     /// 保留已有缓存、按新目标补齐。当前正在播的音频不受影响。
     func updateSettings(_ newSettings: TTSSettings, nrsConfig: NRSConfig? = nil) {
-        let synthesisChanged = newSettings.region != settings.region
-            || newSettings.effectiveVoice != settings.effectiveVoice
-            || newSettings.rate != settings.rate
-            || newSettings.pitch != settings.pitch
-            || newSettings.engine != settings.engine
-            || newSettings.nrsConfigID != settings.nrsConfigID
-            || nrsConfig?.fingerprint != self.nrsConfig?.fingerprint
-            || newSettings.prosody.fingerprint != settings.prosody.fingerprint
+        // 只在真正改变单句音频的指纹变化时失效缓存（D-52
+        // 与缓存键同口径）：改段落停顿/韵律间隔等播放器侧
+        // 参数不再误清已合成音频
+        func fingerprint(_ s: TTSSettings,
+                         _ config: NRSConfig?) -> String {
+            let engineFingerprint: String
+            switch s.engine {
+            case .azure: engineFingerprint = "azure:\(s.region)"
+            case .nrs: engineFingerprint = config?.fingerprint ?? "nrs:none"
+            }
+            // 对话多音色开关/音色变化也要失效已缓存（D-53）：
+            // 单句指纹只吃旁白音色，这里补对话面
+            // 同音色无风格差异时对话面等同关闭（D-55）：
+            // 开关切换指纹不变，不误清缓存重合成
+            let dialoguePart = s.engine == .azure
+                ? "|dlg=\(s.dialogueVoiceIsDistinct ? s.dialogueVoice : "off")"
+                : ""
+            return TTSAudioCache.synthesisFingerprint(
+                settings: s, engineFingerprint: engineFingerprint)
+                + dialoguePart
+        }
+        let synthesisChanged = fingerprint(newSettings, nrsConfig)
+            != fingerprint(settings, self.nrsConfig)
+        let sleepChanged = newSettings.sleepMinutes != settings.sleepMinutes
+        let fadeChanged = newSettings.sleepFadeEnabled
+            != settings.sleepFadeEnabled
         settings = newSettings
+        // 播放中改睡眠定时立即重排（审计 H1），0=取消
+        if sleepChanged, isActive {
+            armSleepTimer(minutes: newSettings.sleepMinutes)
+        }
+        // 播放中开关淡出立即生效（D-54）：关则音量回满、
+        // 取消按章渐弱；开则按当前剩余时间补上渐弱
+        if fadeChanged, isActive, let player {
+            if !newSettings.sleepFadeEnabled {
+                sleepFadeTask?.cancel()
+                sleepFadeTask = nil
+                player.setVolume(1, fadeDuration: 0)
+            } else if state == .playing {
+                applySleepFade(
+                    to: player,
+                    isLastSentence: currentSentenceIsLast,
+                    audioRemaining: max(
+                        player.duration - player.currentTime, 0))
+            }
+        }
         self.nrsConfig = nrsConfig
         guard isActive else { return }
         if synthesisChanged {
             clearCache()
         }
+        refillCache()
+    }
+
+    /// 清内存缓存（审计 M5）：「立即清除缓存」连带失效预合成，
+    /// 合成中任务取消，已播句不受影响、后续句重新合成。
+    func clearMemoryCache() {
+        guard isActive else { return }
+        clearCache()
         refillCache()
     }
 
@@ -264,14 +395,26 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         refillCache()
     }
 
+    private func publishCacheProgress() {
+        cacheProgress = SynthesisCacheProgress.compute(
+            sentenceLengths: sentences.map(\.count),
+            currentIndex: currentSentenceIndex,
+            cachedIndices: Set(audioCache.keys),
+            targetChars: settings.preCacheChars,
+            synthesizingIndices: Set(inFlight.keys)
+                .union(pendingQueue))
+    }
+
     private func clearCache() {
-        for task in inFlight.values { task.cancel() }
+        settingsVersion += 1
+        for entry in inFlight.values { entry.task.cancel() }
         inFlight = [:]
         pendingQueue = []
         audioCache = [:]
         failedIndices = []
         retriedIndices = []
         runningCount = 0
+        publishCacheProgress()
     }
 
     // MARK: - 提前缓存调度
@@ -286,13 +429,19 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         // 正在播/暂停的当前句音频已在播放器里，不重复合成
         let start = (state == .playing || state == .paused)
             ? currentSentenceIndex + 1 : currentSentenceIndex
-        guard start < end else { return }
+        guard start < end else {
+            // 窗口缩到当前句时也要刷新进度口径（D-54
+            // 审计：旧实现直接 return，进度条分母停在旧窗口）
+            publishCacheProgress()
+            return
+        }
         for index in start..<end
         where audioCache[index] == nil && inFlight[index] == nil
             && !pendingQueue.contains(index) && !failedIndices.contains(index) {
             pendingQueue.append(index)
         }
         pumpQueue()
+        publishCacheProgress()
     }
 
     private func pumpQueue() {
@@ -302,38 +451,45 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                   audioCache[index] == nil, inFlight[index] == nil else { continue }
             runningCount += 1
             let sentence = sentences[index]
-            let snapshot = settings
+            // 对话句换对话音色合成（D-53），缓存键随音色分键
+            let snapshot = settings.synthesisSettings(
+                isDialogue: dialogueFlags.indices.contains(index)
+                    && dialogueFlags[index])
             let configSnapshot = nrsConfig
             let gen = generation
-            inFlight[index] = Task { [weak self] in
+            let token = UUID()
+            let task = Task { [weak self] in
                 let result = await Self.synthesize(sentence: sentence,
                                                    settings: snapshot,
                                                    nrsConfig: configSnapshot)
-                await self?.synthesisFinished(index: index, result: result,
+                await self?.synthesisFinished(index: index, token: token,
+                                              result: result,
                                               generation: gen)
                 return result
             }
+            inFlight[index] = (token: token, task: task)
         }
     }
 
-    private func synthesisFinished(index: Int, result: SynthesisOutcome,
+    private func synthesisFinished(index: Int, token: UUID,
+                                   result: SynthesisOutcome,
                                    generation gen: Int) {
-        // 缓存已被 clearCache 作废（stop/换设置）时 inFlight 已清空，
-        // 旧任务完成不再动计数与缓存
-        guard inFlight[index] != nil else { return }
+        // 只认令牌（审计 B M-1）：旧任务不删新任务条目、不动计数
+        guard inFlight[index]?.token == token else { return }
         inFlight[index] = nil
         runningCount = max(runningCount - 1, 0)
         if gen == generation {
             switch result {
             case .success(let data):
                 audioCache[index] = data
-            case .failure(let message):
+            case .failure(let message, _):
                 // 预合成失败先记账：已缓存的继续播，播到该句再明确报错
                 failedIndices.insert(index)
                 lastSynthesisError = message
             }
         }
         pumpQueue()
+        publishCacheProgress()
     }
 
     /// 取某句音频：缓存命中直返；合成中/排队中等待；预合成失败过的
@@ -347,8 +503,11 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 retriedIndices.insert(index)
                 failedIndices.remove(index)
             }
-            if let task = inFlight[index] {
-                let result = await task.value
+            if let entry = inFlight[index] {
+                let versionAtWait = settingsVersion
+                let result = await entry.task.value
+                // 等待期间换了设置：旧音丢弃，下一圈取新合成
+                guard versionAtWait == settingsVersion else { continue }
                 if case .success(let data) = result { return data }
                 continue // 失败已记账，下一圈走重试/报错路径
             }
@@ -364,7 +523,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                !failedIndices.contains(index) {
                 // 队列被 2 个并行占满，等任一完成后再看
                 if let anyTask = inFlight.values.first {
-                    _ = await anyTask.value
+                    _ = await anyTask.task.value
                 } else {
                     return nil
                 }
@@ -386,6 +545,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 continue
             }
             currentSentenceIndex = i
+            publishCacheProgress()
             if audioCache[i] == nil, !pauseRequested { state = .synthesizing }
             updateNowPlaying()
             refillCache()
@@ -399,14 +559,23 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 return
             }
             // 合成中被暂停（手动/后台/中断）：播前挂起等 resume（D-40）
+            let versionBeforePause = settingsVersion
             await waitIfPaused(generation: gen)
             guard gen == generation else { return }
             if pendingJump != nil { continue }
+            // 暂停期间换了合成设置：旧音不播，重新取音（审计 B M-1）
+            if versionBeforePause != settingsVersion { continue }
             do {
                 let audioPlayer = try AVAudioPlayer(data: data)
                 audioPlayer.delegate = self
                 player = audioPlayer
+                currentSentenceIsLast = i == sentences.count - 1
                 audioPlayer.prepareToPlay()
+                // 睡眠淡出（D-54）：新句播放器先按分钟
+                // 淡出口径设初始音量再渐弱，跨句不跳回满音量
+                applySleepFade(to: audioPlayer,
+                               isLastSentence: currentSentenceIsLast,
+                               audioRemaining: audioPlayer.duration)
                 audioPlayer.play()
                 state = .playing
                 updateNowPlaying()
@@ -422,17 +591,37 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             player = nil
             if pendingJump != nil { continue }
             audioCache[i] = nil
+            publishCacheProgress()
             // 句间停顿：段落/标题档覆盖优先（D-40 接线），否则按句末标点选档
             let pauseMs = pauseOverrides[i] ?? pauseAfter(sentence: sentences[i])
             if pauseMs > 0, i + 1 < sentences.count {
-                try? await Task.sleep(nanoseconds: UInt64(pauseMs) * 1_000_000)
+                // 句间停顿可被跳句打断（审计 B M-8）：50ms 粒度轮询
+                var waited = 0
+                while waited < pauseMs, pendingJump == nil,
+                      gen == generation {
+                    let step = min(50, pauseMs - waited)
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(step) * 1_000_000)
+                    waited += step
+                }
+                if pendingJump != nil { continue }
+                guard gen == generation else { return }
             }
             i += 1
         }
         if gen == generation {
             state = .idle
             currentSentenceIndex = -1
+            isPreviewPlayback = false
+            sleepFadeTask?.cancel()
+            sleepFadeTask = nil
+            isFinalSleepChapter = false
+            currentSentenceIsLast = false
             updateNowPlaying()
+            // 先清再调：不续章时不留陈旧回调（审计 H2）
+            let callback = onNaturalFinish
+            onNaturalFinish = nil
+            callback?()
         }
     }
 
@@ -460,7 +649,33 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
 
     /// 合成一句：先查已播落盘缓存（键含引擎指纹防串音），
     /// 再按引擎走 Azure SSML 或 .nrs 配置执行；失败带明确原因。
+    /// 合成入口带重试退避（第十一波）：可重试失败最多 3 次尝试，
+    /// 间隔 0.5s/1.5s；任务取消（stop/换章）立即停不重试。
     private nonisolated static func synthesize(
+        sentence: String, settings: TTSSettings,
+        nrsConfig: NRSConfig?) async -> SynthesisOutcome {
+        var attempt = 1
+        while true {
+            let result = await synthesizeOnce(
+                sentence: sentence, settings: settings, nrsConfig: nrsConfig)
+            switch result {
+            case .success:
+                return result
+            case .failure(_, let retryable):
+                guard SynthesisRetryPolicy.shouldRetry(
+                        attempt: attempt, retryable: retryable),
+                      !Task.isCancelled else { return result }
+                let delay = SynthesisRetryPolicy.delaySeconds(
+                    afterAttempt: attempt)
+                attempt += 1
+                try? await Task.sleep(
+                    nanoseconds: UInt64(delay * 1_000_000_000))
+                if Task.isCancelled { return result }
+            }
+        }
+    }
+
+    private nonisolated static func synthesizeOnce(
         sentence: String, settings: TTSSettings,
         nrsConfig: NRSConfig?) async -> SynthesisOutcome {
         let engineFingerprint: String
@@ -491,13 +706,17 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                                                    headers: [:], handles: [],
                                                    sourceFileName: nil),
                     text: sentence))
+            } catch let error as NRSExecuteError {
+                result = .failure(error.localizedDescription,
+                                  retryable: error.isRetryable)
             } catch {
                 result = .failure(error.localizedDescription)
             }
         }
         if case .success(let data) = result {
             TTSAudioCache.store(data: data, key: cacheKey,
-                                days: settings.audioCacheDays)
+                                days: settings.audioCacheDays,
+                                maxMB: settings.audioCacheMaxMB)
         }
         return result
     }
@@ -508,9 +727,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             return .failure("未填 Azure 密钥，请在朗读面板保存密钥")
         }
         let region = settings.region
-        guard let url = URL(string: "https://\(region).tts.speech.microsoft.com/cognitiveservices/v1")
+        guard let url = URL(string: "https://\(TTSSettings.regions.contains(region) ? region : TTSSettings().region).tts.speech.microsoft.com/cognitiveservices/v1")
         else { return .failure("Azure 区域不合法：\(region)") }
         var request = URLRequest(url: url)
+        request.timeoutInterval = 30
         request.httpMethod = "POST"
         request.setValue(key, forHTTPHeaderField: "Ocp-Apim-Subscription-Key")
         request.setValue("application/ssml+xml", forHTTPHeaderField: "Content-Type")
@@ -520,14 +740,25 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else {
-                return .failure("Azure 无响应")
+                return .failure("Azure 无响应", retryable: true)
             }
             guard http.statusCode == 200 else {
-                return .failure("Azure HTTP \(http.statusCode)，请检查密钥与区域")
+                let hint = http.statusCode == 401 || http.statusCode == 403
+                    ? "密钥无效或区域不对" : "请检查密钥与区域"
+                return .failure("Azure HTTP \(http.statusCode)，\(hint)",
+                                retryable: SynthesisRetryPolicy
+                                    .isRetryableHTTP(http.statusCode))
+            }
+            guard !data.isEmpty else {
+                return .failure("Azure 返回空音频", retryable: true)
             }
             return .success(data)
+        } catch let error as URLError where error.code == .timedOut {
+            return .failure("Azure 合成超时（30 秒），网络可能较慢",
+                            retryable: true)
         } catch {
-            return .failure("Azure 网络失败：\(error.localizedDescription)")
+            return .failure("Azure 网络失败：\(error.localizedDescription)",
+                            retryable: true)
         }
     }
 
@@ -537,14 +768,143 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         try? session.setActive(true)
     }
 
-    private func startSleepTimer(minutes: Int, generation gen: Int) {
+    /// 朗读中改按章睡眠（第十五波 D-54 审计：旧实现
+    /// remaining 只在起播时定格，朗读中改按章停对当前
+    /// 会话无效）：ReaderView 重置 remaining 后同步
+    /// 本章是否最后一章，淡出随之重排/撤销。
+    func updateFinalSleepChapter(_ isFinal: Bool) {
+        isFinalSleepChapter = isPreviewPlayback ? false : isFinal
+        guard state == .playing, let player else { return }
+        applySleepFade(to: player,
+                       isLastSentence: currentSentenceIsLast,
+                       audioRemaining: max(
+                           player.duration - player.currentTime, 0))
+    }
+
+    /// 当前分钟淡出口径音量（无截止/淡出关为 1）
+    private func currentMinuteFadeVolume(now: Date = Date()) -> Double {
+        guard let sleepDeadline else { return 1 }
+        return SleepFadePolicy.minuteVolume(
+            remaining: sleepDeadline.timeIntervalSince(now),
+            enabled: settings.sleepFadeEnabled)
+    }
+
+    /// 给一句的播放器排睡眠淡出（第十五波 D-54）：
+    /// 分钟截止在最后 30 秒内则从当前口径音量渐弱到 0
+    /// （截止即停）；按章停最后一章的最后一句、且分钟
+    /// 截止不在本句内先到时，最后至多 5 秒渐弱到 0。
+    /// 用 AVAudioPlayer 原生 setVolume fadeDuration，
+    /// 不靠定时器逐帧改音量。
+    private func applySleepFade(to audioPlayer: AVAudioPlayer,
+                                isLastSentence: Bool,
+                                audioRemaining: TimeInterval) {
+        sleepFadeTask?.cancel()
+        sleepFadeTask = nil
+        let now = Date()
+        let minuteRemaining = sleepDeadline?
+            .timeIntervalSince(now)
+        audioPlayer.setVolume(Float(currentMinuteFadeVolume(now: now)),
+                              fadeDuration: 0)
+        guard settings.sleepFadeEnabled, !isPreviewPlayback
+        else { return }
+        let chapterFade = SleepFadePolicy.chapterFadeDuration(
+            audioDuration: audioRemaining, enabled: true,
+            isFinalSleepChapter: isFinalSleepChapter
+                && isLastSentence)
+        let minuteEndsWithinSentence = minuteRemaining.map {
+            $0 > 0 && $0 <= audioRemaining
+        } ?? false
+        if chapterFade > 0, !minuteEndsWithinSentence {
+            // 延迟到最后一句尾部再渐弱；任务带播放器身份
+            // 校验，换句/暂停/停止后旧任务不误改音量
+            let delay = max(audioRemaining - chapterFade, 0)
+            let gen = generation
+            sleepFadeTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(
+                    nanoseconds: UInt64(delay * 1_000_000_000))
+                guard !Task.isCancelled, let self,
+                      gen == self.generation,
+                      self.player === audioPlayer,
+                      self.state == .playing else { return }
+                audioPlayer.setVolume(
+                    0, fadeDuration: chapterFade)
+            }
+        } else if let minuteRemaining, minuteRemaining > 0 {
+            if SleepFadePolicy.isInMinuteFadeWindow(
+                remaining: minuteRemaining, enabled: true) {
+                audioPlayer.setVolume(0,
+                                      fadeDuration: minuteRemaining)
+            } else {
+                // 本句可能跨过淡出窗口起点（长句）：排
+                // 任务在窗口起点对当前播放器起渐弱，
+                // 换句时 applySleepFade 会取消重排（D-54）
+                let delay = minuteRemaining
+                    - SleepFadePolicy.minuteFadeSeconds
+                let gen = generation
+                sleepFadeTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(
+                        delay * 1_000_000_000))
+                    guard !Task.isCancelled, let self,
+                          gen == self.generation,
+                          self.player === audioPlayer,
+                          self.state == .playing,
+                          let deadline = self.sleepDeadline
+                    else { return }
+                    let remaining = deadline.timeIntervalSinceNow
+                    if remaining > 0 {
+                        audioPlayer.setVolume(
+                            0, fadeDuration: remaining)
+                    }
+                }
+            }
+        }
+    }
+
+    private func armSleepTimer(minutes: Int) {
         sleepTask?.cancel()
-        guard minutes > 0 else { return }
+        sleepTask = nil
+        guard minutes > 0 else {
+            sleepDeadline = nil
+            // 取消定时必须撤销已排的分钟渐弱并恢复音量
+            // （D-54 自查：否则音量继续渐弱到无声）；
+            // 按章淡出若仍适用由 applySleepFade 重排
+            sleepFadeTask?.cancel()
+            sleepFadeTask = nil
+            if state == .playing, let player {
+                applySleepFade(
+                    to: player,
+                    isLastSentence: currentSentenceIsLast,
+                    audioRemaining: max(
+                        player.duration - player.currentTime, 0))
+            } else {
+                player?.setVolume(1, fadeDuration: 0)
+            }
+            return
+        }
+        let deadline = Date().addingTimeInterval(Double(minutes) * 60)
+        sleepDeadline = deadline
+        armSleepTask(until: deadline)
+        // 播放中改定时：当前句按新截止重排淡出（D-54），
+        // 窗口内立即渐弱、窗口外排到窗口起点
+        if state == .playing, let player {
+            applySleepFade(to: player,
+                           isLastSentence: currentSentenceIsLast,
+                           audioRemaining: max(
+                               player.duration - player.currentTime, 0))
+        }
+    }
+
+    private func armSleepTask(until deadline: Date) {
+        sleepTask?.cancel()
+        let interval = max(deadline.timeIntervalSinceNow, 0)
         sleepTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
+            try? await Task.sleep(
+                nanoseconds: UInt64(interval * 1_000_000_000))
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard let self, self.generation == gen else { return }
+                guard let self, self.sleepDeadline == deadline else { return }
+                self.onNaturalFinish = nil
+                self.sleepDeadline = nil
                 self.stop()
             }
         }

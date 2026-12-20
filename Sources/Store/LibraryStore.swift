@@ -1,6 +1,8 @@
 import CoreText
+import ImageIO
 import Foundation
 import UIKit
+import ZIPFoundation
 
 /// 书库与设置持久化（D-08）：JSON 元数据 + Documents/Books/<id>/ 原书与章节缓存。
 @MainActor
@@ -19,6 +21,36 @@ final class LibraryStore: ObservableObject {
     /// Support 并排除备份——headers 里可能带 authorization token，
     /// 不进 Documents/settings.json
     @Published var nrsConfigs: [NRSConfig] = [] { didSet { saveNRSConfigs() } }
+    /// 书签（第九波 D-46）：按书隔离，随 settings.json 持久化
+    @Published var bookmarks: [Bookmark] = [] { didSet { saveSettings() } }
+    /// 划线笔记（第十波 D-48）：按书隔离，随 settings.json 持久化
+    @Published var notes: [HighlightNote] = [] { didSet { saveSettings() } }
+    /// 书架分组（第十二波 D-50），随 settings.json 持久化
+    @Published var groups: [BookGroup] = [] { didSet { saveSettings() } }
+    /// 每日阅读目标分钟数（第十二波 D-50），默认 30
+    @Published var dailyGoalMinutes: Int = DailyGoalLogic.defaultGoalMinutes {
+        didSet { saveSettings() }
+    }
+    /// 每日阅读记录（与每书 readingSeconds 同源双写，保留 90 天）
+    @Published var dailyLogs: [DailyReadingLog] = [] { didSet { saveSettings() } }
+    /// 已提示达成目标的日期键，同一天只提示一次
+    @Published var goalCelebratedDayKey: String? = nil {
+        didSet { saveSettings() }
+    }
+    /// 听书历史（第十三波 D-52）：最近朗读书+章+句，
+    /// 同书一条、至多 20 条，随 settings.json 持久化
+    @Published var listeningHistory: [ListeningHistoryEntry] = [] {
+        didSet { if !suppressHistorySave { saveSettings() } }
+    }
+    /// 听书历史落盘合并（第十五波 D-54 审计）：句下标
+    /// 每句变化都记历史，旧实现每句整包写 settings.json；
+    /// 记录时抑制即时落盘，5 秒内合并写一次（内存位置
+    /// 始终最新，崩溃至多丢 5 秒内位置）。删/清历史
+    /// 不抑制、立即落盘。
+    private var suppressHistorySave = false
+    private var historySaveTask: Task<Void, Never>?
+    /// 启动时数据文件损坏隔离提示（审计 H3），首页弹窗一次
+    @Published var loadWarning: String?
 
     /// 当前选中的 .nrs 配置（engine=.nrs 时）；选中 ID 失效返回 nil
     var selectedNRSConfig: NRSConfig? {
@@ -53,9 +85,63 @@ final class LibraryStore: ObservableObject {
         var presets: [ReaderPreset]?
         var shelf: ShelfSettings?
         var customFonts: [CustomFont]?
-        var tts: TTSSettings
-        var rules: [FilterRule]
+        var tts: TTSSettings?
+        var rules: [FilterRule]?
         var appearance: AppearanceMode?
+        var bookmarks: [Bookmark]?
+        var notes: [HighlightNote]?
+        var groups: [BookGroup]?
+        var dailyGoalMinutes: Int?
+        var dailyLogs: [DailyReadingLog]?
+        var goalCelebratedDayKey: String?
+        var listeningHistory: [ListeningHistoryEntry]?
+
+        init(reader: ReaderSettings?, resolver: ReaderSettingsResolver?,
+             presets: [ReaderPreset]?, shelf: ShelfSettings?,
+             customFonts: [CustomFont]?, tts: TTSSettings?,
+             rules: [FilterRule]?, appearance: AppearanceMode?,
+             bookmarks: [Bookmark]?, notes: [HighlightNote]?,
+             groups: [BookGroup]?, dailyGoalMinutes: Int?,
+             dailyLogs: [DailyReadingLog]?,
+             goalCelebratedDayKey: String?,
+             listeningHistory: [ListeningHistoryEntry]? = nil) {
+            self.reader = reader; self.resolver = resolver
+            self.presets = presets; self.shelf = shelf
+            self.customFonts = customFonts; self.tts = tts
+            self.rules = rules; self.appearance = appearance
+            self.bookmarks = bookmarks; self.notes = notes
+            self.groups = groups; self.dailyGoalMinutes = dailyGoalMinutes
+            self.dailyLogs = dailyLogs
+            self.goalCelebratedDayKey = goalCelebratedDayKey
+            self.listeningHistory = listeningHistory
+        }
+        // 容错解码（审计 H3）：单字段坏只丢该字段，不整包回默认
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            reader = c.decodeTolerant(ReaderSettings.self, forKey: .reader)
+            resolver = c.decodeTolerant(ReaderSettingsResolver.self, forKey: .resolver)
+            presets = c.decodeTolerant([ReaderPreset].self, forKey: .presets)
+            shelf = c.decodeTolerant(ShelfSettings.self, forKey: .shelf)
+            customFonts = c.decodeTolerant([CustomFont].self, forKey: .customFonts)
+            tts = c.decodeTolerant(TTSSettings.self, forKey: .tts)
+            rules = c.decodeTolerant([FilterRule].self, forKey: .rules)
+            appearance = c.decodeTolerant(AppearanceMode.self, forKey: .appearance)
+            bookmarks = c.decodeTolerant([Bookmark].self, forKey: .bookmarks)
+            notes = c.decodeTolerant([HighlightNote].self, forKey: .notes)
+            groups = c.decodeTolerant([BookGroup].self, forKey: .groups)
+            dailyGoalMinutes = c.decodeTolerant(Int.self, forKey: .dailyGoalMinutes)
+            dailyLogs = c.decodeTolerant([DailyReadingLog].self, forKey: .dailyLogs)
+            goalCelebratedDayKey = c.decodeTolerant(
+                String.self, forKey: .goalCelebratedDayKey)
+            listeningHistory = c.decodeTolerant(
+                [ListeningHistoryEntry].self, forKey: .listeningHistory)
+        }
+        private enum CodingKeys: String, CodingKey {
+            case reader, resolver, presets, shelf, customFonts, tts
+            case rules, appearance, bookmarks, notes, groups
+            case dailyGoalMinutes, dailyLogs, goalCelebratedDayKey
+            case listeningHistory
+        }
     }
 
     var fontsDir: URL { documentsDir.appendingPathComponent("Fonts", isDirectory: true) }
@@ -69,8 +155,18 @@ final class LibraryStore: ObservableObject {
         loadSettings()
         loadNRSConfigs()
         // 启动清理过期已播音频缓存（保留天数见 TTS 设置，D-32）
-        TTSAudioCache.prune(days: ttsSettings.audioCacheDays)
+        TTSAudioCache.prune(days: ttsSettings.audioCacheDays,
+                            maxMB: ttsSettings.audioCacheMaxMB)
         registerCustomFonts()
+    }
+
+    /// 清单/缓存来源文件名单组件校验（审计 B H-2）：拒路径
+    /// 分隔符/.. /隐藏文件，非法返回 nil 调用方跳过删除/读取。
+    static func safeBasename(_ name: String) -> String? {
+        let base = (name as NSString).lastPathComponent
+        guard base == name, !base.isEmpty, !base.hasPrefix("."),
+              !base.contains("/"), !base.contains("\\") else { return nil }
+        return base
     }
 
     func bookDir(_ book: Book) -> URL {
@@ -94,63 +190,102 @@ final class LibraryStore: ObservableObject {
 
     // MARK: 导入
 
-    /// 导入入口：ZIP 容器内含多本书时逐本导入（D-15），其余单本。
-    /// 返回实际入架的书；内含书逐本失败时已成功的保留，错误汇总抛出。
-    @discardableResult
-    func importBooks(from sourceURL: URL) throws -> [Book] {
+    /// 导入结果：入架的书 + 部分失败汇总（容器内逐本失败时
+    /// 已成功的保留，失败原因汇总，不整包回滚）
+    struct ImportOutcome {
+        var books: [Book] = []
+        var failureMessage: String?
+    }
+
+    /// 后台准备导入（第十四波 D-53 大书性能）：拷贝+解析+
+    /// 章节缓存落盘全在调用方线程（async 入口放 detached），
+    /// 不碰 @Published 状态；入架由 commitImported 在主线程做。
+    /// 失败抛错且不留残目录；容器部分失败返回已备好的书+
+    /// 失败汇总。booksDir 由主线程传入（Documents/Books）。
+    nonisolated static func prepareImportBooks(
+        from sourceURL: URL, booksDir: URL) throws -> ImportOutcome {
+        let fm = FileManager.default
         let ext = sourceURL.pathExtension.lowercased()
-        if ext == "zip", let inner = try ZIPContainerParser.bookEntries(url: sourceURL),
-           !inner.isEmpty {
-            var imported: [Book] = []
+        let containerBooks: [ZIPContainerParser.InnerBook]?
+        if ext == "zip" {
+            containerBooks = try ZIPContainerParser.bookEntries(url: sourceURL)
+        } else if ext == "rar" || ext == "cbr" {
+            // RAR 包内书与 ZIP 同路逐本导入（D-47 UnRAR 解压）；
+            // 无书籍条目时落到单本漫画解析
+            containerBooks = try RARParser.bookEntries(url: sourceURL)
+        } else {
+            containerBooks = nil
+        }
+        if let inner = containerBooks, !inner.isEmpty {
+            var prepared: [Book] = []
             var errors: [String] = []
             for entry in inner {
+                // 条目名防御（D-54 审计）：解析器已取基名，
+                // 这里再过 safeBasename，非法名不落盘不穿越
+                guard let safeName = safeBasename(entry.name) else {
+                    errors.append("\(entry.name)：文件名不合法")
+                    continue
+                }
                 let temp = fm.temporaryDirectory
                     .appendingPathComponent(UUID().uuidString)
-                    .appendingPathComponent(entry.name)
+                    .appendingPathComponent(safeName)
                 do {
-                    try fm.createDirectory(at: temp.deletingLastPathComponent(),
-                                           withIntermediateDirectories: true)
+                    try fm.createDirectory(
+                        at: temp.deletingLastPathComponent(),
+                        withIntermediateDirectories: true)
                     try entry.data.write(to: temp)
-                    imported.append(try importBook(from: temp))
+                    prepared.append(try prepareImportBook(
+                        from: temp, booksDir: booksDir))
                 } catch {
-                    errors.append("\(entry.name)：\(error.localizedDescription)")
+                    errors.append(
+                        "\(entry.name)：\(error.localizedDescription)")
                 }
                 try? fm.removeItem(at: temp.deletingLastPathComponent())
             }
-            if imported.isEmpty, let first = errors.first {
-                throw ParseError.corrupt("ZIP 内书籍均导入失败：\(first)")
+            if prepared.isEmpty, let first = errors.first {
+                throw ParseError.corrupt("容器内书籍均导入失败：\(first)")
             }
-            if !errors.isEmpty {
-                throw ParseError.corrupt("已导入 \(imported.count) 本，失败：\(errors.joined(separator: "；"))")
-            }
-            return imported
+            return ImportOutcome(
+                books: prepared,
+                failureMessage: errors.isEmpty ? nil
+                    : "已导入 \(prepared.count) 本，失败："
+                        + errors.joined(separator: "；"))
         }
-        return [try importBook(from: sourceURL)]
+        return ImportOutcome(books: [try prepareImportBook(
+            from: sourceURL, booksDir: booksDir)])
     }
 
-    /// 导入一本书：拷贝原文件→解析→缓存章节 JSON。失败抛 ParseError，UI 明确提示。
-    @discardableResult
-    func importBook(from sourceURL: URL) throws -> Book {
+    /// 准备一本书：拷贝原文件→解析→缓存章节 JSON。
+    /// 失败抛 ParseError 并清残目录（UI 明确提示）。
+    nonisolated static func prepareImportBook(
+        from sourceURL: URL, booksDir: URL) throws -> Book {
+        let fm = FileManager.default
         let ext = sourceURL.pathExtension.lowercased()
-        guard BookFormat.allImportable.contains(ext) else { throw ParseError.unknownFormat(ext) }
-
+        guard BookFormat.allImportable.contains(ext) else {
+            throw ParseError.unknownFormat(ext)
+        }
         let id = UUID()
-        let dir = booksDir.appendingPathComponent(id.uuidString, isDirectory: true)
+        let dir = booksDir.appendingPathComponent(
+            id.uuidString, isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let fileName = "original.\(ext)"
         let dest = dir.appendingPathComponent(fileName)
         do {
-            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+            if fm.fileExists(atPath: dest.path) {
+                try fm.removeItem(at: dest)
+            }
             try fm.copyItem(at: sourceURL, to: dest)
             let parsed = try BookParser.parse(url: dest, workDir: dir)
             let cache = try JSONEncoder().encode(parsed.chapters)
             try cache.write(to: dir.appendingPathComponent("chapters.json"))
-            var book = Book(id: id, title: parsed.title, author: parsed.author,
-                            format: ext, fileName: fileName,
-                            totalChapters: parsed.chapters.count)
+            var book = Book(
+                id: id, title: parsed.title, author: parsed.author,
+                format: ext, fileName: fileName,
+                totalChapters: parsed.chapters.count,
+                totalCharacters: parsed.chapters.reduce(0) {
+                    $0 + $1.paragraphs.reduce(0) { $0 + $1.count }
+                })
             book.coverSeed = abs(parsed.title.hashValue) % 6
-            books.insert(book, at: 0)
-            saveLibrary()
             return book
         } catch {
             try? fm.removeItem(at: dir) // 导入失败不留残目录
@@ -158,13 +293,204 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    func delete(_ book: Book) {
-        books.removeAll { $0.id == book.id }
-        try? fm.removeItem(at: bookDir(book))
+    /// 主线程入架：新书插书架头并落盘一次
+    private func commitImported(_ prepared: [Book]) {
+        guard !prepared.isEmpty else { return }
+        books.insert(contentsOf: prepared.reversed(), at: 0)
         saveLibrary()
     }
 
+    /// 导入入口（同步，WiFi 传书等已在后台/小文件路径用）：
+    /// ZIP/RAR 容器内含多本书时逐本导入（D-15/D-47），其余单本。
+    /// 部分失败时已入架保留、汇总错误抛出（旧语义不变）。
+    @discardableResult
+    func importBooks(from sourceURL: URL) throws -> [Book] {
+        let outcome = try Self.prepareImportBooks(
+            from: sourceURL, booksDir: booksDir)
+        commitImported(outcome.books)
+        if let failure = outcome.failureMessage {
+            throw ParseError.corrupt(failure)
+        }
+        return outcome.books
+    }
+
+    /// 导入一本书（同步兼容入口）
+    @discardableResult
+    func importBook(from sourceURL: URL) throws -> Book {
+        let book = try Self.prepareImportBook(
+            from: sourceURL, booksDir: booksDir)
+        commitImported([book])
+        return book
+    }
+
+    /// 异步批量导入（第十四波 D-53）：逐文件后台拷贝/解析，
+    /// 主线程只入架与报进度，大 TXT 不卡 UI。progress 在
+    /// 主线程回调阶段文案（含第几本/文件名/大小）；返回
+    /// 逐文件错误汇总（空=全成功）。安全作用域由调用方在
+    /// await 期间持有。取消（第十六波 D-55）：调用方取消
+    /// 外层 Task 后，当前文件解析完不入架（残目录清掉）、
+    /// 后续文件不再导入，已入架的保留；单文件解析内无
+    /// 取消点，不假装能中断解析本身。
+    func importBooksAsync(
+        from urls: [URL],
+        progress: @escaping @MainActor (String) -> Void
+    ) async -> [String] {
+        var errors: [String] = []
+        let dir = booksDir
+        for (index, url) in urls.enumerated() {
+            if Task.isCancelled {
+                errors.append("已取消导入（已入架的保留）")
+                break
+            }
+            let size = (try? url.resourceValues(
+                forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            let sizeText = size > 0
+                ? "（" + ByteCountFormatter.string(
+                    fromByteCount: Int64(size), countStyle: .file) + "）"
+                : ""
+            progress("正在导入 \(index + 1)/\(urls.count)："
+                + "\(url.lastPathComponent)\(sizeText)，解析中…")
+            do {
+                let outcome = try await Task.detached(
+                    priority: .userInitiated) {
+                    try Self.prepareImportBooks(from: url, booksDir: dir)
+                }.value
+                if Task.isCancelled {
+                    // 取消后解析完的书不入架，残目录清掉
+                    for book in outcome.books {
+                        try? fm.removeItem(at: bookDir(book))
+                    }
+                    errors.append("已取消导入（已入架的保留）")
+                    break
+                }
+                commitImported(outcome.books)
+                if let failure = outcome.failureMessage {
+                    errors.append(
+                        "\(url.lastPathComponent)：\(failure)")
+                }
+            } catch {
+                errors.append(
+                    "\(url.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+        return errors
+    }
+
+    func delete(_ book: Book) {
+        deleteBooks(ids: [book.id])
+    }
+
+    /// 批量删除（第十三波 D-52 书架多选）：书签/笔记/听书
+    /// 历史/每书设置/封面缓存/书目录连带清理，只落盘一次。
+    func deleteBooks(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        let targets = books.filter { ids.contains($0.id) }
+        books.removeAll { ids.contains($0.id) }
+        bookmarks.removeAll { ids.contains($0.bookID) }
+        notes.removeAll { ids.contains($0.bookID) }
+        listeningHistory = ListeningHistoryLogic.removing(
+            bookIDs: ids, from: listeningHistory)
+        for book in targets {
+            settingsResolver.perBook.removeValue(
+                forKey: book.id.uuidString)
+            settingsResolver.perBookEnabled.remove(book.id.uuidString)
+            coverImageCache.removeValue(forKey: book.id)
+            try? fm.removeItem(at: bookDir(book))
+        }
+        saveLibrary()
+    }
+
+    /// 批量移入分组（第十三波 D-52）：groupID=nil 回未分组，
+    /// 只落盘一次；不存在的 ID 忽略。
+    func moveBooks(ids: Set<UUID>, toGroup groupID: UUID?) {
+        // 目标分组已被删（菜单打开期间）则整批不动，
+        // 不留悬空 groupID（D-54 审计）
+        guard !ids.isEmpty,
+              groupID == nil || groups.contains(where: { $0.id == groupID })
+        else { return }
+        for i in books.indices where ids.contains(books[i].id) {
+            books[i].groupID = groupID
+        }
+        saveLibrary()
+    }
+
+    // MARK: 听书历史（第十三波 D-52）
+
+    /// 记录最近朗读位置：同书去重保留最新、至多 20 条。
+    /// ReaderView 在句下标变化时调用（试听不记，见调用方）。
+    func recordListening(book: Book, chapterIndex: Int,
+                         chapterTitle: String, sentenceIndex: Int,
+                         sentenceExcerpt: String,
+                         paragraphIndex: Int? = nil) {
+        guard let current = books.first(where: { $0.id == book.id }),
+              chapterIndex >= 0, sentenceIndex >= 0,
+              chapterIndex < max(current.totalChapters, 1)
+        else { return }
+        suppressHistorySave = true
+        listeningHistory = ListeningHistoryLogic.upsert(
+            ListeningHistoryEntry(
+                bookID: book.id, bookTitle: book.title,
+                chapterIndex: chapterIndex, chapterTitle: chapterTitle,
+                sentenceIndex: sentenceIndex,
+                paragraphIndex: paragraphIndex,
+                sentenceExcerpt: String(sentenceExcerpt.prefix(40)),
+                updatedAt: Date()),
+            into: listeningHistory)
+        suppressHistorySave = false
+        historySaveTask?.cancel()
+        historySaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.saveSettings()
+        }
+    }
+
+    func removeListeningHistory(bookID: UUID) {
+        listeningHistory = ListeningHistoryLogic.removing(
+            bookIDs: [bookID], from: listeningHistory)
+    }
+
+    func clearListeningHistory() {
+        listeningHistory = []
+    }
+
+    /// 历史对应的现存书（删书已连带清，这里再兜底过滤）
+    func book(forHistory entry: ListeningHistoryEntry) -> Book? {
+        books.first { $0.id == entry.bookID }
+    }
+
     // MARK: 章节与进度
+
+    /// 后台加载章节（第十四波 D-53）：大书 chapters.json
+    /// 解码/重解析不占主线程，阅读页先出「正在打开」。
+    func chaptersAsync(for book: Book) async -> [Chapter] {
+        let dir = bookDir(book)
+        return await Task.detached(priority: .userInitiated) {
+            Self.loadChapters(book: book, bookDir: dir)
+        }.value
+    }
+
+    nonisolated static func loadChapters(book: Book,
+                                         bookDir: URL) -> [Chapter] {
+        let fm = FileManager.default
+        let cache = bookDir.appendingPathComponent("chapters.json")
+        if let data = try? Data(contentsOf: cache),
+           let chapters = try? JSONDecoder().decode(
+               [Chapter].self, from: data) {
+            return chapters
+        }
+        guard let safeName = safeBasename(book.fileName) else { return [] }
+        let original = bookDir.appendingPathComponent(safeName)
+        if let parsed = try? BookParser.parse(
+            url: original, workDir: bookDir) {
+            if let data = try? JSONEncoder().encode(parsed.chapters) {
+                try? data.write(to: cache)
+            }
+            return parsed.chapters
+        }
+        _ = fm
+        return []
+    }
 
     func chapters(for book: Book) -> [Chapter] {
         let cache = bookDir(book).appendingPathComponent("chapters.json")
@@ -173,7 +499,8 @@ final class LibraryStore: ObservableObject {
             return chapters
         }
         // 缓存丢失时从原文件重解析
-        let original = bookDir(book).appendingPathComponent(book.fileName)
+        guard let safeName = Self.safeBasename(book.fileName) else { return [] }
+        let original = bookDir(book).appendingPathComponent(safeName)
         if let parsed = try? BookParser.parse(url: original, workDir: bookDir(book)) {
             if let data = try? JSONEncoder().encode(parsed.chapters) {
                 try? data.write(to: cache)
@@ -199,13 +526,250 @@ final class LibraryStore: ObservableObject {
     }
 
     var totalChapterCount: Int { books.reduce(0) { $0 + $1.totalChapters } }
+    /// 阅读统计汇总（第九波 D-46，首页/设置真实数）
+    var totalReadingSeconds: Double { books.reduce(0) { $0 + $1.readingSeconds } }
+    var totalReadCharacters: Int { books.reduce(0) { $0 + $1.readCharacters } }
+    var totalBookCharacters: Int { books.reduce(0) { $0 + $1.totalCharacters } }
+    var mostRecentlyRead: Book? {
+        books.filter { $0.lastReadAt != nil }
+            .max { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }
+    }
+
+    // MARK: 书签与阅读统计（第九波 D-46）
+
+    func bookmarks(for bookID: UUID) -> [Bookmark] {
+        bookmarks.filter { $0.bookID == bookID }
+            .sorted { ($0.chapterIndex, $0.paragraphIndex, $0.createdAt)
+                < ($1.chapterIndex, $1.paragraphIndex, $1.createdAt) }
+    }
+
+    func hasBookmark(bookID: UUID, chapterIndex: Int, paragraphIndex: Int) -> Bool {
+        bookmarks.contains { $0.bookID == bookID
+            && $0.chapterIndex == chapterIndex
+            && $0.paragraphIndex == paragraphIndex }
+    }
+
+    /// 同章同段已有则删（顶栏书签按钮切换语义），否则新增。
+    /// 返回操作后是否存在书签。
+    @discardableResult
+    func toggleBookmark(bookID: UUID, chapter: Chapter, paragraphIndex: Int) -> Bool {
+        if hasBookmark(bookID: bookID, chapterIndex: chapter.index,
+                       paragraphIndex: paragraphIndex) {
+            bookmarks.removeAll { $0.bookID == bookID
+                && $0.chapterIndex == chapter.index
+                && $0.paragraphIndex == paragraphIndex }
+            return false
+        }
+        bookmarks.append(Bookmark.make(bookID: bookID, chapter: chapter,
+                                       paragraphIndex: paragraphIndex))
+        return true
+    }
+
+    func deleteBookmark(id: UUID) {
+        bookmarks.removeAll { $0.id == id }
+    }
+
+    /// 阅读时长增量落盘（ReaderView 防挂机累计后批量调用）。
+    func addReadingSeconds(bookID: UUID, seconds: Double) {
+        guard seconds > 0, let i = books.firstIndex(where: { $0.id == bookID })
+        else { return }
+        books[i].readingSeconds += seconds
+        books[i].lastReadAt = Date()
+        // 每日目标联动：同一增量记入今日记录（D-50）
+        dailyLogs = DailyGoalLogic.adding(seconds: seconds, to: dailyLogs,
+                                          at: Date())
+        saveLibrary()
+    }
+
+    // MARK: 书架分组 / 封面 / 每日目标（第十二波 D-50）
+
+    enum GroupError: LocalizedError {
+        case emptyName, duplicateName
+        var errorDescription: String? {
+            switch self {
+            case .emptyName: return "分组名不能为空"
+            case .duplicateName: return "已有同名分组"
+            }
+        }
+    }
+
+    @discardableResult
+    func createGroup(name rawName: String) throws -> BookGroup {
+        guard let name = BookGroupLogic.normalizedName(rawName) else {
+            throw GroupError.emptyName
+        }
+        guard !BookGroupLogic.isDuplicate(name: name, in: groups) else {
+            throw GroupError.duplicateName
+        }
+        let group = BookGroup(name: name)
+        groups.append(group)
+        return group
+    }
+
+    func renameGroup(id: UUID, name rawName: String) throws {
+        guard let name = BookGroupLogic.normalizedName(rawName) else {
+            throw GroupError.emptyName
+        }
+        guard !BookGroupLogic.isDuplicate(name: name, in: groups,
+                                          excluding: id) else {
+            throw GroupError.duplicateName
+        }
+        guard let i = groups.firstIndex(where: { $0.id == id }) else { return }
+        groups[i].name = name
+    }
+
+    /// 删分组不删书：组内书回未分组。
+    func deleteGroup(id: UUID) {
+        groups.removeAll { $0.id == id }
+        for i in books.indices where books[i].groupID == id {
+            books[i].groupID = nil
+        }
+        saveLibrary()
+    }
+
+    func moveBook(bookID: UUID, toGroup groupID: UUID?) {
+        guard groupID == nil
+                || groups.contains(where: { $0.id == groupID }),
+              let i = books.firstIndex(where: { $0.id == bookID })
+        else { return }
+        books[i].groupID = groupID
+        saveLibrary()
+    }
+
+    func bookCount(inGroup groupID: UUID?) -> Int {
+        BookGroupLogic.books(in: groupID, from: books, groups: groups).count
+    }
+
+    /// 图片按最长边上限等比缩小后转 JPEG（第十三波 D-52）：
+    /// 原图直存会让一张手机照片封面占数 MB、内存缓存抱
+    /// 全尺寸图；已在上限内不放大、不重采样。
+    static func downscaledJPEG(data: Data,
+                               maxDimension: CGFloat) -> Data? {
+        // ImageIO 限尺寸解码（第十五波 D-54 审计：旧实现
+        // 先 UIImage(data:) 全尺寸解码再缩小，大照片
+        // 内存峰值仍在，限尺寸只省了落盘体积）
+        guard let source = CGImageSourceCreateWithData(
+            data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(maxDimension),
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(
+            source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage)
+            .jpegData(compressionQuality: 0.85)
+    }
+
+    /// 限尺寸解码图片文件（旧备份/旧版本存的大图读时不
+    /// 全尺寸进内存）：ImageIO 缩略图路径，最长边封顶。
+    static func downsampledImage(at url: URL,
+                                 maxDimension: CGFloat) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(
+            url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(maxDimension),
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(
+            source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage)
+    }
+
+    /// 自定义封面落盘 Books/<id>/custom-cover.jpg（随书目录
+    /// 备份/删除），落盘前限尺寸（D-52）。
+    func setCustomCover(bookID: UUID, imageData: Data) throws {
+        guard let i = books.firstIndex(where: { $0.id == bookID }) else { return }
+        guard let jpeg = Self.downscaledJPEG(
+            data: imageData,
+            maxDimension: CoverImageSizing.maxDimension) else {
+            throw AssetError.imageUnreadable
+        }
+        let fileName = "custom-cover.jpg"
+        try jpeg.write(to: bookDir(books[i]).appendingPathComponent(fileName),
+                       options: .atomic)
+        books[i].customCoverFileName = fileName
+        coverImageCache.removeValue(forKey: bookID)
+        saveLibrary()
+    }
+
+    func removeCustomCover(bookID: UUID) {
+        guard let i = books.firstIndex(where: { $0.id == bookID }),
+              let fileName = books[i].customCoverFileName else { return }
+        if let safe = Self.safeBasename(fileName) {
+            try? fm.removeItem(
+                at: bookDir(books[i]).appendingPathComponent(safe))
+        }
+        books[i].customCoverFileName = nil
+        coverImageCache.removeValue(forKey: bookID)
+        saveLibrary()
+    }
+
+    private var coverImageCache: [UUID: UIImage] = [:]
+
+    /// 自定义封面图（带内存缓存，换封面/恢复默认时失效）。
+    func customCoverImage(for book: Book) -> UIImage? {
+        guard let fileName = book.customCoverFileName else { return nil }
+        if let cached = coverImageCache[book.id] { return cached }
+        guard let safe = Self.safeBasename(fileName) else { return nil }
+        let url = bookDir(book).appendingPathComponent(safe)
+        // 限尺寸解码：旧版本/备份恢复的大封面不全尺寸进内存
+        guard let image = Self.downsampledImage(
+            at: url, maxDimension: CoverImageSizing.maxDimension)
+        else { return nil }
+        coverImageCache[book.id] = image
+        return image
+    }
+
+    var todayReadingSeconds: Double {
+        DailyGoalLogic.seconds(
+            on: DailyGoalLogic.dayKey(for: Date()), in: dailyLogs)
+    }
+    var dailyGoalProgress: Double {
+        DailyGoalLogic.progress(todaySeconds: todayReadingSeconds,
+                                goalMinutes: dailyGoalMinutes)
+    }
+    var dailyGoalAchieved: Bool {
+        DailyGoalLogic.isAchieved(todaySeconds: todayReadingSeconds,
+                                  goalMinutes: dailyGoalMinutes)
+    }
+
+    /// 字数进度回填：旧书 totalCharacters=0 时打开补齐，
+    /// readCharacters 只增不减（回翻不倒扣已读）。
+    func updateCharacterStats(bookID: UUID, total: Int, read: Int) {
+        guard let i = books.firstIndex(where: { $0.id == bookID }) else { return }
+        var changed = false
+        if total > 0, books[i].totalCharacters != total {
+            books[i].totalCharacters = total; changed = true
+        }
+        let capped = total > 0 ? min(read, total) : read
+        if capped > books[i].readCharacters {
+            books[i].readCharacters = capped; changed = true
+        }
+        if changed { saveLibrary() }
+    }
     var readingCount: Int { books.filter { $0.progress > 0 && $0.progress < 1 }.count }
 
     // MARK: 持久化
 
+    /// 解码失败隔离原文件（审计 H3）：改名保留不被后续保存覆盖，
+    /// 并提示用户；返回隔离后的文件名。
+    private func quarantineCorruptFile(_ file: URL) -> String {
+        let stamp = Int(Date().timeIntervalSince1970)
+        let quarantined = file.appendingPathExtension("corrupt-\(stamp)")
+        try? fm.moveItem(at: file, to: quarantined)
+        return quarantined.lastPathComponent
+    }
+
     private func loadLibrary() {
-        guard let data = try? Data(contentsOf: libraryFile),
-              let decoded = try? JSONDecoder().decode([Book].self, from: data) else { return }
+        guard let data = try? Data(contentsOf: libraryFile) else { return }
+        guard let decoded = try? JSONDecoder().decode(
+            [Book].self, from: data) else {
+            let name = quarantineCorruptFile(libraryFile)
+            loadWarning = "书架数据损坏，已隔离保留为 \(name)，本次以空书架启动。原书文件仍在沙盒 Books 目录。"
+            return
+        }
         books = decoded
     }
 
@@ -216,8 +780,14 @@ final class LibraryStore: ObservableObject {
     }
 
     private func loadSettings() {
-        guard let data = try? Data(contentsOf: settingsFile),
-              let bundle = try? JSONDecoder().decode(SettingsBundle.self, from: data) else { return }
+        guard let data = try? Data(contentsOf: settingsFile) else { return }
+        guard let bundle = try? JSONDecoder().decode(
+            SettingsBundle.self, from: data) else {
+            let name = quarantineCorruptFile(settingsFile)
+            loadWarning = (loadWarning.map { $0 + "\n" } ?? "")
+                + "设置数据损坏，已隔离保留为 \(name)，本次以默认设置启动。"
+            return
+        }
         if let resolver = bundle.resolver {
             settingsResolver = resolver
         } else if let reader = bundle.reader {
@@ -226,9 +796,20 @@ final class LibraryStore: ObservableObject {
         readerPresets = bundle.presets ?? []
         shelfSettings = bundle.shelf ?? ShelfSettings()
         customFonts = bundle.customFonts ?? []
-        ttsSettings = bundle.tts
-        filterRules = bundle.rules
+        ttsSettings = bundle.tts ?? TTSSettings()
+        filterRules = bundle.rules ?? FilterRule.defaults
         appearanceMode = bundle.appearance ?? .system
+        bookmarks = bundle.bookmarks ?? []
+        notes = bundle.notes ?? []
+        groups = bundle.groups ?? []
+        dailyGoalMinutes = DailyGoalLogic.clampedGoal(
+            bundle.dailyGoalMinutes ?? DailyGoalLogic.defaultGoalMinutes)
+        dailyLogs = bundle.dailyLogs ?? []
+        goalCelebratedDayKey = bundle.goalCelebratedDayKey
+        // 旧 settings.json 无听书历史字段：取空，不丢其它设置
+        listeningHistory = ListeningHistoryLogic.pruning(
+            bundle.listeningHistory ?? [],
+            keepingBookIDs: Set(books.map(\.id)))
     }
 
     private func saveSettings() {
@@ -238,7 +819,13 @@ final class LibraryStore: ObservableObject {
                                     shelf: shelfSettings,
                                     customFonts: customFonts,
                                     tts: ttsSettings, rules: filterRules,
-                                    appearance: appearanceMode)
+                                    appearance: appearanceMode,
+                                    bookmarks: bookmarks, notes: notes,
+                                    groups: groups,
+                                    dailyGoalMinutes: dailyGoalMinutes,
+                                    dailyLogs: dailyLogs,
+                                    goalCelebratedDayKey: goalCelebratedDayKey,
+                                    listeningHistory: listeningHistory)
         if let data = try? JSONEncoder().encode(bundle) {
             try? data.write(to: settingsFile, options: .atomic)
         }
@@ -305,6 +892,410 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+
+    // MARK: 划线笔记（第十波 D-48）
+
+    func notes(for bookID: UUID) -> [HighlightNote] {
+        notes.filter { $0.bookID == bookID }
+            .sorted { ($0.chapterIndex, $0.paragraphIndex, $0.createdAt)
+                < ($1.chapterIndex, $1.paragraphIndex, $1.createdAt) }
+    }
+
+    func note(bookID: UUID, chapterIndex: Int,
+              paragraphIndex: Int) -> HighlightNote? {
+        notes.first { $0.isSamePosition(bookID: bookID,
+                                        chapterIndex: chapterIndex,
+                                        paragraphIndex: paragraphIndex) }
+    }
+
+    /// 划线/改划线：同位置已有则更新颜色与笔记（保留 id/创建时间），
+    /// 否则新增。返回落盘后的笔记。
+    @discardableResult
+    func upsertNote(bookID: UUID, chapter: Chapter, paragraphIndex: Int,
+                    color: HighlightColor, noteText: String) -> HighlightNote {
+        if let index = notes.firstIndex(where: {
+            $0.isSamePosition(bookID: bookID, chapterIndex: chapter.index,
+                              paragraphIndex: paragraphIndex)
+        }) {
+            notes[index].color = color
+            notes[index].note = noteText
+            // 纯收藏上划线：变收藏+划线，收藏标记保留（D-54）
+            notes[index].hasHighlight = true
+            notes[index].chapterTitle = chapter.title
+            notes[index].updatedAt = Date()
+            return notes[index]
+        }
+        let created = HighlightNote.make(bookID: bookID, chapter: chapter,
+                                         paragraphIndex: paragraphIndex,
+                                         color: color, note: noteText)
+        notes.append(created)
+        return created
+    }
+
+    func deleteNote(id: UUID) {
+        notes.removeAll { $0.id == id }
+    }
+
+    /// 只取消划线保留收藏/笔记（第十五波 D-54）：
+    /// hasHighlight 置 false，记录仍在笔记列表。
+    func unhighlightNote(id: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == id })
+        else { return }
+        notes[index].hasHighlight = false
+        notes[index].updatedAt = Date()
+    }
+
+    /// 段落收藏切换（第十五波 D-54，长按菜单入口）：返回切换后
+    /// 是否收藏。纯收藏再切换整条删除；有划线只摘
+    /// 收藏标记，划线/笔记保留。按书隔离随 notes
+    /// 持久化，删书连带、备份/导出同带。
+    @discardableResult
+    func toggleFavoriteNote(bookID: UUID, chapter: Chapter,
+                            paragraphIndex: Int) -> Bool {
+        let existing = note(bookID: bookID,
+                            chapterIndex: chapter.index,
+                            paragraphIndex: paragraphIndex)
+        switch FavoriteToggleLogic.decision(existing: existing) {
+        case .createFavorite:
+            notes.append(HighlightNote.make(
+                bookID: bookID, chapter: chapter,
+                paragraphIndex: paragraphIndex,
+                isFavorite: true, hasHighlight: false))
+            return true
+        case .markFavorite:
+            guard let existing,
+                  let index = notes.firstIndex(
+                      where: { $0.id == existing.id })
+            else { return false }
+            notes[index].isFavorite = true
+            notes[index].updatedAt = Date()
+            return true
+        case .unmarkKeepHighlight:
+            guard let existing,
+                  let index = notes.firstIndex(
+                      where: { $0.id == existing.id })
+            else { return false }
+            notes[index].isFavorite = false
+            notes[index].updatedAt = Date()
+            return false
+        case .deletePureFavorite:
+            if let existing { deleteNote(id: existing.id) }
+            return false
+        }
+    }
+
+    // MARK: 数据备份（第十波 D-48）
+
+    /// 导出单个备份文件数据（ZIP）：清单 + 每本书目录 + 字体/背景图。
+    /// 不含 Azure 密钥与导入引擎配置（BackupLogic.sanitizedTTS）。
+    func makeBackupData() throws -> Data {
+        // 清单字体只带文件真存在的（D-54 审计：本地已丢
+        // 文件的字体记录进备份，恢复后成悬空记录假装可用）
+        let existingFonts = customFonts.filter { font in
+            guard let safe = Self.safeBasename(font.fileName)
+            else { return false }
+            return fm.fileExists(
+                atPath: fontsDir.appendingPathComponent(safe).path)
+        }
+        // 背景图文件已丢的引用剥掉再进清单（D-55）
+        let existingAssets = Set(
+            (try? fm.contentsOfDirectory(atPath: assetsDir.path)) ?? [])
+        let stripped = BackupLogic.strippingMissingBackgrounds(
+            resolver: settingsResolver, presets: readerPresets,
+            existing: existingAssets)
+        let manifest = BackupManifest(
+            books: books, resolver: stripped.resolver,
+            presets: stripped.presets,
+            shelf: shelfSettings, customFonts: existingFonts,
+            tts: BackupLogic.sanitizedTTS(ttsSettings), rules: filterRules,
+            appearance: appearanceMode, bookmarks: bookmarks, notes: notes,
+            groups: groups, dailyGoalMinutes: dailyGoalMinutes,
+            dailyLogs: dailyLogs,
+            goalCelebratedDayKey: goalCelebratedDayKey,
+            listeningHistory: listeningHistory)
+        let temp = fm.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + ".nrbackup")
+        defer { try? fm.removeItem(at: temp) }
+        let archive = try Archive(url: temp, accessMode: .create)
+        func addEntry(path: String, data: Data) throws {
+            try archive.addEntry(with: path, type: .file,
+                                 uncompressedSize: Int64(data.count)) { position, size in
+                data.subdata(in: Int(position)..<min(Int(position) + size, data.count))
+            }
+        }
+        try addEntry(path: BackupLogic.manifestName,
+                     data: JSONEncoder().encode(manifest))
+        func addDirectory(_ dir: URL, prefix: String,
+                          onlyFileNames: Set<String>? = nil) throws {
+            guard let enumerator = fm.enumerator(
+                at: dir, includingPropertiesForKeys: [.isRegularFileKey])
+            else { return }
+            for case let file as URL in enumerator {
+                guard (try? file.resourceValues(
+                    forKeys: [.isRegularFileKey]))?.isRegularFile == true
+                else { continue }
+                let relative = file.path.replacingOccurrences(
+                    of: dir.path + "/", with: "")
+                // 孤儿文件不进备份（D-52）：损坏隔离文件、
+                // 无记录字体/背景残留（onlyFileNames 白名单）
+                if relative.contains(".corrupt-") { continue }
+                if let onlyFileNames,
+                   !onlyFileNames.contains(file.lastPathComponent) {
+                    continue
+                }
+                try addEntry(path: prefix + relative,
+                             data: Data(contentsOf: file))
+            }
+        }
+        for book in books {
+            try addDirectory(bookDir(book),
+                             prefix: "Books/\(book.id.uuidString)/")
+        }
+        try addDirectory(
+            fontsDir, prefix: "Fonts/",
+            onlyFileNames: BackupLogic.referencedFontFiles(
+                customFonts: customFonts))
+        try addDirectory(
+            assetsDir, prefix: "ReaderAssets/",
+            onlyFileNames: BackupLogic.referencedAssetFiles(
+                resolver: stripped.resolver,
+                presets: stripped.presets))
+        return try Data(contentsOf: temp)
+    }
+
+    /// 只读解析备份清单（导入前确认提示用，不动本机数据）。
+    func inspectBackup(data: Data) throws -> BackupManifest {
+        let archive = try openBackupArchive(data: data)
+        guard let entry = archive[BackupLogic.manifestName] else {
+            throw BackupError.notBackup("缺少 backup.json 清单")
+        }
+        var manifestData = Data()
+        _ = try archive.extract(entry) { manifestData.append($0) }
+        guard let manifest = try? JSONDecoder().decode(
+            BackupManifest.self, from: manifestData) else {
+            throw BackupError.notBackup("backup.json 无法解析")
+        }
+        guard manifest.version == 1 else {
+            throw BackupError.unsupportedVersion(manifest.version)
+        }
+        // 完整性：清单书缺原书与章节缓存则整包拒绝（审计 H4）
+        let entryPaths = Set(archive.map(\.path))
+        let missing = BackupLogic.missingBookFiles(
+            manifest: manifest, entryPaths: entryPaths)
+        guard missing.isEmpty else {
+            throw BackupError.notBackup(
+                "以下书缺原书与章节缓存：\(missing.joined(separator: "、"))")
+        }
+        return manifest
+    }
+
+    private func openBackupArchive(data: Data) throws -> Archive {
+        let temp = fm.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + ".nrbackup")
+        try data.write(to: temp)
+        // Archive 持有文件句柄，临时文件在进程内保留至系统清理；
+        // 导入/检查均为一次性操作，不在此删（删了句柄失效）
+        do { return try Archive(url: temp, accessMode: .read) }
+        catch { throw BackupError.notBackup("不是 ZIP 容器") }
+    }
+
+    /// 导入恢复合并：同 ID 书以备份为准覆盖（文件/进度/书签/笔记），
+    /// 本机其它书保留；设置整体恢复为备份值（TTS 已脱敏，
+    /// 引擎回 Azure）。条目路径逐条过安全检查，越界条目跳过。
+    func applyBackup(data: Data) throws {
+        let manifest = try inspectBackup(data: data)
+        let archive = try openBackupArchive(data: data)
+        let backupBookIDs = Set(manifest.books.map(\.id))
+        // 先解压到 staging 临时目录，全部成功才替换进 Documents
+        // （审计 H4：中途失败本机文件与元数据都不动）
+        let staging = fm.temporaryDirectory
+            .appendingPathComponent("backup-staging-" + UUID().uuidString,
+                                    isDirectory: true)
+        defer { try? fm.removeItem(at: staging) }
+        var stagedPaths: [String] = []
+        // 条目数/总解压量上限 + Books 条目绑定清单（审计 B M-5）
+        let fileEntries = archive.filter { $0.type == .file }
+        guard fileEntries.count <= 20_000 else {
+            throw BackupError.notBackup("条目过多（\(fileEntries.count)）")
+        }
+        let totalBytes = fileEntries.reduce(Int64(0)) {
+            $0 + Int64($1.uncompressedSize)
+        }
+        guard totalBytes <= 2_000_000_000 else {
+            throw BackupError.notBackup("解压总量过大")
+        }
+        for entry in fileEntries {
+            guard BackupLogic.isSafeEntryPath(entry.path),
+                  entry.path != BackupLogic.manifestName else { continue }
+            if entry.path.hasPrefix("Books/") {
+                let parts = entry.path.components(separatedBy: "/")
+                guard parts.count >= 2,
+                      let bookID = UUID(uuidString: parts[1]),
+                      backupBookIDs.contains(bookID) else { continue }
+            }
+            let destination = staging.appendingPathComponent(entry.path)
+            try fm.createDirectory(
+                at: destination.deletingLastPathComponent(),
+                withIntermediateDirectories: true)
+            _ = try archive.extract(entry, to: destination)
+            stagedPaths.append(entry.path)
+        }
+        for path in stagedPaths {
+            let source = staging.appendingPathComponent(path)
+            let destination = documentsDir.appendingPathComponent(path)
+            try fm.createDirectory(
+                at: destination.deletingLastPathComponent(),
+                withIntermediateDirectories: true)
+            if fm.fileExists(atPath: destination.path) {
+                try fm.removeItem(at: destination)
+            }
+            try fm.copyItem(at: source, to: destination)
+        }
+        // 书架合并：同 ID 覆盖、新书追加、本机独有保留
+        let overwrittenIDs = backupBookIDs.intersection(
+            Set(books.map(\.id)))
+        var merged = books
+        for book in manifest.books {
+            if let index = merged.firstIndex(where: { $0.id == book.id }) {
+                merged[index] = book
+            } else {
+                merged.append(book)
+            }
+        }
+        books = merged
+        // 书签/笔记：备份内书的以备份为准，其余本机保留
+        let mergedBookIDs = Set(merged.map(\.id))
+        bookmarks = (bookmarks.filter { !backupBookIDs.contains($0.bookID) }
+            + manifest.bookmarks).filter { mergedBookIDs.contains($0.bookID) }
+        notes = (notes.filter { !backupBookIDs.contains($0.bookID) }
+            + manifest.notes).filter { mergedBookIDs.contains($0.bookID) }
+        if var resolver = manifest.resolver {
+            // 孤儿每书设置不恢复（审计 M3）
+            resolver.perBook = resolver.perBook.filter {
+                UUID(uuidString: $0.key).map(mergedBookIDs.contains) ?? false
+            }
+            resolver.perBookEnabled = resolver.perBookEnabled.filter {
+                UUID(uuidString: $0).map(mergedBookIDs.contains) ?? false
+            }
+            settingsResolver = resolver
+        }
+        readerPresets = manifest.presets
+        if let shelf = manifest.shelf { shelfSettings = shelf }
+        customFonts = manifest.customFonts
+        ttsSettings = BackupLogic.sanitizedTTS(manifest.tts)
+        filterRules = manifest.rules
+        if let appearance = manifest.appearance { appearanceMode = appearance }
+        // 分组/每日目标随备份恢复（旧备份无此字段保持本机值，D-50）；
+        // 自定义封面文件在 Books/<id>/ 内已随目录恢复
+        if let restoredGroups = manifest.groups { groups = restoredGroups }
+        if let goal = manifest.dailyGoalMinutes {
+            dailyGoalMinutes = DailyGoalLogic.clampedGoal(goal)
+        }
+        if let logs = manifest.dailyLogs { dailyLogs = logs }
+        if let celebrated = manifest.goalCelebratedDayKey {
+            goalCelebratedDayKey = celebrated
+        }
+        // 听书历史随备份恢复（D-52）：旧备份无字段保持本机，
+        // 两路都按合并后书架过滤删书残留
+        if let restoredHistory = manifest.listeningHistory {
+            listeningHistory = ListeningHistoryLogic.pruning(
+                restoredHistory, keepingBookIDs: mergedBookIDs)
+        } else {
+            listeningHistory = ListeningHistoryLogic.pruning(
+                listeningHistory, keepingBookIDs: mergedBookIDs)
+        }
+        pruneBackupOrphans(manifest: manifest,
+                           stagedPaths: stagedPaths,
+                           overwrittenIDs: overwrittenIDs)
+        coverImageCache.removeAll()
+        registerCustomFonts()
+        saveLibrary()
+        saveSettings()
+    }
+
+    /// 导入后清孤儿文件（第十三波 D-52）：覆盖书目录里
+    /// 备份没带、恢复后也不再引用的旧文件（如已恢复默认
+    /// 封面的 custom-cover.jpg）删除；原书/章节缓存/现封面
+    /// 永远保留。字体/背景同理，但旧备份缺字段无法区分
+    /// 「本来就没有」与「字段不存在」时保守不删。
+    private func pruneBackupOrphans(manifest: BackupManifest,
+                                    stagedPaths: [String],
+                                    overwrittenIDs: Set<UUID>) {
+        let staged = Set(stagedPaths)
+        func relativeFiles(under dir: URL) -> Set<String> {
+            guard let enumerator = fm.enumerator(
+                at: dir, includingPropertiesForKeys: [.isRegularFileKey])
+            else { return [] }
+            var result: Set<String> = []
+            for case let file as URL in enumerator {
+                guard (try? file.resourceValues(
+                    forKeys: [.isRegularFileKey]))?.isRegularFile == true
+                else { continue }
+                result.insert(file.path.replacingOccurrences(
+                    of: dir.path + "/", with: ""))
+            }
+            return result
+        }
+        for book in books where overwrittenIDs.contains(book.id) {
+            let prefix = "Books/\(book.id.uuidString)/"
+            let stagedForBook = Set(staged
+                .filter { $0.hasPrefix(prefix) }
+                .map { String($0.dropFirst(prefix.count)) })
+            var referenced: Set<String> = ["chapters.json"]
+            if let safe = Self.safeBasename(book.fileName) {
+                referenced.insert(safe)
+            }
+            if let cover = book.customCoverFileName,
+               let safe = Self.safeBasename(cover) {
+                referenced.insert(safe)
+            }
+            // 只裁书目录顶层文件（D-54 审计高危）：旧实现
+            // 连 images//pages/ 子目录文件一并判孤儿删除，
+            // 备份没带图片时恢复会删掉本机仍被 chapters.json
+            // 引用的内嵌图/页面图，与 D-52「整目录保留」
+            // 声明矛盾。子目录文件一律保留。
+            let topLevelExisting = Set(relativeFiles(
+                under: bookDir(book)).filter { !$0.contains("/") })
+            for orphan in BackupLogic.orphanFiles(
+                existing: topLevelExisting,
+                staged: stagedForBook, referenced: referenced) {
+                try? fm.removeItem(
+                    at: bookDir(book).appendingPathComponent(orphan))
+            }
+        }
+        let stagedFonts = Set(staged
+            .filter { $0.hasPrefix("Fonts/") }
+            .map { String($0.dropFirst("Fonts/".count)) })
+        if !manifest.customFonts.isEmpty || !stagedFonts.isEmpty {
+            for orphan in BackupLogic.orphanFiles(
+                existing: relativeFiles(under: fontsDir),
+                staged: stagedFonts,
+                referenced: BackupLogic.referencedFontFiles(
+                    customFonts: customFonts)) {
+                if let safe = Self.safeBasename(orphan) {
+                    try? fm.removeItem(
+                        at: fontsDir.appendingPathComponent(safe))
+                }
+            }
+        }
+        if manifest.resolver != nil {
+            let stagedAssets = Set(staged
+                .filter { $0.hasPrefix("ReaderAssets/") }
+                .map { String($0.dropFirst("ReaderAssets/".count)) })
+            for orphan in BackupLogic.orphanFiles(
+                existing: relativeFiles(under: assetsDir),
+                staged: stagedAssets,
+                referenced: BackupLogic.referencedAssetFiles(
+                    resolver: settingsResolver,
+                    presets: readerPresets)) {
+                if let safe = Self.safeBasename(orphan) {
+                    try? fm.removeItem(
+                        at: assetsDir.appendingPathComponent(safe))
+                }
+            }
+        }
+    }
+
     // MARK: 自定义字体与背景图（第六波）
 
     enum AssetError: LocalizedError {
@@ -321,7 +1312,8 @@ final class LibraryStore: ObservableObject {
     /// 启动时注册沙盒里已导入的字体（注册是进程级，重启需重注册）
     func registerCustomFonts() {
         for font in customFonts {
-            let url = fontsDir.appendingPathComponent(font.fileName)
+            guard let safe = Self.safeBasename(font.fileName) else { continue }
+            let url = fontsDir.appendingPathComponent(safe)
             var error: Unmanaged<CFError>?
             CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error)
         }
@@ -357,25 +1349,44 @@ final class LibraryStore: ObservableObject {
 
     func deleteFont(_ font: CustomFont) {
         customFonts.removeAll { $0.postScriptName == font.postScriptName }
-        try? fm.removeItem(at: fontsDir.appendingPathComponent(font.fileName))
+        // 引用计数（审计 M8）：预设/每书设置仍引用则保留文件，
+        // 仅从字体列表移除；无引用才删文件
+        let referenced = ([settingsResolver.global]
+            + Array(settingsResolver.perBook.values)
+            + readerPresets.map(\.settings))
+            .contains { $0.customFontName == font.postScriptName }
+        if !referenced {
+            if let safe = Self.safeBasename(font.fileName) {
+                try? fm.removeItem(at: fontsDir.appendingPathComponent(safe))
+            }
+        }
         // 已注册字体进程内无法注销，重启后不再注册；设置里引用它的书回退内置字体
     }
 
-    /// 保存背景图到沙盒，返回文件名
+    /// 保存背景图到沙盒，返回文件名（限尺寸同封面口径，
+    /// 全屏显示上限 1600，第十三波 D-52 同类问题一并修）
     func saveBackgroundImage(data: Data) throws -> String {
         guard UIImage(data: data) != nil else { throw AssetError.imageUnreadable }
         let fileName = UUID().uuidString + ".jpg"
-        // 统一转 JPEG 控体积；转不了就存原数据
-        let stored = UIImage(data: data)?.jpegData(compressionQuality: 0.85) ?? data
+        let stored = Self.downscaledJPEG(
+            data: data,
+            maxDimension: CoverImageSizing.backgroundMaxDimension) ?? data
         try stored.write(to: assetsDir.appendingPathComponent(fileName), options: .atomic)
         return fileName
     }
 
     func backgroundImageURL(name: String) -> URL {
-        assetsDir.appendingPathComponent(name)
+        assetsDir.appendingPathComponent(
+            Self.safeBasename(name) ?? "invalid-background")
     }
 
     func deleteBackgroundImage(name: String) {
-        try? fm.removeItem(at: assetsDir.appendingPathComponent(name))
+        // 引用计数（审计 M8）：其它书/预设仍引用同一背景图时保留文件
+        let referenced = ([settingsResolver.global]
+            + Array(settingsResolver.perBook.values)
+            + readerPresets.map(\.settings))
+            .contains { $0.backgroundImageName == name }
+        guard !referenced, let safe = Self.safeBasename(name) else { return }
+        try? fm.removeItem(at: assetsDir.appendingPathComponent(safe))
     }
 }

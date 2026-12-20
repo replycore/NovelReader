@@ -10,6 +10,16 @@ enum SSMLBuilder {
             .replacingOccurrences(of: "'", with: "&apos;")
     }
 
+    /// style 合法性：仅字母/数字/连字符（防 SSML 注入）；非法或
+    /// 空返回 nil 表示不注入 express-as（UI 另行提示不支持）
+    static func validStyle(_ style: String) -> String? {
+        let s = style.trimmingCharacters(in: .whitespaces)
+        guard !s.isEmpty, s.count <= 40,
+              s.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" })
+        else { return nil }
+        return s
+    }
+
     private static func percent(_ value: Double) -> String {
         let v = Int(value.rounded())
         return v >= 0 ? "+\(v)%" : "\(v)%"
@@ -54,12 +64,23 @@ enum SSMLBuilder {
             <mstts:silence type="Sentenceboundary-exact" value="\(sentenceMs)ms"/>
             """
         }
+        // 情感风格（第十一波）：express-as 包 prosody，styledegree
+        // 夹 0.01...2；style 非法字符不注入（不冒充生效）
+        let prosody = "<prosody rate=\"\(percent(settings.rate))\" "
+            + "pitch=\"\(percent(settings.pitch))\">\(body)</prosody>"
+        let styled: String
+        if let style = validStyle(settings.azureStyle) {
+            let degree = min(max(settings.azureStyleDegree, 0.01), 2)
+            styled = "<mstts:express-as style=\"\(style)\" "
+                + "styledegree=\"\(String(format: "%.2f", degree))\">"
+                + prosody + "</mstts:express-as>"
+        } else {
+            styled = prosody
+        }
         return """
         <speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" \
         xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="zh-CN">\
-        <voice name="\(settings.effectiveVoice)">\(silence)\
-        <prosody rate="\(percent(settings.rate))" pitch="\(percent(settings.pitch))">\
-        \(body)</prosody></voice></speak>
+        <voice name="\(escapeXML(settings.effectiveVoice))">\(silence)\(styled)</voice></speak>
         """
     }
 

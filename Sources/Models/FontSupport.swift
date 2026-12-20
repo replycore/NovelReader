@@ -72,21 +72,55 @@ final class FontDownloadManager: ObservableObject {
     enum State: Equatable {
         case downloading
         case failed
+        /// 超时未完成（第十三波 D-52）：与失败一样是明确
+        /// 终态可重试，不再无限停在「下载中」
+        case timedOut
+    }
+
+    /// 下载超时秒数：系统可下载字体正常数秒内完成，
+    /// 60 秒未回调终态按超时处理
+    static let downloadTimeoutSeconds: TimeInterval = 60
+
+    /// 超时判定（纯函数）：下载中且已超过上限才算超时
+    static func isTimedOut(startedAt: Date, now: Date,
+                           state: State?) -> Bool {
+        state == .downloading
+            && now.timeIntervalSince(startedAt) >= downloadTimeoutSeconds
     }
 
     @Published private(set) var states: [String: State] = [:]
+    /// 每次下载尝试的身份令牌：超时后重试时，旧尝试的
+    /// 迟到失败回调不得顶掉新尝试状态
+    private var attempts: [String: UUID] = [:]
 
     func state(for postScriptName: String) -> State? { states[postScriptName] }
 
     /// 未下载则发起下载；已可用或正在下载直接返回。
-    /// 失败记 .failed 供 UI 明示并可重试（再次调用即重试）。
+    /// 失败/超时记明确终态供 UI 明示并可重试（再次调用即重试）。
     func ensureDownloaded(postScriptName: String) {
         guard UIFont(name: postScriptName, size: 12) == nil else {
             states[postScriptName] = nil
+            attempts[postScriptName] = nil
             return
         }
         guard states[postScriptName] != .downloading else { return }
         states[postScriptName] = .downloading
+        let attempt = UUID()
+        attempts[postScriptName] = attempt
+        let startedAt = Date()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(
+                Self.downloadTimeoutSeconds * 1_000_000_000))
+            guard let self, self.attempts[postScriptName] == attempt,
+                  Self.isTimedOut(startedAt: startedAt, now: Date(),
+                                  state: self.states[postScriptName])
+            else { return }
+            // 超时终态：字体若其实已到则清状态，否则明示超时
+            self.states[postScriptName] =
+                UIFont(name: postScriptName, size: 12) == nil
+                ? .timedOut : nil
+            self.attempts[postScriptName] = nil
+        }
         let attributes = [kCTFontNameAttribute: postScriptName] as CFDictionary
         let descriptor = CTFontDescriptorCreateWithAttributes(attributes)
         CTFontDescriptorMatchFontDescriptorsWithProgressHandler(
@@ -96,19 +130,43 @@ final class FontDownloadManager: ObservableObject {
             case .didFinish:
                 Task { @MainActor in
                     guard let self else { return }
-                    // 下载流程结束仍取不到字体 = 该面不可得，明示失败
-                    self.states[postScriptName] =
-                        UIFont(name: postScriptName, size: 12) == nil ? .failed : nil
+                    if UIFont(name: postScriptName, size: 12) != nil {
+                        // 字体已到（含超时后迟到完成）：清终态
+                        self.states[postScriptName] = nil
+                        self.attempts[postScriptName] = nil
+                    } else if self.attempts[postScriptName] == attempt {
+                        // 下载流程结束仍取不到字体 = 该面不可得
+                        self.states[postScriptName] = .failed
+                        self.attempts[postScriptName] = nil
+                    }
                 }
             case .didFailWithError:
                 Task { @MainActor in
-                    self?.states[postScriptName] = .failed
+                    guard let self,
+                          self.attempts[postScriptName] == attempt
+                    else { return }
+                    self.states[postScriptName] = .failed
+                    self.attempts[postScriptName] = nil
                 }
             default:
                 break
             }
             return true
         }
+    }
+}
+
+/// 字重无效提示（第十三波 D-52）：导入字体是单一字面，
+/// ReaderFontResolver 对自定义字体直接按名取字体、字重
+/// 选择不参与渲染；选了非常规字重时必须明示，不装生效。
+enum FontWeightNotice {
+    static func notice(customFontName: String?,
+                       weight: ReaderFontWeight) -> String? {
+        guard customFontName != nil, weight != .regular else {
+            return nil
+        }
+        return "导入字体为单一字面，「\(weight.rawValue)」字重对其不生效，"
+            + "正文按导入字面渲染；切回内置字体后字重恢复。"
     }
 }
 

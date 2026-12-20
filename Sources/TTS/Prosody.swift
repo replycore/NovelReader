@@ -84,15 +84,15 @@ struct ProsodySettings: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = ProsodySettings()
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? d.enabled
-        style = try c.decodeIfPresent(ProsodyStyle.self, forKey: .style) ?? d.style
-        strategy = try c.decodeIfPresent(ProsodyStrategy.self, forKey: .strategy)
+        style = c.decodeTolerant(ProsodyStyle.self, forKey: .style) ?? d.style
+        strategy = c.decodeTolerant(ProsodyStrategy.self, forKey: .strategy)
             ?? d.strategy
-        intensity = try c.decodeIfPresent(PauseIntensity.self, forKey: .intensity)
+        intensity = c.decodeTolerant(PauseIntensity.self, forKey: .intensity)
             ?? d.intensity
         paragraphPause = min(max(try c.decodeIfPresent(Int.self, forKey: .paragraphPause)
                                  ?? d.paragraphPause, 0), 3000)
         dialoguePause = min(max(try c.decodeIfPresent(Int.self, forKey: .dialoguePause)
-                                ?? d.dialoguePause, 0), 1500)
+                                ?? d.dialoguePause, 0), 3000)
         chapterPause = min(max(try c.decodeIfPresent(Int.self, forKey: .chapterPause)
                                ?? d.chapterPause, 0), 5000)
     }
@@ -247,6 +247,12 @@ struct ProsodySegment: Equatable {
     var pauseAfterMs: Int
     var boundary: ProsodyBoundary
     var isDialogue: Bool
+    /// 章节标题段（第十五波 D-54：对话多音色标题恒旁白，
+    /// 计划层据此强制 dialogueFlag=false）
+    var isTitle: Bool = false
+    /// 所在段下标（第十六波 D-55，听书历史锚点直存）；
+    /// 标题段 -1，原始长文本入口按段序
+    var paragraphIndex: Int = -1
 }
 
 // MARK: 文本预处理（指南 §4）
@@ -414,6 +420,35 @@ enum DialogueAnalyzer {
     static func isAttribution(_ text: String) -> Bool {
         speechVerbs.contains { text.contains($0) }
     }
+
+    /// 引号内实义字数占比（第十四波 D-53 对话多音色）：
+    /// 引号内字母/数字/汉字数 ÷ 全句实义字数。嵌套引号
+    /// 深度≥1 都算对话内；无实义字返回 0。
+    static func quotedRatio(_ text: String) -> Double {
+        var depth = 0
+        var quoted = 0
+        var total = 0
+        for c in text {
+            let delta = PunctuationAnalyzer.quoteDepthDelta(c)
+            if delta != 0 {
+                depth = max(0, depth + delta)
+                continue
+            }
+            guard c.isLetter || c.isNumber else { continue }
+            total += 1
+            if depth > 0 { quoted += 1 }
+        }
+        guard total > 0 else { return 0 }
+        return Double(quoted) / Double(total)
+    }
+
+    /// 对话音色判定：引号内占实义字一半以上才用对话
+    /// 音色——「他说：『走吧。』」归对话，「『走。』他转身
+    /// 离开房间」归旁白，避免一句里频繁换声。纯旁白无
+    /// 引号恒 false；标题由计划层强制旁白（D-54）。
+    static func usesDialogueVoice(_ text: String) -> Bool {
+        quotedRatio(text) >= 0.5
+    }
 }
 
 // MARK: 语义分段（指南 §5）
@@ -565,18 +600,21 @@ enum ProsodyController {
     static func plan(title: String?, paragraphs: [String],
                      settings: ProsodySettings,
                      capabilities: TTSProviderCapabilities) -> [ProsodySegment] {
-        var blocks: [(text: String, isTitle: Bool, isScene: Bool)] = []
+        var blocks: [(text: String, isTitle: Bool, isScene: Bool,
+                      paragraphIndex: Int)] = []
         if let title, !TextPreprocessor.normalize(title).isEmpty {
-            blocks.append((TextPreprocessor.normalize(title), true, false))
+            blocks.append((TextPreprocessor.normalize(title),
+                           true, false, -1))
         }
-        for paragraph in paragraphs {
+        for (paragraphIndex, paragraph) in paragraphs.enumerated() {
             // 段内普通换行只作衔接：逐行规整后拼接（§4.3）
             let joined = paragraph.components(separatedBy: "\n")
                 .map { TextPreprocessor.normalize($0) }
                 .filter { !$0.isEmpty }.joined(separator: "")
             guard !joined.isEmpty else { continue }
             blocks.append((joined, false,
-                           TextPreprocessor.isSceneMarker(joined)))
+                           TextPreprocessor.isSceneMarker(joined),
+                           paragraphIndex))
         }
         return plan(blocks: blocks, settings: settings,
                     capabilities: capabilities)
@@ -586,14 +624,17 @@ enum ProsodyController {
     static func plan(rawText: String, settings: ProsodySettings,
                      capabilities: TTSProviderCapabilities) -> [ProsodySegment] {
         let blocks = TextPreprocessor.paragraphs(fromRawText: rawText)
-            .map { (text: $0.normalized, isTitle: $0.isTitle,
-                    isScene: $0.isSceneMarker) }
+            .enumerated()
+            .map { (text: $1.normalized, isTitle: $1.isTitle,
+                    isScene: $1.isSceneMarker,
+                    paragraphIndex: $1.isTitle ? -1 : $0) }
         return plan(blocks: blocks, settings: settings,
                     capabilities: capabilities)
     }
 
     private static func plan(
-        blocks: [(text: String, isTitle: Bool, isScene: Bool)],
+        blocks: [(text: String, isTitle: Bool, isScene: Bool,
+                  paragraphIndex: Int)],
         settings: ProsodySettings,
         capabilities: TTSProviderCapabilities) -> [ProsodySegment] {
         let params = ProsodyParameters.preset(settings.style)
@@ -607,6 +648,7 @@ enum ProsodyController {
             var raw: SemanticSegmenter.RawSegment
             var blockIndex: Int
             var isTitle: Bool
+            var paragraphIndex: Int
         }
         var items: [Item] = []
         var sceneAfterBlock: Set<Int> = []
@@ -619,13 +661,15 @@ enum ProsodyController {
                 items.append(Item(
                     raw: .init(text: block.text, isSentenceEnd: true,
                                isDialogue: false),
-                    blockIndex: blockIndex, isTitle: true))
+                    blockIndex: blockIndex, isTitle: true,
+                    paragraphIndex: -1))
                 continue
             }
             for sentence in SemanticSegmenter.sentences(in: block.text) {
                 for clause in SemanticSegmenter.clauses(of: sentence) {
                     items.append(Item(raw: clause, blockIndex: blockIndex,
-                                      isTitle: false))
+                                      isTitle: false,
+                                      paragraphIndex: block.paragraphIndex))
                 }
             }
         }
@@ -712,7 +756,9 @@ enum ProsodyController {
             segments.append(ProsodySegment(
                 text: item.raw.text, originalText: item.raw.text,
                 pauseAfterMs: pause, boundary: boundary,
-                isDialogue: item.raw.isDialogue))
+                isDialogue: item.raw.isDialogue,
+                isTitle: item.isTitle,
+                paragraphIndex: item.paragraphIndex))
         }
         return segments
     }

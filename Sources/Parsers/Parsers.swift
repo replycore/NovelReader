@@ -10,19 +10,19 @@ enum BookParser {
         let ext = url.pathExtension.lowercased()
         switch ext {
         case "txt": return try TXTParser.parse(url: url)
-        case "epub": return try EPUBParser.parse(url: url)
-        case "fb2": return try FB2Parser.parse(url: url)
+        case "epub": return try EPUBParser.parse(url: url, workDir: workDir)
+        case "fb2": return try FB2Parser.parse(url: url, workDir: workDir)
         case "html", "htm": return try HTMLParser.parse(url: url)
         case "pdf": return try PDFParser.parse(url: url)
         case "cbz": return try CBZParser.parse(url: url, workDir: workDir)
-        case "docx": return try DOCXParser.parse(url: url)
-        case "rtf": return try RTFParser.parse(url: url)
-        case "mobi", "azw", "azw3", "prc": return try MOBIParser.parse(url: url)
+        case "docx": return try DOCXParser.parse(url: url, workDir: workDir)
+        case "rtf": return try RTFParser.parse(url: url, workDir: workDir)
+        case "mobi", "azw", "azw3", "prc": return try MOBIParser.parse(url: url, workDir: workDir)
         case "cbt": return try CBTParser.parse(url: url, workDir: workDir)
         case "cbr", "rar": return try RARParser.parse(url: url, workDir: workDir)
         case "zip": return try ZIPContainerParser.parseComic(url: url, workDir: workDir)
         case "umd": return try UMDParser.parse(url: url)
-        case "chm": return try CHMParser.parse(url: url)
+        case "chm": return try CHMParser.parse(url: url, workDir: workDir)
         case "djvu": return try DJVUParser.parse(url: url, workDir: workDir)
         case "doc": return try DOCParser.parse(url: url)
         default: throw ParseError.unknownFormat(ext)
@@ -95,6 +95,160 @@ enum TextCleaner {
     }
 }
 
+// MARK: - 内嵌图提取（第九波 D-46）
+
+/// XHTML/HTML 中 img 位置提取：先把 img/image 标签换成私有标记，
+/// 段落切分后按标记出现位置生成 InlineImage（插入点=该段之前），
+/// resolve 把 src/recindex 映射为已落盘文件名，映射不到的图跳过
+/// 不留空位。无图文档结果与 paragraphs(fromHTML:) 一致。
+enum InlineImageExtractor {
+    static func split(html: String,
+                      resolve: (String) -> String?)
+        -> (paragraphs: [String], inlineImages: [InlineImage]) {
+        var sources: [String] = []
+        var marked = html
+        let tagPattern = "(?is)<(img|image)\\b[^>]*>"
+        if let regex = try? NSRegularExpression(pattern: tagPattern) {
+            let ns = marked as NSString
+            var out = ""
+            var last = 0
+            for m in regex.matches(in: marked,
+                                   range: NSRange(location: 0, length: ns.length)) {
+                let tag = ns.substring(with: m.range)
+                let source = TextCleaner.firstMatch(
+                    "recindex\\s*=\\s*[\\"']([^\\"']+)[\\"']", in: tag)
+                    .map { "recindex:\($0)" }
+                    ?? TextCleaner.firstMatch(
+                        "(?:src|xlink:href|href)\\s*=\\s*[\\"']([^\\"']+)[\\"']", in: tag)
+                out += ns.substring(with: NSRange(
+                    location: last, length: m.range.location - last))
+                if let source, !source.isEmpty {
+                    out += "\n\n\u{E000}\(sources.count)\u{E001}\n\n"
+                    sources.append(source)
+                }
+                last = m.range.location + m.range.length
+            }
+            out += ns.substring(from: last)
+            marked = out
+        }
+        var paragraphs: [String] = []
+        var images: [InlineImage] = []
+        for raw in TextCleaner.paragraphs(fromHTML: marked) {
+            // 标记可能与文字同段：逐段扫描拆分，图按出现顺序定位
+            var rest = raw[...]
+            while let open = rest.firstIndex(of: "\u{E000}"),
+                  let close = rest[open...].firstIndex(of: "\u{E001}") {
+                let before = rest[..<open]
+                    .trimmingCharacters(in: .whitespaces)
+                if !before.isEmpty { paragraphs.append(before) }
+                let indexText = rest[rest.index(after: open)..<close]
+                if let index = Int(indexText), sources.indices.contains(index),
+                   let fileName = resolve(sources[index]) {
+                    images.append(InlineImage(
+                        paragraphIndex: paragraphs.count, fileName: fileName))
+                }
+                rest = rest[rest.index(after: close)...]
+            }
+            let tail = rest.trimmingCharacters(in: .whitespaces)
+            if !tail.isEmpty { paragraphs.append(tail) }
+        }
+        return (paragraphs, images)
+    }
+
+    /// 相对路径规范化：xhtml 所在目录 + src，处理 ../ 与 ./
+    static func resolveRelative(baseDir: String, src: String) -> String {
+        let decoded = src.removingPercentEncoding ?? src
+        let joined = baseDir.isEmpty ? decoded : "\(baseDir)/\(decoded)"
+        var parts: [String] = []
+        for part in joined.components(separatedBy: "/") {
+            if part == ".." { if !parts.isEmpty { parts.removeLast() } }
+            else if part != "." && !part.isEmpty { parts.append(part) }
+        }
+        return parts.joined(separator: "/")
+    }
+}
+
+
+/// 内嵌图落盘器（第十波 D-48，复用 D-46 机制）：同 key 只存一份，
+/// 文件名 <prefix>-<序号>.<ext> 落 workDir/images/；workDir 为 nil
+/// （单测/无沙盒）或写盘失败返回 nil，调用方降级为无图不崩。
+struct InlineImageWriter {
+    let workDir: URL?
+    let prefix: String
+    private var saved: [String: String] = [:]
+
+    init(workDir: URL?, prefix: String) {
+        self.workDir = workDir
+        self.prefix = prefix
+    }
+
+    mutating func save(key: String, data: Data, ext: String) -> String? {
+        guard let workDir, !data.isEmpty else { return nil }
+        if let existing = saved[key] { return existing }
+        let safeExt = ["jpg", "jpeg", "png", "gif", "webp", "bmp"]
+            .contains(ext.lowercased()) ? ext.lowercased() : "img"
+        let name = "\(prefix)-\(saved.count).\(safeExt)"
+        let dir = workDir.appendingPathComponent("images", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true)
+            try data.write(to: dir.appendingPathComponent(name))
+        } catch { return nil }
+        saved[key] = name
+        return name
+    }
+}
+
+extension InlineImageExtractor {
+    /// 段落内私有标记（\u{E000}key\u{E001}）提取：DOCX/RTF/FB2
+    /// 解析时把图片引用写成标记混在段落文本里，此处按出现位置
+    /// 生成 InlineImage 并从文本中摘掉标记；标记独占的段落摘后
+    /// 为空则不保留，图插入点为其后第一段之前（章末图为
+    /// paragraphs.count）。resolve 返回 nil 的图跳过不留空位。
+    static func extractMarkers(paragraphs: [String],
+                               resolve: (String) -> String?)
+        -> (paragraphs: [String], inlineImages: [InlineImage]) {
+        var outParagraphs: [String] = []
+        var images: [InlineImage] = []
+        for raw in paragraphs {
+            var rest = raw[...]
+            var text = ""
+            var pendingKeys: [String] = []
+            while let open = rest.firstIndex(of: "\u{E000}"),
+                  let close = rest[open...].firstIndex(of: "\u{E001}") {
+                text += rest[..<open]
+                pendingKeys.append(String(rest[rest.index(after: open)..<close]))
+                rest = rest[rest.index(after: close)...]
+            }
+            text += rest
+            let trimmed = text.trimmingCharacters(in: .whitespaces)
+            // 图在本段文字之前出现与否不细分：统一插在本段之前，
+            // 与 D-46 段间插图渲染一致；纯标记段图落在下一段之前
+            for key in pendingKeys {
+                if let fileName = resolve(key) {
+                    images.append(InlineImage(
+                        paragraphIndex: outParagraphs.count, fileName: fileName))
+                }
+            }
+            if !trimmed.isEmpty { outParagraphs.append(trimmed) }
+        }
+        return (outParagraphs, images)
+    }
+
+    /// 按魔数判图片扩展名；判不出返回 nil（调用方降级跳过，
+    /// 如 RTF 的 EMF/WMF 矢量图 iOS 无解码器，不冒充已支持）
+    static func imageExtension(data: Data) -> String? {
+        let b = [UInt8](data.prefix(12))
+        if b.count >= 3, b[0] == 0xFF, b[1] == 0xD8, b[2] == 0xFF { return "jpg" }
+        if b.count >= 4, Array(b[0..<4]) == [0x89, 0x50, 0x4E, 0x47] { return "png" }
+        if b.count >= 4, Array(b[0..<4]) == Array("GIF8".utf8) { return "gif" }
+        if b.count >= 2, b[0] == 0x42, b[1] == 0x4D { return "bmp" }
+        if b.count >= 12, Array(b[0..<4]) == Array("RIFF".utf8),
+           Array(b[8..<12]) == Array("WEBP".utf8) { return "webp" }
+        return nil
+    }
+}
+
 // MARK: - TXT
 
 enum TXTParser {
@@ -116,62 +270,50 @@ enum TXTParser {
         return nil
     }
 
-    private static let chapterPattern =
-        "^\\s*(第[0-9零一二三四五六七八九十百千两万]+[章回节卷篇][^\\n]{0,40}|Chapter\\s+\\d+[^\\n]{0,40}|序章|楔子|尾声|后记|番外[^\\n]{0,30})\\s*$"
-
+    /// 分章走 TXTChapterSplitter（第十一波 D-49）：卷/章/特殊章/
+    /// 英文/纯数字标题、目录页抑制、无标题均匀分章兜底。
+    /// RTF/DOC 等纯文本路径共用同一识别。
     static func splitChapters(_ text: String) -> [Chapter] {
-        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        let regex = try? NSRegularExpression(pattern: chapterPattern, options: [.anchorsMatchLines])
-        var chapters: [Chapter] = []
-        var title = "正文"
-        var paragraphs: [String] = []
-        var sawChapterTitle = false
-
-        func flush() {
-            let body = paragraphs.filter { !$0.isEmpty }
-            guard !body.isEmpty || sawChapterTitle else { return }
-            chapters.append(Chapter(index: chapters.count, title: title, paragraphs: body))
-        }
-
-        for rawLine in normalized.components(separatedBy: "\n") {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty { continue }
-            let isTitle = regex?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
-                && line.count <= 50
-            if isTitle {
-                flush()
-                title = line
-                paragraphs = []
-                sawChapterTitle = true
-            } else {
-                paragraphs.append(line)
-            }
-        }
-        flush()
-        // 全文无章节标题时切成单章，避免空书
-        if chapters.isEmpty {
-            let body = normalized.components(separatedBy: "\n")
-                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            if !body.isEmpty { chapters = [Chapter(index: 0, title: "正文", paragraphs: body)] }
-        }
-        return chapters
+        TXTChapterSplitter.split(text)
     }
 }
 
 // MARK: - EPUB
 
 enum EPUBParser {
-    static func parse(url: URL) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL? = nil) throws -> ParsedBook {
         let archive: Archive
         do { archive = try Archive(url: url, accessMode: .read) }
         catch { throw ParseError.corrupt("EPUB 不是有效的 ZIP") }
 
-        func entryText(_ path: String) -> String? {
-            guard let entry = archive[path] else { return nil }
+        func entryData(_ path: String) -> Data? {
+            guard let entry = archive[path],
+                  entry.uncompressedSize <= 100_000_000 else { return nil }
             var data = Data()
             do { _ = try archive.extract(entry) { data.append($0) } } catch { return nil }
-            return String(data: data, encoding: .utf8)
+            return data
+        }
+        func entryText(_ path: String) -> String? {
+            entryData(path).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        // 内嵌图落盘（D-46）：同图多处引用只存一份，文件名序号+扩展名
+        var extractedImages: [String: String] = [:]
+        func extractImage(path: String) -> String? {
+            guard let workDir else { return nil }
+            if let existing = extractedImages[path] { return existing }
+            guard let data = entryData(path), !data.isEmpty else { return nil }
+            let ext = (path as NSString).pathExtension.lowercased()
+            let safeExt = ["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg"]
+                .contains(ext) ? ext : "img"
+            let name = "epub-\(extractedImages.count).\(safeExt)"
+            let dir = workDir.appendingPathComponent("images", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(
+                    at: dir, withIntermediateDirectories: true)
+                try data.write(to: dir.appendingPathComponent(name))
+            } catch { return nil }
+            extractedImages[path] = name
+            return name
         }
 
         if archive["META-INF/encryption.xml"] != nil { throw ParseError.drmProtected }
@@ -213,8 +355,13 @@ enum EPUBParser {
             let decoded = href.removingPercentEncoding ?? href
             let path = opfDir.isEmpty ? decoded : "\(opfDir)/\(decoded)"
             guard let xhtml = entryText(path) else { continue }
-            let paragraphs = TextCleaner.paragraphs(fromHTML: xhtml)
-            guard !paragraphs.isEmpty else { continue }
+            let xhtmlDir = (path as NSString).deletingLastPathComponent
+            let split = InlineImageExtractor.split(html: xhtml) { src in
+                extractImage(path: InlineImageExtractor.resolveRelative(
+                    baseDir: xhtmlDir, src: src))
+            }
+            let paragraphs = split.paragraphs
+            guard !paragraphs.isEmpty || !split.inlineImages.isEmpty else { continue }
             let heading = TextCleaner.firstMatch("<h[1-3][^>]*>(.*?)</h[1-3]>", in: xhtml)
                 .map(TextCleaner.stripTags)
                 ?? TextCleaner.firstMatch("<title[^>]*>(.*?)</title>", in: xhtml).map(TextCleaner.stripTags)
@@ -222,8 +369,17 @@ enum EPUBParser {
                 ?? "第\(chapters.count + 1)章"
             // 首段若与标题相同则去掉，避免重复
             var body = paragraphs
-            if body.first == heading { body.removeFirst() }
-            chapters.append(Chapter(index: chapters.count, title: heading, paragraphs: body))
+            var inlineImages = split.inlineImages
+            if body.first == heading {
+                body.removeFirst()
+                // 首段（标题）被去掉后图插入点整体前移一段
+                inlineImages = inlineImages.map {
+                    InlineImage(paragraphIndex: max($0.paragraphIndex - 1, 0),
+                                fileName: $0.fileName)
+                }
+            }
+            chapters.append(Chapter(index: chapters.count, title: heading,
+                                    paragraphs: body, inlineImages: inlineImages))
         }
         guard !chapters.isEmpty else { throw ParseError.emptyContent }
         return ParsedBook(title: title, author: author, chapters: chapters)
@@ -233,7 +389,7 @@ enum EPUBParser {
 // MARK: - FB2
 
 enum FB2Parser {
-    static func parse(url: URL) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL? = nil) throws -> ParsedBook {
         let data = try Data(contentsOf: url)
         let delegate = FB2Delegate()
         let parser = XMLParser(data: data)
@@ -242,8 +398,29 @@ enum FB2Parser {
             throw ParseError.corrupt("FB2 XML 解析失败：\(parser.parserError?.localizedDescription ?? "未知")")
         }
         guard !delegate.chapters.isEmpty else { throw ParseError.emptyContent }
+        // 内嵌图（第十波 D-48）：body 内 <image href="#id"> 标记
+        // 按原文位置落盘 <binary> base64；binary 缺失/解码失败/
+        // 格式判不出（魔数）跳过该图，正文不受影响
+        var writer = InlineImageWriter(workDir: workDir, prefix: "fb2")
+        let binaries = delegate.binaries
+        let chapters = delegate.chapters.map { chapter -> Chapter in
+            let extracted = InlineImageExtractor.extractMarkers(
+                paragraphs: chapter.paragraphs) { key in
+                guard let binary = binaries[key],
+                      let data = Data(base64Encoded: binary.base64,
+                                      options: .ignoreUnknownCharacters),
+                      let ext = InlineImageExtractor.imageExtension(data: data)
+                        ?? binary.contentTypeExt
+                else { return nil }
+                return writer.save(key: key, data: data, ext: ext)
+            }
+            return Chapter(index: chapter.index, title: chapter.title,
+                           paragraphs: extracted.paragraphs,
+                           imageNames: chapter.imageNames,
+                           inlineImages: extracted.inlineImages)
+        }
         return ParsedBook(title: delegate.bookTitle ?? BookParser.fallbackTitle(url),
-                          author: delegate.author, chapters: delegate.chapters)
+                          author: delegate.author, chapters: chapters)
     }
 }
 
@@ -259,11 +436,36 @@ private final class FB2Delegate: NSObject, XMLParserDelegate {
     private var currentTitle: String?
     private var currentParagraphs: [String] = []
     private var authorParts: [String] = []
+    /// <binary id> 图片数据（第十波）：id -> (content-type 推导扩展名, base64)
+    var binaries: [String: (contentTypeExt: String?, base64: String)] = [:]
+    private var currentBinaryID: String?
+    private var currentBinaryExt: String?
+    /// 段内 <image> 待当前段结束后再插（保持图在段后顺序）
+    private var pendingImageKeys: [String] = []
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?, attributes: [String: String]) {
         elementStack.append(elementName.lowercased())
         buffer = ""
+        if elementName.lowercased() == "binary" {
+            currentBinaryID = attributes["id"]
+            let type = (attributes["content-type"] ?? "").lowercased()
+            currentBinaryExt = type.contains("png") ? "png"
+                : type.contains("gif") ? "gif"
+                : (type.contains("jpeg") || type.contains("jpg")) ? "jpg" : nil
+        }
+        if inBody, elementName.lowercased() == "image" {
+            // href 形如 "#img1"（l:href/xlink:href/href 任一属性名）
+            let href = attributes.values.first { $0.hasPrefix("#") }
+            if let href {
+                let key = String(href.dropFirst())
+                if elementStack.dropLast().last == "p" {
+                    pendingImageKeys.append(key)
+                } else {
+                    currentParagraphs.append("\u{E000}\(key)\u{E001}")
+                }
+            }
+        }
         if elementName.lowercased() == "body" { inBody = true }
         if inBody && elementName.lowercased() == "section" {
             sectionDepth += 1
@@ -292,6 +494,17 @@ private final class FB2Delegate: NSObject, XMLParserDelegate {
             if currentTitle == nil && !text.isEmpty { currentTitle = text }
         case "p" where inBody && parent != "title":
             if !text.isEmpty { currentParagraphs.append(text) }
+            for key in pendingImageKeys {
+                currentParagraphs.append("\u{E000}\(key)\u{E001}")
+            }
+            pendingImageKeys = []
+        case "binary":
+            if let id = currentBinaryID {
+                binaries[id] = (currentBinaryExt,
+                                buffer.filter { !$0.isWhitespace })
+            }
+            currentBinaryID = nil
+            currentBinaryExt = nil
         case "section" where inBody:
             sectionDepth -= 1
             if sectionDepth == 0 { flush() }
@@ -307,6 +520,7 @@ private final class FB2Delegate: NSObject, XMLParserDelegate {
 
     private func flush() {
         guard !currentParagraphs.isEmpty else { return }
+        // 纯图章（段落全是图片标记）保留，extractMarkers 后段落可为空
         chapters.append(Chapter(index: chapters.count,
                                 title: currentTitle ?? "第\(chapters.count + 1)章",
                                 paragraphs: currentParagraphs))
@@ -434,7 +648,13 @@ enum CBZParser {
         let pagesDir = workDir.appendingPathComponent("pages", isDirectory: true)
         try FileManager.default.createDirectory(at: pagesDir, withIntermediateDirectories: true)
         var names: [String] = []
+        var totalBytes: UInt64 = 0
         for (i, entry) in entries.enumerated() {
+            totalBytes += entry.uncompressedSize
+            guard entry.uncompressedSize <= 50_000_000,
+                  totalBytes <= 500_000_000 else {
+                throw ParseError.corrupt("漫画页解压总量过大")
+            }
             let ext = (entry.path as NSString).pathExtension.lowercased()
             let name = String(format: "%04d.%@", i, ext)
             var data = Data()

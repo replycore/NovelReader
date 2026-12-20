@@ -10,12 +10,17 @@ struct AzureVoice: Identifiable, Codable, Equatable, Hashable {
     var gender: String      // Female / Male
     var locale: String      // zh-CN / zh-HK / zh-TW ...
     var localeName: String = ""
+    /// voices/list 返回的 StyleList（第十一波）：该音色支持的
+    /// 情感风格全集，style 选择以此为准不编造；内置表无此数据
+    /// 为空，需在线拉取后才有。旧缓存 JSON 无字段取空。
+    var styleList: [String] = []
     var id: String { shortName }
     var genderLabel: String { gender == "Female" ? "女" : (gender == "Male" ? "男" : gender) }
 
     private enum CodingKeys: String, CodingKey {
         case name = "Name", localName = "LocalName", shortName = "ShortName"
         case gender = "Gender", locale = "Locale", localeName = "LocaleName"
+        case styleList = "StyleList"
     }
     init(name: String, shortName: String, gender: String, locale: String, localeName: String = "") {
         self.name = name; self.shortName = shortName; self.gender = gender
@@ -29,6 +34,7 @@ struct AzureVoice: Identifiable, Codable, Equatable, Hashable {
         gender = try c.decodeIfPresent(String.self, forKey: .gender) ?? ""
         locale = try c.decodeIfPresent(String.self, forKey: .locale) ?? ""
         localeName = try c.decodeIfPresent(String.self, forKey: .localeName) ?? ""
+        styleList = try c.decodeIfPresent([String].self, forKey: .styleList) ?? []
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -37,6 +43,7 @@ struct AzureVoice: Identifiable, Codable, Equatable, Hashable {
         try c.encode(gender, forKey: .gender)
         try c.encode(locale, forKey: .locale)
         try c.encode(localeName, forKey: .localeName)
+        try c.encode(styleList, forKey: .styleList)
     }
 
     /// 内置中文音色 30 个：zh-CN 女 13 + 男 9（含云杰）+ 方言 2 + zh-HK 3 + zh-TW 3
@@ -78,6 +85,29 @@ struct AzureVoice: Identifiable, Codable, Equatable, Hashable {
         .init(name: "云哲（台湾）", shortName: "zh-TW-YunJheNeural", gender: "Male", locale: "zh-TW"),
     ]
 
+    /// 风格中文名（仅显示翻译，SSML 仍用英文原值）；未收录的
+    /// 风格显示原值，不猜译名
+    static func styleLabel(_ style: String) -> String {
+        let labels = [
+            "chat": "聊天", "cheerful": "愉快", "sad": "悲伤",
+            "angry": "愤怒", "fearful": "恐惧", "disgruntled": "不满",
+            "serious": "严肃", "affectionate": "亲切", "gentle": "温柔",
+            "calm": "平静", "excited": "兴奋", "friendly": "友好",
+            "hopeful": "期待", "lyrical": "抒情", "poetry-reading": "诗歌朗诵",
+            "story": "讲故事", "narration-professional": "专业旁白",
+            "narration-relaxed": "轻松旁白", "newscast": "新闻播报",
+            "customerservice": "客服", "customer-service": "客服",
+            "assistant": "助手", "voice-assistant": "语音助手",
+            "whispering": "耳语", "shouting": "喊叫", "terrified": "惊恐",
+            "unfriendly": "冷淡", "embarrassed": "尴尬", "depressed": "沮丧",
+            "envious": "嫉妒", "empathetic": "共情", "sentimental": "感伤",
+            "tired": "疲惫", "sincere": "真诚", "surprised": "惊讶",
+            "confused": "困惑", "curious": "好奇", "disappointed": "失望",
+            "encouraging": "鼓励", "anxious": "焦虑", "sorry": "抱歉",
+        ]
+        return labels[style].map { "\($0)（\(style)）" } ?? style
+    }
+
     static func parseList(_ data: Data) throws -> [AzureVoice] {
         try JSONDecoder().decode([AzureVoice].self, from: data)
     }
@@ -111,7 +141,7 @@ enum AzureVoiceService {
 
     static func fetch(region: String) async throws -> [AzureVoice] {
         guard let key = Keychain.loadAzureKey(), !key.isEmpty else { throw VoiceError.noKey }
-        guard let url = URL(string: "https://\(region).tts.speech.microsoft.com/cognitiveservices/voices/list")
+        guard let url = URL(string: "https://\(TTSSettings.regions.contains(region) ? region : TTSSettings().region).tts.speech.microsoft.com/cognitiveservices/voices/list")
         else { throw VoiceError.http(0) }
         var request = URLRequest(url: url)
         request.setValue(key, forHTTPHeaderField: "Ocp-Apim-Subscription-Key")

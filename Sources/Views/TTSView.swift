@@ -18,6 +18,7 @@ struct TTSView: View {
     @State private var testText = "桥洞里的灯还亮着，本章完，求推荐票。淼淼站在雾里，听见远处有钟声。"
     @State private var copied = false
     @State private var showVoicePicker = false
+    @State private var showDialogueVoicePicker = false
     @State private var editingRule: FilterRule?
     @State private var inlineKeyword: [String: String] = [:]
     @State private var inlineReplacement: [String: String] = [:]
@@ -51,6 +52,7 @@ struct TTSView: View {
                 if store.ttsSettings.engine == .azure {
                     azureSection
                 }
+                dialogueVoiceSection
                 cacheSection
                 filterSection
                 testSection
@@ -65,7 +67,7 @@ struct TTSView: View {
                     } label: {
                         Label("恢复默认", systemImage: "arrow.counterclockwise")
                     }
-                    Text("语速/音调/六档停顿/自然听书/提前缓存/音频保留/睡眠定时/后台播放回默认；区域、音色、引擎选择、密钥与关键词过滤不动。")
+                    Text("语速/音调/六档停顿/自然听书/跨章连续/提前缓存/音频保留/睡眠定时与淡出/后台播放回默认；区域、音色、引擎选择、密钥与关键词过滤不动。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -77,7 +79,12 @@ struct TTSView: View {
                     Button("完成") { dismiss() }
                 }
             }
-            .sheet(isPresented: $showVoicePicker) { VoicePickerView() }
+            .sheet(isPresented: $showVoicePicker) {
+                VoicePickerView(target: .narration)
+            }
+            .sheet(isPresented: $showDialogueVoicePicker) {
+                VoicePickerView(target: .dialogue)
+            }
             .fileImporter(isPresented: $showNRSImporter,
                           allowedContentTypes: Self.nrsImportTypes) { result in
                 importNRSFile(result)
@@ -121,9 +128,19 @@ struct TTSView: View {
             Text("密钥与关键词过滤规则不会动。")
         }
         .presentationDetents([.large])
-        .onChange(of: store.ttsSettings) { _, newValue in
+        .onChange(of: store.ttsSettings) { oldValue, newValue in
             // 音色/语速/音调/区域/引擎变更失效已缓存音频；缓存字符数变更按新目标补齐
             ttsPlayer.updateSettings(newValue, nrsConfig: store.selectedNRSConfig)
+            // 换音色/区域/自定义名后已选风格不在支持表则自动清（审计 M2）
+            if (oldValue.effectiveVoice != newValue.effectiveVoice
+                || oldValue.region != newValue.region),
+               !newValue.azureStyle.isEmpty,
+               let voice = AzureVoiceService.cached(region: newValue.region)?
+                   .first(where: { $0.shortName == newValue.effectiveVoice }),
+               !voice.styleList.contains(newValue.azureStyle) {
+                store.ttsSettings.azureStyle = ""
+                voiceMessage = "当前音色不支持原情感风格，已恢复默认"
+            }
         }
         .onChange(of: store.nrsConfigs) { _, _ in
             // 配置内容被同 ID 导入覆盖时，指纹变化失效已缓存音频
@@ -135,7 +152,13 @@ struct TTSView: View {
         }
         .onChange(of: store.ttsSettings.audioCacheDays) { _, days in
             // 保留天数变更立即按新天数清理（0 = 清全部）
-            TTSAudioCache.prune(days: days)
+            TTSAudioCache.prune(
+                days: days, maxMB: store.ttsSettings.audioCacheMaxMB)
+            audioCacheStats = TTSAudioCache.stats()
+        }
+        .onChange(of: store.ttsSettings.audioCacheMaxMB) { _, maxMB in
+            // 容量上限变更立即按 LRU 淘汰到上限内（D-52）
+            TTSAudioCache.enforceCapacity(maxMB: maxMB)
             audioCacheStats = TTSAudioCache.stats()
         }
         .onAppear { audioCacheStats = TTSAudioCache.stats() }
@@ -146,10 +169,33 @@ struct TTSView: View {
     @ViewBuilder
     private var playbackSection: some View {
         Section {
+            Toggle("跨章连续朗读", isOn: $store.ttsSettings.continuousChapter)
+            Text("开：本章播完等章节停顿后自动朗读下一章，阅读页同步翻章；最后一章停。关：只读本章。")
+                .font(.caption2).foregroundStyle(.secondary)
+            Picker("睡眠定时", selection: $store.ttsSettings.sleepMinutes) {
+                Text("不定时").tag(0)
+                Text("15 分钟").tag(15)
+                Text("30 分钟").tag(30)
+                Text("60 分钟").tag(60)
+            }
+            Picker("按章睡眠", selection: $store.ttsSettings.sleepChapters) {
+                Text("不按章停").tag(0)
+                Text("播完 1 章停").tag(1)
+                Text("播完 2 章停").tag(2)
+                Text("播完 3 章停").tag(3)
+                Text("播完 5 章停").tag(5)
+                Text("播完 10 章停").tag(10)
+            }
+            Text("与分钟睡眠定时并列，任一先到先停；设了按章停会连播到该章数（手动重播重新计数）。朗读中改停顿/韵律/过滤规则：已规划的段后停顿与切句下章生效，音频缓存立即失效重合成。")
+                .font(.caption2).foregroundStyle(.secondary)
+            Toggle("睡眠定时淡出",
+                   isOn: $store.ttsSettings.sleepFadeEnabled)
+            Text("默认开，只在设了睡眠定时时触发：分钟定时最后 30 秒音量渐弱再停；按章停无法预知整章时长，在最后一句最后至多 5 秒渐弱。手动停止立即停不淡出，暂停时冻结淡出、继续后按剩余时间重排。")
+                .font(.caption2).foregroundStyle(.secondary)
             if let chapter, !chapter.paragraphs.isEmpty, let onPlayChapter {
                 HStack {
                     Button {
-                        if ttsPlayer.isActive { ttsPlayer.stop() } else { onPlayChapter() }
+                        if ttsPlayer.isActive { ttsPlayer.stopAndClearCallbacks() } else { onPlayChapter() }
                     } label: {
                         Label(ttsPlayer.isActive ? "停止朗读" : "朗读本章",
                               systemImage: ttsPlayer.isActive ? "stop.fill" : "play.fill")
@@ -175,7 +221,12 @@ struct TTSView: View {
         case .synthesizing:
             Label("合成中…", systemImage: "waveform").font(.caption).foregroundStyle(.secondary)
         case .playing, .paused:
-            Text("第 \(ttsPlayer.currentSentenceIndex + 1) / \(ttsPlayer.sentences.count) 句")
+            // 窗口口径（D-52）：已缓存/规划窗口句、已备/窗口字
+            Text("第 \(ttsPlayer.currentSentenceIndex + 1) / \(ttsPlayer.sentences.count) 句"
+                 + " · 已缓存 \(ttsPlayer.cacheProgress.cachedSentences)/\(ttsPlayer.cacheProgress.plannedSentences) 句"
+                 + (ttsPlayer.cacheProgress.plannedChars > 0
+                    ? " · 已备 \(ttsPlayer.cacheProgress.cachedAheadChars)/\(ttsPlayer.cacheProgress.plannedChars) 字"
+                    : ""))
                 .font(.caption).foregroundStyle(.secondary)
         case .failed(let message):
             Label(message, systemImage: "exclamationmark.triangle")
@@ -380,7 +431,98 @@ struct TTSView: View {
                 }
             }
             sliderRow("语速", value: $store.ttsSettings.rate, range: -50...100, unit: "%")
+            // 倍速快捷档（D-55）：与滑杆同一 rate 字段
+            HStack(spacing: 6) {
+                ForEach(SpeechRatePreset.all, id: \.label) { preset in
+                    Button(preset.label) {
+                        store.ttsSettings.rate = preset.rate
+                    }
+                    .font(.caption)
+                    .buttonStyle(.bordered)
+                    .tint(SpeechRatePreset.isSelected(
+                        rate: store.ttsSettings.rate,
+                        preset: preset.rate) ? .accentColor : .secondary)
+                }
+            }
             sliderRow("音调", value: $store.ttsSettings.pitch, range: -50...50, unit: "%")
+            azureStyleRows
+        }
+    }
+
+    /// 对话多音色（第十四波 D-53）：旁白/对话分音色，
+    /// 仅 Azure；导入引擎明确不支持不假装
+    @ViewBuilder
+    private var dialogueVoiceSection: some View {
+        Section("对话多音色") {
+            Toggle("对话单独音色",
+                   isOn: $store.ttsSettings.dialogueVoiceEnabled)
+            if store.ttsSettings.engine != .azure {
+                Text("当前是导入听书配置引擎，音色由配置决定，对话多音色不支持；切回 Azure 后生效。")
+                    .font(.caption2).foregroundStyle(.orange)
+            } else if store.ttsSettings.dialogueVoiceEnabled {
+                Button {
+                    showDialogueVoicePicker = true
+                } label: {
+                    HStack {
+                        Text("对话音色")
+                        Spacer()
+                        Text(voiceLabel(store.ttsSettings.dialogueVoice))
+                            .foregroundStyle(.secondary).lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.caption).foregroundStyle(.tertiary)
+                    }
+                }
+                .foregroundStyle(.primary)
+                Text("引号内占一半以上的句子用对话音色，其余旁白音色；情感风格只作用旁白。朗读中开关/换音色，已缓存音频失效重合成。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Azure 情感风格（第十一波）：选项来自在线拉取音色表的
+    /// StyleList（微软官方数据），未拉取/该音色无风格时明确提示，
+    /// 不编造支持表。已选风格不在当前音色支持表内时橙字警告，
+    /// 合成可能被 Azure 拒绝或忽略。
+    @ViewBuilder
+    private var azureStyleRows: some View {
+        let voice = AzureVoiceService.cached(region: store.ttsSettings.region)?
+            .first { $0.shortName == store.ttsSettings.effectiveVoice }
+        if let voice, !voice.styleList.isEmpty {
+            Picker("情感风格", selection: $store.ttsSettings.azureStyle) {
+                Text("默认（中性）").tag("")
+                ForEach(voice.styleList, id: \.self) { style in
+                    Text(AzureVoice.styleLabel(style)).tag(style)
+                }
+            }
+            if !store.ttsSettings.azureStyle.isEmpty {
+                if voice.styleList.contains(store.ttsSettings.azureStyle) {
+                    HStack {
+                        Text("风格强度").frame(width: 52, alignment: .leading)
+                        Slider(value: $store.ttsSettings.azureStyleDegree,
+                               in: 0.01...2, step: 0.01)
+                        Text(String(format: "%.2f",
+                                    store.ttsSettings.azureStyleDegree))
+                            .font(.caption2).monospacedDigit()
+                            .frame(width: 36, alignment: .trailing)
+                    }
+                } else {
+                    Text("当前音色不支持已选风格「\(store.ttsSettings.azureStyle)」，合成可能失败，请改选或恢复默认。")
+                        .font(.caption2).foregroundStyle(.orange)
+                }
+            }
+        } else {
+            HStack {
+                Text("情感风格").frame(width: 52, alignment: .leading)
+                Text(voice == nil
+                     ? "先在音色页在线拉取区域音色，拉取后按该音色支持表选择"
+                     : "当前音色无情感风格（以在线音色表为准）")
+                    .font(.caption2).foregroundStyle(.secondary)
+                if !store.ttsSettings.azureStyle.isEmpty {
+                    Spacer()
+                    Button("清除已选") { store.ttsSettings.azureStyle = "" }
+                        .font(.caption)
+                }
+            }
         }
     }
 
@@ -393,6 +535,9 @@ struct TTSView: View {
             audioCacheRow
             Text("保留期内重播不重复合成；超期自动清理，0 不保留。")
                 .font(.caption2).foregroundStyle(.secondary)
+            audioCacheMaxRow
+            Text("磁盘缓存容量上限与保留天数并列：超限按最久未用先淘汰，0 不限。")
+                .font(.caption2).foregroundStyle(.secondary)
             HStack {
                 Text("缓存占用 \(audioCacheStats.count) 个文件 · "
                      + ByteCountFormatter.string(
@@ -401,6 +546,7 @@ struct TTSView: View {
                 Spacer()
                 Button("立即清除缓存", role: .destructive) {
                     TTSAudioCache.clearAll()
+                    ttsPlayer.clearMemoryCache()
                     audioCacheStats = TTSAudioCache.stats()
                 }
                 .font(.caption)
@@ -427,6 +573,24 @@ struct TTSView: View {
         }
     }
 
+    /// 磁盘缓存容量上限 MB：滑杆 + 步进，0 显示「不限」
+    private var audioCacheMaxRow: some View {
+        HStack {
+            Text("容量上限").frame(width: 52, alignment: .leading)
+            Slider(value: Binding(
+                get: { Double(store.ttsSettings.audioCacheMaxMB) },
+                set: { store.ttsSettings.audioCacheMaxMB = Int($0) }),
+                in: 0...1024, step: 50)
+            Stepper("", value: $store.ttsSettings.audioCacheMaxMB,
+                    in: 0...1024, step: 50)
+                .labelsHidden()
+            Text(store.ttsSettings.audioCacheMaxMB == 0
+                 ? "不限" : "\(store.ttsSettings.audioCacheMaxMB)MB")
+                .font(.caption).monospacedDigit()
+                .frame(width: 52, alignment: .trailing)
+        }
+    }
+
     /// 提前缓存字符：滑杆 + 步进，0 显示「关闭」
     private var preCacheRow: some View {
         HStack {
@@ -446,7 +610,10 @@ struct TTSView: View {
     }
 
     private var currentVoiceLabel: String {
-        let id = store.ttsSettings.effectiveVoice
+        voiceLabel(store.ttsSettings.effectiveVoice)
+    }
+
+    private func voiceLabel(_ id: String) -> String {
         if let voice = AzureVoice.builtin.first(where: { $0.shortName == id }) {
             return "\(voice.name) · \(voice.locale)"
         }
@@ -468,7 +635,8 @@ struct TTSView: View {
         voiceMessage = nil
         ttsPlayer.play(sentences: ["你好，这是音色试听。雾桥夜话，第一章。"],
                        settings: store.ttsSettings, title: "音色试听",
-                       nrsConfig: store.selectedNRSConfig)
+                       nrsConfig: store.selectedNRSConfig,
+                       isPreview: true)
     }
 
     // MARK: - 关键词过滤
@@ -715,7 +883,9 @@ struct TTSView: View {
                            range: ClosedRange<Double>, unit: String) -> some View {
         HStack {
             Text(title).frame(width: 52, alignment: .leading)
-            Slider(value: value, in: range, step: 5)
+            // 第十一波细粒度：1% 步进（原 5%）+ 步进器微调
+            Slider(value: value, in: range, step: 1)
+            Stepper("", value: value, in: range, step: 1).labelsHidden()
             Text("\(Int(value.wrappedValue))\(unit)")
                 .font(.caption2).monospacedDigit().frame(width: 44, alignment: .trailing)
         }
@@ -773,6 +943,9 @@ struct RuleEditView: View {
 
 /// 音色选择：内置 30 个 + 在线拉取区域全集（缓存本地），可搜索、按语言/性别筛选
 struct VoicePickerView: View {
+    /// 选择目标（D-53）：旁白音色 / 对话音色
+    enum Target { case narration, dialogue }
+    var target: Target = .narration
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
 
@@ -840,8 +1013,14 @@ struct VoicePickerView: View {
                 Section {
                     ForEach(filtered) { voice in
                         Button {
-                            store.ttsSettings.voice = voice.shortName
-                            store.ttsSettings.customVoiceName = ""
+                            switch target {
+                            case .narration:
+                                store.ttsSettings.voice = voice.shortName
+                                store.ttsSettings.customVoiceName = ""
+                            case .dialogue:
+                                store.ttsSettings.dialogueVoice
+                                    = voice.shortName
+                            }
                             dismiss()
                         } label: {
                             HStack(spacing: 6) {
@@ -850,8 +1029,14 @@ struct VoicePickerView: View {
                                     .font(.caption2).foregroundStyle(.secondary)
                                     .lineLimit(1)
                                 Spacer()
-                                if store.ttsSettings.voice == voice.shortName,
-                                   store.ttsSettings.customVoiceName.isEmpty {
+                                if (target == .narration
+                                    && store.ttsSettings.voice
+                                        == voice.shortName
+                                    && store.ttsSettings.customVoiceName
+                                        .isEmpty)
+                                    || (target == .dialogue
+                                        && store.ttsSettings.dialogueVoice
+                                            == voice.shortName) {
                                     Image(systemName: "checkmark")
                                         .foregroundStyle(Color.accentColor)
                                 }
@@ -862,7 +1047,8 @@ struct VoicePickerView: View {
             }
             .denseSettingsForm()
             .searchable(text: $query, prompt: "搜索音色名或 ID")
-            .navigationTitle("选择音色")
+            .navigationTitle(target == .dialogue
+                             ? "选择对话音色" : "选择音色")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

@@ -13,21 +13,68 @@ targets:
     type: application
     platform: iOS
     sources:
-      - Sources
+      - path: Sources
+        excludes:
+          # UnRAR 被 #include 的 .cpp 与非 lib 对象不单独编译，
+          # 否则与 include 它的文件重复符号（审计 B H-3）；
+          # 保留集 = 上游 makefile OBJECTS+LIB_OBJ+NRUnRAR 包装层
+          - UnRAR/arccmt.cpp
+          - UnRAR/blake2s_sse.cpp
+          - UnRAR/blake2sp.cpp
+          - UnRAR/cmdfilter.cpp
+          - UnRAR/cmdmix.cpp
+          - UnRAR/coder.cpp
+          - UnRAR/crypt1.cpp
+          - UnRAR/crypt2.cpp
+          - UnRAR/crypt3.cpp
+          - UnRAR/crypt5.cpp
+          - UnRAR/hardlinks.cpp
+          - UnRAR/isnt.cpp
+          - UnRAR/log.cpp
+          - UnRAR/model.cpp
+          - UnRAR/motw.cpp
+          - UnRAR/rarpch.cpp
+          - UnRAR/recvol.cpp
+          - UnRAR/recvol3.cpp
+          - UnRAR/recvol5.cpp
+          - UnRAR/rs.cpp
+          - UnRAR/suballoc.cpp
+          - UnRAR/threadmisc.cpp
+          - UnRAR/uicommon.cpp
+          - UnRAR/uiconsole.cpp
+          - UnRAR/uisilent.cpp
+          - UnRAR/ulinks.cpp
+          - UnRAR/unpack15.cpp
+          - UnRAR/unpack20.cpp
+          - UnRAR/unpack30.cpp
+          - UnRAR/unpack50.cpp
+          - UnRAR/unpack50frag.cpp
+          - UnRAR/unpack50mt.cpp
+          - UnRAR/unpackinline.cpp
+          - UnRAR/uowners.cpp
+          - UnRAR/win32acl.cpp
+          - UnRAR/win32lnk.cpp
+          - UnRAR/win32stm.cpp
     dependencies:
       - package: ZIPFoundation
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.novelreader.app
-        MARKETING_VERSION: "0.8.0"
-        CURRENT_PROJECT_VERSION: "4"
+        MARKETING_VERSION: "0.9.0"
+        CURRENT_PROJECT_VERSION: "5"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/App/NovelReader-Bridging-Header.h
+        CLANG_CXX_LANGUAGE_STANDARD: c++11
+        GCC_PREPROCESSOR_DEFINITIONS: RARDLL _FILE_OFFSET_BITS=64 _LARGEFILE_SOURCE RAR_SMP
+        HEADER_SEARCH_PATHS: $(SRCROOT)/Sources/UnRAR
+        OTHER_CPLUSPLUSFLAGS: -Wno-logical-op-parentheses -Wno-switch -Wno-dangling-else
     info:
       path: Sources/App/Info.plist
       properties:
         CFBundleDisplayName: 书房
+        NSLocalNetworkUsageDescription: WiFi 传书时在局域网内接收浏览器上传的书籍文件
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchStoryboardName: ""

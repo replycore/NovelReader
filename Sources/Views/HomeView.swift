@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -24,6 +25,30 @@ struct HomeView: View {
     @State private var showImporter = false
     @State private var showSettings = false
     @State private var importError: String?
+    // 第十二波 D-50：分组筛选/折叠、WiFi 传书、封面自定义、每日目标
+    @State private var groupFilter: GroupFilter = .all
+    @State private var collapsedGroups: Set<UUID> = []
+    @State private var ungroupedCollapsed = false
+    @State private var showWiFi = false
+    @State private var showGroupManager = false
+    @State private var coverTarget: Book?
+    @State private var coverPhotoItem: PhotosPickerItem?
+    @State private var showCoverPhotoPicker = false
+    @State private var showCoverFileImporter = false
+    @State private var coverError: String?
+    @State private var showGoalAchieved = false
+    // 第十三波 D-52：书架批量多选
+    @State private var isSelecting = false
+    @State private var selectedBookIDs: Set<UUID> = []
+    @State private var showBatchDeleteConfirm = false
+    /// 导入进度文案（第十四波 D-53）：非空时浮层提示，
+    /// 大 TXT 后台解析不卡 UI
+    @State private var importProgressText: String?
+    @State private var importTask: Task<Void, Never>?
+
+    enum GroupFilter: Hashable {
+        case all, ungrouped, group(UUID)
+    }
 
     private var importTypes: [UTType] {
         BookFormat.allImportable.compactMap { UTType(filenameExtension: $0) }
@@ -33,22 +58,30 @@ struct HomeView: View {
         Array(Set(store.books.map(\.format))).sorted()
     }
 
-    private var filteredBooks: [Book] {
+    /// 搜索+格式过滤（不含分组），分组折叠区在此基础上分节
+    private var searchFormatBooks: [Book] {
         let filtered = store.books.filter { book in
             (selectedFormat == nil || book.format == selectedFormat)
                 && (searchText.isEmpty
                     || book.title.localizedCaseInsensitiveContains(searchText)
                     || book.author.localizedCaseInsensitiveContains(searchText))
         }
-        switch store.shelfSettings.sort {
-        case .recent:
-            return filtered.sorted {
-                ($0.lastReadAt ?? .distantPast) > ($1.lastReadAt ?? .distantPast)
-            }
-        case .title:
-            return filtered.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        case .added:
-            return filtered.sorted { $0.addedAt > $1.addedAt }
+        // 排序纯逻辑统一出口（D-54）：分组节/筛选/多选
+        // 都在此排序结果上分节过滤，顺序一致
+        return ShelfSortLogic.sorted(filtered,
+                                     by: store.shelfSettings.sort)
+    }
+
+    private var filteredBooks: [Book] {
+        switch groupFilter {
+        case .all:
+            return searchFormatBooks
+        case .ungrouped:
+            let ids = Set(BookGroupLogic.books(
+                in: nil, from: store.books, groups: store.groups).map(\.id))
+            return searchFormatBooks.filter { ids.contains($0.id) }
+        case .group(let id):
+            return searchFormatBooks.filter { $0.groupID == id }
         }
     }
 
@@ -81,6 +114,13 @@ struct HomeView: View {
                 }
             }
             Spacer()
+            if !store.books.isEmpty {
+                Button(isSelecting ? "完成" : "多选") {
+                    if isSelecting { exitSelection() }
+                    else { isSelecting = true }
+                }
+                .font(.subheadline)
+            }
         }
     }
 
@@ -89,11 +129,16 @@ struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     searchField
-                    if let current = store.continueReading, searchText.isEmpty, selectedFormat == nil {
+                    if let current = store.continueReading, searchText.isEmpty, selectedFormat == nil, !isSelecting {
                         continueCard(current)
                     }
+                    if searchText.isEmpty, selectedFormat == nil, !isSelecting {
+                        listeningHistorySection
+                    }
                     statsRow
+                    dailyGoalCard
                     formatChips
+                    groupChips
                     shelfToolbar
                     bookshelf
                 }
@@ -104,10 +149,17 @@ struct HomeView: View {
             .navigationTitle("书房")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { showImporter = true } label: {
-                        Image(systemName: "plus.circle.fill").font(.title3)
+                    HStack(spacing: 16) {
+                        Button { showImporter = true } label: {
+                            Image(systemName: "plus.circle.fill").font(.title3)
+                        }
+                        .disabled(importProgressText != nil)
+                        .accessibilityLabel("导入新书")
+                        Button { showWiFi = true } label: {
+                            Image(systemName: "wifi")
+                        }
+                        .accessibilityLabel("WiFi 传书")
                     }
-                    .accessibilityLabel("导入新书")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showSettings = true } label: {
@@ -116,12 +168,120 @@ struct HomeView: View {
                     .accessibilityLabel("设置")
                 }
             }
+            .safeAreaInset(edge: .bottom) {
+                if isSelecting { batchActionBar }
+            }
+            .overlay(alignment: .bottom) {
+                if let importProgressText {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text(importProgressText)
+                            .font(.caption).lineLimit(2)
+                        Button("取消") { importTask?.cancel() }
+                            .font(.caption)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.15),
+                            radius: 8, y: 2)
+                    .padding(.bottom, isSelecting ? 76 : 20)
+                    .padding(.horizontal, 18)
+                }
+            }
+            .confirmationDialog(
+                "删除选中的 \(selectedBookIDs.count) 本书？",
+                isPresented: $showBatchDeleteConfirm,
+                titleVisibility: .visible) {
+                Button("删除 \(selectedBookIDs.count) 本",
+                       role: .destructive) {
+                    store.deleteBooks(ids: selectedBookIDs)
+                    exitSelection()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text(batchDeleteMessage)
+            }
             .fileImporter(isPresented: $showImporter,
                           allowedContentTypes: importTypes,
                           allowsMultipleSelection: true) { result in
                 handleImport(result)
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
+            .sheet(isPresented: $showWiFi) { WiFiTransferView() }
+            .sheet(isPresented: $showGroupManager) { GroupManagerView() }
+            .photosPicker(isPresented: $showCoverPhotoPicker,
+                          selection: $coverPhotoItem, matching: .images)
+            .onChange(of: coverPhotoItem) { _, item in
+                guard let item, let target = coverTarget else { return }
+                Task {
+                    if let data = try? await item.loadTransferable(
+                        type: Data.self) {
+                        applyCover(data: data, book: target)
+                    } else {
+                        coverError = "读不到这张图片，请换一张"
+                    }
+                    coverPhotoItem = nil
+                    coverTarget = nil
+                }
+            }
+            .fileImporter(isPresented: $showCoverFileImporter,
+                          allowedContentTypes: [.image]) { result in
+                defer { coverTarget = nil }
+                guard let target = coverTarget else { return }
+                switch result {
+                case .success(let url):
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    if let data = try? Data(contentsOf: url) {
+                        applyCover(data: data, book: target)
+                    } else {
+                        coverError = "读不到这张图片，请换一张"
+                    }
+                case .failure(let error):
+                    coverError = error.localizedDescription
+                }
+            }
+            .alert("封面", isPresented: Binding(
+                get: { coverError != nil },
+                set: { if !$0 { coverError = nil } })) {
+                Button("好", role: .cancel) { coverError = nil }
+            } message: {
+                Text(coverError ?? "")
+            }
+            .alert("数据提示", isPresented: Binding(
+                get: { store.loadWarning != nil },
+                set: { if !$0 { store.loadWarning = nil } })) {
+                Button("好", role: .cancel) { store.loadWarning = nil }
+            } message: {
+                Text(store.loadWarning ?? "")
+            }
+            .alert("今日目标达成", isPresented: $showGoalAchieved) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("今天已阅读 \(Int(store.todayReadingSeconds / 60)) 分钟，达到每日 \(store.dailyGoalMinutes) 分钟目标。")
+            }
+            .onAppear { checkGoalAchieved() }
+            .onChange(of: store.todayReadingSeconds) { _, _ in
+                checkGoalAchieved()
+            }
+            .onChange(of: store.groups) { _, groups in
+                // 筛选分组被删则回全部（审计 L6）
+                if case .group(let id) = groupFilter,
+                   !groups.contains(where: { $0.id == id }) {
+                    groupFilter = .all
+                }
+            }
+            .onChange(of: store.books) { _, _ in
+                if let format = selectedFormat,
+                   !formatsPresent.contains(format) {
+                    selectedFormat = nil
+                }
+                pruneSelectionToVisible()
+            }
+            // 筛选变化时剔除不可见已选，防批量删看不见的书
+            .onChange(of: searchText) { _, _ in pruneSelectionToVisible() }
+            .onChange(of: selectedFormat) { _, _ in pruneSelectionToVisible() }
+            .onChange(of: groupFilter) { _, _ in pruneSelectionToVisible() }
             .alert("导入失败", isPresented: Binding(
                 get: { importError != nil },
                 set: { if !$0 { importError = nil } })) {
@@ -174,7 +334,13 @@ struct HomeView: View {
         HStack(spacing: 12) {
             statCard(value: "\(store.books.count)", label: "藏书")
             statCard(value: "\(store.readingCount)", label: "在读")
-            statCard(value: "\(store.totalChapterCount)", label: "总章节")
+            // 阅读统计真实数（第九波 D-46）：累计时长/已读字数
+            statCard(value: ReadingStatsFormat.duration(
+                        seconds: store.totalReadingSeconds),
+                     label: "阅读时长")
+            statCard(value: ReadingStatsFormat.characters(
+                        store.totalReadCharacters),
+                     label: "已读字数")
         }
     }
 
@@ -213,38 +379,179 @@ struct HomeView: View {
         .buttonStyle(.plain)
     }
 
-    @ViewBuilder
-    private var bookshelf: some View {
-        if store.books.isEmpty {
-            ContentUnavailableView {
-                Label("书架是空的", systemImage: "books.vertical")
-            } description: {
-                Text("点左上角 ＋ 导入 TXT / EPUB / FB2 / HTML / PDF / CBZ")
+    // MARK: - 每日目标与分组（第十二波 D-50）
+
+    private var dailyGoalCard: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                Circle().stroke(accent.opacity(0.2), lineWidth: 6)
+                Circle()
+                    .trim(from: 0, to: store.dailyGoalProgress)
+                    .stroke(accent, style: StrokeStyle(
+                        lineWidth: 6, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Text("\(Int(store.dailyGoalProgress * 100))%")
+                    .font(.caption2.bold())
             }
-            .padding(.top, 30)
-        } else if filteredBooks.isEmpty {
-            Text("没有符合条件的书").foregroundStyle(.secondary).padding(.top, 20)
-        } else if store.shelfSettings.layout == .list {
-            LazyVStack(spacing: 12) {
-                ForEach(filteredBooks) { book in
-                    NavigationLink { ReaderView(book: book) } label: {
+            .frame(width: 52, height: 52)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(store.dailyGoalAchieved ? "今日目标已达成" : "每日阅读目标")
+                    .font(.subheadline.bold())
+                Text("今日已读 \(Int(store.todayReadingSeconds / 60)) / \(store.dailyGoalMinutes) 分钟")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if store.dailyGoalAchieved {
+                Image(systemName: "checkmark.seal.fill")
+                    .foregroundStyle(accent).font(.title3)
+            }
+        }
+        .padding(14)
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    /// 达成提示：同一天只弹一次（goalCelebratedDayKey 持久化）
+    private func checkGoalAchieved() {
+        let today = DailyGoalLogic.dayKey(for: Date())
+        guard store.dailyGoalAchieved,
+              store.goalCelebratedDayKey != today else { return }
+        store.goalCelebratedDayKey = today
+        showGoalAchieved = true
+    }
+
+    private var groupChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                chip(title: "全部分组", selected: groupFilter == .all) {
+                    groupFilter = .all
+                }
+                chip(title: "未分组（\(store.bookCount(inGroup: nil))）",
+                     selected: groupFilter == .ungrouped) {
+                    groupFilter = .ungrouped
+                }
+                ForEach(store.groups) { group in
+                    chip(title: "\(group.name)（\(store.bookCount(inGroup: group.id))）",
+                         selected: groupFilter == .group(group.id)) {
+                        groupFilter = .group(group.id)
+                    }
+                }
+                Button { showGroupManager = true } label: {
+                    Label("管理分组", systemImage: "folder.badge.gearshape")
+                        .font(.subheadline)
+                        .padding(.horizontal, 14).padding(.vertical, 7)
+                        .background(cardBackground, in: Capsule())
+                        .foregroundStyle(.primary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func applyCover(data: Data, book: Book) {
+        do { try store.setCustomCover(bookID: book.id, imageData: data) }
+        catch { coverError = error.localizedDescription }
+    }
+
+    /// 长按菜单：移入分组 / 换封面 / 恢复默认封面 / 删除
+    @ViewBuilder
+    private func bookContextMenu(_ book: Book) -> some View {
+        Menu {
+            Button {
+                store.moveBook(bookID: book.id, toGroup: nil)
+            } label: {
+                Label("未分组", systemImage: book.groupID == nil
+                      ? "checkmark" : "tray")
+            }
+            ForEach(store.groups) { group in
+                Button {
+                    store.moveBook(bookID: book.id, toGroup: group.id)
+                } label: {
+                    Label(group.name, systemImage: book.groupID == group.id
+                          ? "checkmark" : "folder")
+                }
+            }
+            Button { showGroupManager = true } label: {
+                Label("新建分组…", systemImage: "folder.badge.plus")
+            }
+        } label: {
+            Label("移入分组", systemImage: "folder")
+        }
+        Button {
+            coverTarget = book
+            showCoverPhotoPicker = true
+        } label: {
+            Label("从相册换封面", systemImage: "photo")
+        }
+        Button {
+            coverTarget = book
+            showCoverFileImporter = true
+        } label: {
+            Label("从文件换封面", systemImage: "doc")
+        }
+        if book.customCoverFileName != nil {
+            Button {
+                store.removeCustomCover(bookID: book.id)
+            } label: {
+                Label("恢复默认封面", systemImage: "arrow.uturn.backward")
+            }
+        }
+        Button {
+            isSelecting = true
+            selectedBookIDs = [book.id]
+        } label: {
+            Label("多选", systemImage: "checkmark.circle")
+        }
+        Button(role: .destructive) { store.delete(book) } label: {
+            Label("删除", systemImage: "trash")
+        }
+    }
+
+    // MARK: - 最近听书 / 批量多选（第十三波 D-52）
+
+    @ViewBuilder
+    private var listeningHistorySection: some View {
+        let entries = store.listeningHistory.filter { entry in
+            // 书被备份覆盖变短等情况下章下标越界的记录不展示
+            // （点按也续播不了，D-54 审计）
+            guard let book = store.book(forHistory: entry)
+            else { return false }
+            return entry.chapterIndex < max(book.totalChapters, 1)
+        }
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("最近听书").font(.headline)
+                    Spacer()
+                    Button("清除") { store.clearListeningHistory() }
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(Array(entries.prefix(5))) { entry in
+                    if let book = store.book(forHistory: entry) {
+                    NavigationLink {
+                        ReaderView(book: book, resumeEntry: entry)
+                    } label: {
                         HStack(spacing: 12) {
-                            CoverView(book: book, width: 44, height: 62)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(book.title).font(.subheadline).lineLimit(1)
-                                    .foregroundStyle(.primary)
-                                Text(book.author.isEmpty ? book.formatLabel
-                                     : "\(book.author) · \(book.formatLabel)")
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                if book.progress > 0 {
-                                    ProgressView(value: book.progress)
-                                        .tint(accent)
+                            CoverView(book: book, width: 36, height: 50)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(book.title).font(.subheadline)
+                                    .foregroundStyle(.primary).lineLimit(1)
+                                Text("\(entry.chapterTitle) · 第 \(entry.sentenceIndex + 1) 句")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                if !entry.sentenceExcerpt.isEmpty {
+                                    Text(entry.sentenceExcerpt)
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
                                 }
                             }
                             Spacer()
-                            if book.progress > 0 {
-                                Text("\(Int(book.progress * 100))%")
-                                    .font(.caption).foregroundStyle(.secondary)
+                            VStack(alignment: .trailing, spacing: 3) {
+                                Image(systemName: "play.circle.fill")
+                                    .foregroundStyle(accent)
+                                Text(entry.updatedAt.formatted(
+                                    date: .abbreviated, time: .shortened))
+                                    .font(.caption2).foregroundStyle(.tertiary)
                             }
                         }
                         .padding(10)
@@ -253,42 +560,264 @@ struct HomeView: View {
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
-                        Button(role: .destructive) { store.delete(book) } label: {
-                            Label("删除", systemImage: "trash")
+                        Button(role: .destructive) {
+                            store.removeListeningHistory(bookID: book.id)
+                        } label: {
+                            Label("删除这条记录", systemImage: "trash")
                         }
                     }
+                    }
+                }
+                Text("点按从记录句继续朗读；同书只保留最新位置。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var batchDeleteMessage: String {
+        let titles = store.books
+            .filter { selectedBookIDs.contains($0.id) }
+            .map(\.title)
+        let listed = titles.prefix(3).joined(separator: "、")
+        let suffix = titles.count > 3 ? " 等 \(titles.count) 本" : ""
+        return "将删除：\(listed)\(suffix)。原书、进度、书签、笔记与听书记录一并删除，不可恢复。"
+    }
+
+    private func exitSelection() {
+        isSelecting = false
+        selectedBookIDs = []
+    }
+
+    private func pruneSelectionToVisible() {
+        guard isSelecting else { return }
+        selectedBookIDs = ShelfSelectionLogic.pruning(
+            selectedBookIDs, visibleBookIDs: filteredBooks.map(\.id))
+    }
+
+    private var batchActionBar: some View {
+        HStack(spacing: 14) {
+            Text("已选 \(selectedBookIDs.count) 本")
+                .font(.subheadline.bold())
+            Button(ShelfSelectionLogic.isAllVisibleSelected(
+                selected: selectedBookIDs,
+                visibleBookIDs: filteredBooks.map(\.id))
+                ? "取消全选" : "全选") {
+                if ShelfSelectionLogic.isAllVisibleSelected(
+                    selected: selectedBookIDs,
+                    visibleBookIDs: filteredBooks.map(\.id)) {
+                    selectedBookIDs = []
+                } else {
+                    selectedBookIDs = Set(filteredBooks.map(\.id))
+                }
+            }
+            .font(.subheadline)
+            Spacer()
+            Menu {
+                Button {
+                    store.moveBooks(ids: selectedBookIDs, toGroup: nil)
+                    exitSelection()
+                } label: {
+                    Label("未分组", systemImage: "tray")
+                }
+                ForEach(store.groups) { group in
+                    Button {
+                        store.moveBooks(ids: selectedBookIDs,
+                                        toGroup: group.id)
+                        exitSelection()
+                    } label: {
+                        Label(group.name, systemImage: "folder")
+                    }
+                }
+                Button { showGroupManager = true } label: {
+                    Label("新建分组…", systemImage: "folder.badge.plus")
+                }
+            } label: {
+                Label("移入分组", systemImage: "folder")
+                    .font(.subheadline)
+            }
+            .disabled(selectedBookIDs.isEmpty)
+            Button(role: .destructive) {
+                showBatchDeleteConfirm = true
+            } label: {
+                Label("删除", systemImage: "trash").font(.subheadline)
+            }
+            .disabled(selectedBookIDs.isEmpty)
+            Button("完成") { exitSelection() }
+                .font(.subheadline.bold())
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .background(.bar)
+    }
+
+    /// 多选选中角标
+    @ViewBuilder
+    private func selectionBadge(_ book: Book) -> some View {
+        if isSelecting {
+            Image(systemName: selectedBookIDs.contains(book.id)
+                  ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(selectedBookIDs.contains(book.id)
+                                 ? accent : .secondary)
+                .background(Circle().fill(cardBackground))
+        }
+    }
+
+    @ViewBuilder
+    private var bookshelf: some View {
+        if store.books.isEmpty {
+            ContentUnavailableView {
+                Label("书架是空的", systemImage: "books.vertical")
+            } description: {
+                Text("点左上角 ＋ 导入，或 WiFi 传书")
+            }
+            .padding(.top, 30)
+        } else if filteredBooks.isEmpty {
+            Text("没有符合条件的书").foregroundStyle(.secondary).padding(.top, 20)
+        } else if groupFilter == .all, !store.groups.isEmpty {
+            // 全部分组视图：按分组分节可折叠（未分组在前）
+            VStack(alignment: .leading, spacing: 18) {
+                groupSection(title: "未分组",
+                             books: sectionBooks(groupID: nil),
+                             collapsed: ungroupedCollapsed) {
+                    ungroupedCollapsed.toggle()
+                }
+                ForEach(store.groups) { group in
+                    groupSection(title: group.name,
+                                 books: sectionBooks(groupID: group.id),
+                                 collapsed: collapsedGroups.contains(group.id)) {
+                        if collapsedGroups.contains(group.id) {
+                            collapsedGroups.remove(group.id)
+                        } else {
+                            collapsedGroups.insert(group.id)
+                        }
+                    }
+                }
+            }
+        } else {
+            bookCollection(filteredBooks)
+        }
+    }
+
+    private func sectionBooks(groupID: UUID?) -> [Book] {
+        let ids = Set(BookGroupLogic.books(
+            in: groupID, from: store.books, groups: store.groups).map(\.id))
+        return searchFormatBooks.filter { ids.contains($0.id) }
+    }
+
+    @ViewBuilder
+    private func groupSection(title: String, books: [Book],
+                              collapsed: Bool,
+                              toggle: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button(action: toggle) {
+                HStack(spacing: 6) {
+                    Image(systemName: collapsed
+                          ? "chevron.right" : "chevron.down")
+                        .font(.caption.bold())
+                    Text("\(title)（\(books.count)）")
+                        .font(.headline)
+                    Spacer()
+                }
+                .foregroundStyle(.primary)
+            }
+            .buttonStyle(.plain)
+            if !collapsed {
+                if books.isEmpty {
+                    Text("暂无书籍，长按书可移入分组")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    bookCollection(books)
+                }
+            }
+        }
+    }
+
+    /// 书架格子外壳：多选模式点按切换选中（不导航、无长按
+    /// 菜单），普通模式导航阅读+长按菜单。筛选/分组节
+    /// 共用同一 collection，多选在各视图一致可用（D-52）。
+    @ViewBuilder
+    private func bookItem<Content: View>(
+        _ book: Book, @ViewBuilder content: () -> Content) -> some View {
+        if isSelecting {
+            Button {
+                selectedBookIDs = ShelfSelectionLogic.toggling(
+                    book.id, in: selectedBookIDs)
+            } label: {
+                content()
+                    .overlay(alignment: .topTrailing) {
+                        selectionBadge(book).padding(4)
+                    }
+                    .opacity(selectedBookIDs.contains(book.id) ? 1 : 0.75)
+            }
+            .buttonStyle(.plain)
+        } else {
+            NavigationLink { ReaderView(book: book) } label: {
+                content()
+            }
+            .buttonStyle(.plain)
+            .contextMenu { bookContextMenu(book) }
+        }
+    }
+
+    private func listCell(_ book: Book) -> some View {
+        HStack(spacing: 12) {
+            CoverView(book: book, width: 44, height: 62)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(book.title).font(.subheadline).lineLimit(1)
+                    .foregroundStyle(.primary)
+                Text(book.author.isEmpty ? book.formatLabel
+                     : "\(book.author) · \(book.formatLabel)")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if book.progress > 0 {
+                    ProgressView(value: book.progress)
+                        .tint(accent)
+                }
+            }
+            Spacer()
+            if book.progress > 0 {
+                Text("\(Int(book.progress * 100))%")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(10)
+        .background(cardBackground,
+                    in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func gridCell(_ book: Book, cover: CoverSize) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            CoverView(book: book, width: cover.width, height: cover.height)
+            Text(book.title).font(.subheadline).lineLimit(2)
+                .foregroundStyle(.primary)
+            HStack(spacing: 4) {
+                Text(book.formatLabel)
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(accent.opacity(0.18),
+                                in: RoundedRectangle(cornerRadius: 4))
+                if book.progress > 0 {
+                    Text("\(Int(book.progress * 100))%")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(width: cover.width, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func bookCollection(_ books: [Book]) -> some View {
+        if store.shelfSettings.layout == .list {
+            LazyVStack(spacing: 12) {
+                ForEach(books) { book in
+                    bookItem(book) { listCell(book) }
                 }
             }
         } else {
             let cover = store.shelfSettings.coverSize
             LazyVGrid(columns: [GridItem(.adaptive(minimum: cover.width), spacing: 16)],
                       spacing: 20) {
-                ForEach(filteredBooks) { book in
-                    NavigationLink { ReaderView(book: book) } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            CoverView(book: book, width: cover.width, height: cover.height)
-                            Text(book.title).font(.subheadline).lineLimit(2)
-                                .foregroundStyle(.primary)
-                            HStack(spacing: 4) {
-                                Text(book.formatLabel)
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 5).padding(.vertical, 2)
-                                    .background(accent.opacity(0.18),
-                                                in: RoundedRectangle(cornerRadius: 4))
-                                if book.progress > 0 {
-                                    Text("\(Int(book.progress * 100))%")
-                                        .font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .frame(width: cover.width, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button(role: .destructive) { store.delete(book) } label: {
-                            Label("删除", systemImage: "trash")
-                        }
-                    }
+                ForEach(books) { book in
+                    bookItem(book) { gridCell(book, cover: cover) }
                 }
             }
         }
@@ -301,20 +830,32 @@ struct HomeView: View {
         case .failure(let error):
             importError = error.localizedDescription
         case .success(let urls):
-            var errors: [String] = []
-            for url in urls {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                do { try store.importBooks(from: url) }
-                catch { errors.append("\(url.lastPathComponent)：\(error.localizedDescription)") }
+            guard importProgressText == nil else { return }
+            importProgressText = "准备导入…"
+            importTask = Task {
+                // 安全作用域在整个异步导入期间持有（D-53）
+                let scopedURLs = urls.filter {
+                    $0.startAccessingSecurityScopedResource()
+                }
+                let errors = await store.importBooksAsync(from: urls) {
+                    importProgressText = $0
+                }
+                for url in scopedURLs {
+                    url.stopAccessingSecurityScopedResource()
+                }
+                importProgressText = nil
+                importTask = nil
+                if !errors.isEmpty {
+                    importError = errors.joined(separator: "\n")
+                }
             }
-            if !errors.isEmpty { importError = errors.joined(separator: "\n") }
         }
     }
 }
 
 /// 无封面图时的色块封面（书名竖排感 + 格式角标在外层）
 struct CoverView: View {
+    @EnvironmentObject private var store: LibraryStore
     let book: Book
     var width: CGFloat
     var height: CGFloat
@@ -329,8 +870,22 @@ struct CoverView: View {
     ]
 
     var body: some View {
+        // 自定义封面优先（第十二波 D-50），无则色块封面
+        if let image = store.customCoverImage(for: book) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: width, height: height)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
+        } else {
+            defaultCover
+        }
+    }
+
+    private var defaultCover: some View {
         let colors = Self.palette[abs(book.coverSeed) % Self.palette.count]
-        ZStack(alignment: .topLeading) {
+        return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 8).fill(colors.0)
             Rectangle().fill(Color.black.opacity(0.18)).frame(width: 5)
             Text(book.title)
@@ -342,5 +897,99 @@ struct CoverView: View {
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
+    }
+}
+
+
+/// 分组管理（第十二波 D-50）：新建/改名/删除，删组书回未分组。
+struct GroupManagerView: View {
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var newName = ""
+    @State private var renaming: BookGroup?
+    @State private var renameText = ""
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("新建分组") {
+                    HStack {
+                        TextField("分组名", text: $newName)
+                            .autocorrectionDisabled()
+                        Button("添加") {
+                            do {
+                                _ = try store.createGroup(name: newName)
+                                newName = ""
+                            } catch {
+                                errorMessage = error.localizedDescription
+                            }
+                        }
+                        .disabled(newName.trimmingCharacters(
+                            in: .whitespaces).isEmpty)
+                    }
+                }
+                Section("已有分组") {
+                    if store.groups.isEmpty {
+                        Text("暂无分组").foregroundStyle(.secondary)
+                    }
+                    ForEach(store.groups) { group in
+                        HStack {
+                            Label(group.name, systemImage: "folder")
+                            Spacer()
+                            Text("\(store.bookCount(inGroup: group.id)) 本")
+                                .foregroundStyle(.secondary)
+                        }
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                store.deleteGroup(id: group.id)
+                            } label: {
+                                Label("删除分组", systemImage: "trash")
+                            }
+                            Button {
+                                renaming = group
+                                renameText = group.name
+                            } label: {
+                                Label("改名", systemImage: "pencil")
+                            }
+                        }
+                    }
+                    Text("删除分组不删书，组内书回到未分组。长按书架上的书可移入分组。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .denseSettingsForm()
+            .navigationTitle("书架分组")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .alert("改名", isPresented: Binding(
+                get: { renaming != nil },
+                set: { if !$0 { renaming = nil } })) {
+                TextField("分组名", text: $renameText)
+                Button("保存") {
+                    if let group = renaming {
+                        do {
+                            try store.renameGroup(id: group.id,
+                                                  name: renameText)
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
+                    }
+                    renaming = nil
+                }
+                Button("取消", role: .cancel) { renaming = nil }
+            }
+            .alert("分组", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } })) {
+                Button("好", role: .cancel) { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
+            }
+        }
     }
 }

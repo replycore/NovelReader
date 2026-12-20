@@ -59,11 +59,34 @@ enum ReaderAlignment: String, Codable, CaseIterable, Identifiable {
 enum HeaderFooterContent: String, Codable, CaseIterable, Identifiable {
     case bookTitle = "书名", chapterTitle = "章名", time = "时间"
     case progress = "进度", battery = "电量"
+    // 第十一波组合内容（D-49）
+    case bookAndChapter = "书名+章名", chapterCount = "章节数"
+    case chapterProgress = "章内进度", timeAndBattery = "时间+电量"
+    var id: String { rawValue }
+    /// 内容含时间/电量时阅读页需定时刷新（第十三波 D-52），
+    /// 否则页眉页脚只在其它状态变化时才重算、时间会停住
+    var needsClockRefresh: Bool {
+        self == .time || self == .battery || self == .timeAndBattery
+    }
+}
+
+/// 页眉页脚对齐（第十一波）
+enum HeaderFooterAlignment: String, Codable, CaseIterable, Identifiable {
+    case leading = "左", center = "中", trailing = "右"
+    var id: String { rawValue }
+}
+
+/// 点按区动作自定义（第十一波）：左右/中央区各选动作
+enum TapAction: String, Codable, CaseIterable, Identifiable {
+    case previousPage = "上一页", nextPage = "下一页"
+    case toggleBars = "显隐菜单", none = "无动作"
     var id: String { rawValue }
 }
 
 enum ProgressStyle: String, Codable, CaseIterable, Identifiable {
     case percent = "百分比", bar = "进度条", none = "不显示"
+    // 第十一波（D-49）
+    case ring = "圆环", percentAndBar = "百分比+进度条"
     var id: String { rawValue }
 }
 
@@ -85,8 +108,33 @@ enum ShelfLayout: String, Codable, CaseIterable, Identifiable {
 }
 
 enum ShelfSort: String, Codable, CaseIterable, Identifiable {
-    case recent = "最近阅读", title = "书名", added = "导入时间"
+    case recent = "最近阅读", title = "书名"
+    /// 第十五波 D-54：旧「导入时间」即按 addedAt 倒序，
+    /// 改名「最近添加」不新增重复档；旧 JSON 的
+    /// "导入时间" 经下方自定义解码映射到本档，不丢偏好。
+    case recentAdded = "最近添加"
+    case charactersDesc = "字数多到少"
+    case charactersAsc = "字数少到多"
     var id: String { rawValue }
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer()
+            .decode(String.self)
+        switch raw {
+        case "导入时间": self = .recentAdded
+        default:
+            guard let value = ShelfSort(rawValue: raw) else {
+                throw DecodingError.dataCorrupted(.init(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "未知书架排序：\(raw)"))
+            }
+            self = value
+        }
+    }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 enum CoverSize: String, Codable, CaseIterable, Identifiable {
@@ -107,9 +155,9 @@ struct ShelfSettings: Codable, Equatable {
     private enum CodingKeys: String, CodingKey { case layout, sort, coverSize }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        layout = try c.decodeIfPresent(ShelfLayout.self, forKey: .layout) ?? .grid
-        sort = try c.decodeIfPresent(ShelfSort.self, forKey: .sort) ?? .recent
-        coverSize = try c.decodeIfPresent(CoverSize.self, forKey: .coverSize) ?? .medium
+        layout = c.decodeTolerant(ShelfLayout.self, forKey: .layout) ?? .grid
+        sort = c.decodeTolerant(ShelfSort.self, forKey: .sort) ?? .recent
+        coverSize = c.decodeTolerant(CoverSize.self, forKey: .coverSize) ?? .medium
     }
 }
 

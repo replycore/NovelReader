@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 设置页：Azure 入口与开关、格式支持标签、数据占用与版本（D-39 紧凑化）。
 struct SettingsView: View {
@@ -6,12 +7,21 @@ struct SettingsView: View {
     @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
     @Environment(\.dismiss) private var dismiss
     @State private var showTTS = false
+    @State private var showWiFi = false
     @State private var audioCacheStats = TTSAudioCache.stats()
     @State private var libraryBytes: Int64 = 0
+    // 第十波 D-48：备份导出/导入
+    @State private var backupDocument: BackupFileDocument?
+    @State private var showBackupExporter = false
+    @State private var showBackupImporter = false
+    @State private var pendingBackupData: Data?
+    @State private var pendingBackupSummary = ""
+    @State private var backupError: String?
+    @State private var backupDoneMessage: String?
 
     private static let importableFormats = [
         "TXT", "EPUB", "FB2", "HTML", "PDF", "CBZ", "MOBI", "AZW", "AZW3",
-        "PRC", "DOC", "DOCX", "RTF", "UMD", "CBT", "ZIP",
+        "PRC", "DOC", "DOCX", "RTF", "UMD", "CBT", "ZIP", "CBR", "RAR",
     ]
 
     private var versionText: String {
@@ -59,19 +69,61 @@ struct SettingsView: View {
                         Text("30 分钟").tag(30)
                         Text("60 分钟").tag(60)
                     }
+                    Picker("按章睡眠", selection: $store.ttsSettings.sleepChapters) {
+                        Text("不按章停").tag(0)
+                        Text("播完 1 章停").tag(1)
+                        Text("播完 2 章停").tag(2)
+                        Text("播完 3 章停").tag(3)
+                        Text("播完 5 章停").tag(5)
+                        Text("播完 10 章停").tag(10)
+                    }
+                    Text("分钟与按章两种睡眠定时并列，任一先到先停。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Section("每日阅读目标") {
+                    Stepper("目标 \(store.dailyGoalMinutes) 分钟",
+                            value: $store.dailyGoalMinutes,
+                            in: DailyGoalLogic.goalRange, step: 5)
+                    Text("今日已读 \(Int(store.todayReadingSeconds / 60)) 分钟（\(Int(store.dailyGoalProgress * 100))%）\(store.dailyGoalAchieved ? "，已达成" : "")。阅读时长按阅读页前台停留累计，挂机不计。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Section("WiFi 传书") {
+                    Button {
+                        showWiFi = true
+                    } label: {
+                        Label("开启传书服务", systemImage: "wifi")
+                    }
+                    Text("同一局域网浏览器上传书籍，默认关、离开页面自动关。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Section("数据备份") {
+                    Button {
+                        do {
+                            backupDocument = BackupFileDocument(
+                                data: try store.makeBackupData())
+                            showBackupExporter = true
+                        } catch {
+                            backupError = "导出失败：\(error.localizedDescription)"
+                        }
+                    } label: {
+                        Label("导出备份", systemImage: "square.and.arrow.up")
+                    }
+                    Button {
+                        showBackupImporter = true
+                    } label: {
+                        Label("导入备份", systemImage: "square.and.arrow.down")
+                    }
+                    Text("单个 .nrbackup 文件含书架原书、进度、阅读/听书设置、书签与笔记。明确不含 Azure 密钥与导入听书配置（可能带 token），换机导入后需自行重填密钥、重导配置。导入时同书以备份为准，本机其它书保留。")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
                 Section("格式支持") {
                     FlowLayout(spacing: 5) {
                         ForEach(Self.importableFormats, id: \.self) { format in
-                            Text(format)
-                                .font(.caption2.weight(.medium))
-                                .padding(.horizontal, 7).padding(.vertical, 3)
-                                .background(Color.secondary.opacity(0.14),
-                                            in: Capsule())
+                            formatChip(format)
                         }
                     }
                     .padding(.vertical, 2)
-                    Text("部分支持：CBR/RAR 仅不压缩条目 · CHM LZX 实验性 · DJVU 的 JPEG/G4 层不支持。DRM 书无法打开，扫描版 PDF 不做 OCR，解不了会说明原因。")
+                    Text("带 * 的 AZW3 / UMD 尚无真实文件样本验证（构造样本/规格验证：AZW3 内嵌图映射、UMD 真实块序变体未证），导入异常请保留样本。部分支持：CHM LZX 实验性 · DJVU 的 JPEG/G4 层不支持。DRM 书无法打开，扫描版 PDF 不做 OCR，解不了会说明原因。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 Section("数据与关于") {
@@ -84,11 +136,23 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                         Button("清除") {
                             TTSAudioCache.clearAll()
+                            ttsPlayer.clearMemoryCache()
                             audioCacheStats = TTSAudioCache.stats()
                         }
                         .disabled(audioCacheStats.count == 0)
                     }
                     LabeledContent("导入字体", value: "\(store.customFonts.count) 个")
+                    // 阅读统计真实数（第九波 D-46）
+                    LabeledContent("累计阅读时长",
+                                   value: ReadingStatsFormat.duration(
+                                       seconds: store.totalReadingSeconds))
+                    LabeledContent("已读字数",
+                                   value: "\(ReadingStatsFormat.characters(store.totalReadCharacters)) / \(ReadingStatsFormat.characters(store.totalBookCharacters))")
+                    if let recent = store.mostRecentlyRead,
+                       let lastReadAt = recent.lastReadAt {
+                        LabeledContent("最近阅读",
+                                       value: "\(recent.title) · \(lastReadAt.formatted(date: .abbreviated, time: .shortened))")
+                    }
                     LabeledContent("版本", value: versionText)
                     Text("书与设置只存本机沙盒；Azure 密钥只存 Keychain。")
                         .font(.caption2).foregroundStyle(.secondary)
@@ -105,17 +169,116 @@ struct SettingsView: View {
             .sheet(isPresented: $showTTS) {
                 TTSView(chapter: nil, onPlayChapter: nil)
             }
-            .onChange(of: store.ttsSettings.backgroundPlayback) { _, _ in
-                ttsPlayer.updateSettings(store.ttsSettings, nrsConfig: store.selectedNRSConfig)
+            .sheet(isPresented: $showWiFi) { WiFiTransferView() }
+            // 全部听书设置变更同步播放器（第十五波 D-54
+            // 审计：旧实现只同步后台播放，在设置页朗读中
+            // 改睡眠定时/淡出不重排，要等下次朗读才生效）
+            .onChange(of: store.ttsSettings) { _, newValue in
+                ttsPlayer.updateSettings(newValue, nrsConfig: store.selectedNRSConfig)
             }
             .onAppear {
                 audioCacheStats = TTSAudioCache.stats()
                 libraryBytes = store.libraryDiskBytes()
             }
+            .fileExporter(isPresented: $showBackupExporter,
+                          document: backupDocument,
+                          contentType: UTType(filenameExtension: "nrbackup") ?? .data,
+                          defaultFilename: "书房备份") { result in
+                if case .failure(let error) = result {
+                    backupError = "导出失败：\(error.localizedDescription)"
+                }
+            }
+            .fileImporter(isPresented: $showBackupImporter,
+                          allowedContentTypes: [
+                              UTType(filenameExtension: "nrbackup") ?? .data,
+                              .zip, .data]) { result in
+                switch result {
+                case .success(let url):
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    do {
+                        let data = try Data(contentsOf: url)
+                        let manifest = try store.inspectBackup(data: data)
+                        pendingBackupData = data
+                        pendingBackupSummary = BackupLogic.summary(
+                            manifest: manifest,
+                            existingIDs: Set(store.books.map(\.id)))
+                    } catch {
+                        backupError = error.localizedDescription
+                    }
+                case .failure(let error):
+                    backupError = "导入失败：\(error.localizedDescription)"
+                }
+            }
+            .confirmationDialog("导入备份？", isPresented: Binding(
+                get: { pendingBackupData != nil },
+                set: { if !$0 { pendingBackupData = nil } }),
+                titleVisibility: .visible) {
+                Button("导入并合并") {
+                    if let data = pendingBackupData {
+                        do {
+                            try store.applyBackup(data: data)
+                            // 恢复后同步播放器（审计 M4）：新引擎/音色/
+                            // 停顿即时生效，缓存按新保留天数清理
+                            ttsPlayer.updateSettings(
+                                store.ttsSettings,
+                                nrsConfig: store.selectedNRSConfig)
+                            ttsPlayer.invalidateCache()
+                            TTSAudioCache.prune(
+                                days: store.ttsSettings.audioCacheDays,
+                                maxMB: store.ttsSettings.audioCacheMaxMB)
+                            audioCacheStats = TTSAudioCache.stats()
+                            libraryBytes = store.libraryDiskBytes()
+                            backupDoneMessage = "备份已导入合并。"
+                        } catch {
+                            backupError = "导入失败：\(error.localizedDescription)"
+                        }
+                    }
+                    pendingBackupData = nil
+                }
+                Button("取消", role: .cancel) { pendingBackupData = nil }
+            } message: {
+                Text(pendingBackupSummary)
+            }
+            .alert("备份", isPresented: Binding(
+                get: { backupError != nil || backupDoneMessage != nil },
+                set: { if !$0 { backupError = nil; backupDoneMessage = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(backupError ?? backupDoneMessage ?? "")
+            }
         }
+    }
+
+    /// 格式标签：未经真实样本验证的带 * 且橙底区分
+    /// （第十三波 D-52），不与已验证格式同等宣称
+    private func formatChip(_ format: String) -> some View {
+        let unverified = BookFormat.unverifiedWithRealSamples
+            .contains(format.lowercased())
+        return Text(BookFormat.settingsLabel(for: format))
+            .font(.caption2.weight(.medium))
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(unverified
+                        ? Color.orange.opacity(0.22)
+                        : Color.secondary.opacity(0.14),
+                        in: Capsule())
     }
 
     private func byteText(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+
+/// 备份文件文档（第十波）：fileExporter 用，数据即 .nrbackup ZIP
+struct BackupFileDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.data] }
+    var data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }

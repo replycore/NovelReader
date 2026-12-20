@@ -243,31 +243,47 @@ final class Wave6CustomizationTests: XCTestCase {
     // MARK: 已播音频缓存键与过期（第六波追加）
 
     func testAudioCacheKeySensitivity() {
-        let pauses = PauseSettings()
-        let base = TTSAudioCache.key(text: "桥洞里的灯还亮着。", voice: "zh-CN-XiaoxiaoNeural",
-                                     rate: 0, pitch: 0, pauses: pauses)
+        // 第十三波 D-52 键收窄：只含真正进单句音频的字段
+        var settings = TTSSettings()
+        settings.prosody.enabled = false // silence 取停顿档
+        let base = TTSAudioCache.key(
+            text: "桥洞里的灯还亮着。", settings: settings,
+            engineFingerprint: "azure:eastasia")
         XCTAssertEqual(base.count, 64) // SHA256 hex
         XCTAssertEqual(base, TTSAudioCache.key(
-            text: "桥洞里的灯还亮着。", voice: "zh-CN-XiaoxiaoNeural",
-            rate: 0, pitch: 0, pauses: pauses))
-        // 过滤后文本/音色/语速/音调/停顿任一变化都换键
+            text: "桥洞里的灯还亮着。", settings: settings,
+            engineFingerprint: "azure:eastasia"))
+        // 文本/音色/语速/音调/有效 silence 变化都换键
         XCTAssertNotEqual(base, TTSAudioCache.key(
-            text: "桥洞里的灯还亮着", voice: "zh-CN-XiaoxiaoNeural",
-            rate: 0, pitch: 0, pauses: pauses))
+            text: "桥洞里的灯还亮着", settings: settings,
+            engineFingerprint: "azure:eastasia"))
+        var changed = settings
+        changed.voice = "zh-CN-YunxiNeural"
         XCTAssertNotEqual(base, TTSAudioCache.key(
-            text: "桥洞里的灯还亮着。", voice: "zh-CN-YunxiNeural",
-            rate: 0, pitch: 0, pauses: pauses))
+            text: "桥洞里的灯还亮着。", settings: changed,
+            engineFingerprint: "azure:eastasia"))
+        changed = settings; changed.rate = 10
         XCTAssertNotEqual(base, TTSAudioCache.key(
-            text: "桥洞里的灯还亮着。", voice: "zh-CN-XiaoxiaoNeural",
-            rate: 10, pitch: 0, pauses: pauses))
+            text: "桥洞里的灯还亮着。", settings: changed,
+            engineFingerprint: "azure:eastasia"))
+        changed = settings; changed.pitch = -5
         XCTAssertNotEqual(base, TTSAudioCache.key(
-            text: "桥洞里的灯还亮着。", voice: "zh-CN-XiaoxiaoNeural",
-            rate: 0, pitch: -5, pauses: pauses))
-        var otherPauses = pauses
-        otherPauses.sentence = 500
+            text: "桥洞里的灯还亮着。", settings: changed,
+            engineFingerprint: "azure:eastasia"))
+        changed = settings; changed.pauses.sentence = 500
         XCTAssertNotEqual(base, TTSAudioCache.key(
-            text: "桥洞里的灯还亮着。", voice: "zh-CN-XiaoxiaoNeural",
-            rate: 0, pitch: 0, pauses: otherPauses))
+            text: "桥洞里的灯还亮着。", settings: changed,
+            engineFingerprint: "azure:eastasia"))
+        // 播放器侧参数不进键：段落/标题停顿、韵律间隔
+        changed = settings
+        changed.pauses.paragraph = 999
+        changed.pauses.title = 999
+        changed.prosody.paragraphPause = 999
+        changed.prosody.dialoguePause = 999
+        changed.prosody.chapterPause = 999
+        XCTAssertEqual(base, TTSAudioCache.key(
+            text: "桥洞里的灯还亮着。", settings: changed,
+            engineFingerprint: "azure:eastasia"))
     }
 
     func testAudioCacheExpiryBoundary() {

@@ -199,6 +199,13 @@ struct AaView: View {
                 Text("\(draft.font.rawValue)无「\(draft.fontWeight.rawValue)」字重面，已用最接近的字面。")
                     .font(.caption2).foregroundStyle(.secondary)
             }
+            // 导入字体单一字面、字重不生效明示（第十三波 D-52）
+            if let notice = FontWeightNotice.notice(
+                customFontName: draft.customFontName,
+                weight: draft.fontWeight) {
+                Text(notice)
+                    .font(.caption2).foregroundStyle(.orange)
+            }
             sliderRow("字号", value: $draft.fontSize, range: 14...30, format: "%.0f")
             sliderRow("字间距", value: $draft.letterSpacing, range: 0...4, format: "%.1f")
         }
@@ -222,9 +229,12 @@ struct AaView: View {
                 Text(font.rawValue).font(.caption2)
                 if name != nil, !available {
                     Text(state == .downloading ? "下载中…"
-                         : state == .failed ? "下载失败，点重试" : "需下载")
+                         : state == .failed ? "下载失败，点重试"
+                         : state == .timedOut ? "下载超时，点重试" : "需下载")
                         .font(.caption2)
-                        .foregroundStyle(state == .failed ? .red : .secondary)
+                        .foregroundStyle(state == .failed
+                                         || state == .timedOut
+                                         ? .red : .secondary)
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
@@ -275,7 +285,9 @@ struct AaView: View {
               !draft.font.isAvailable(weight: draft.fontWeight) else { return nil }
         switch fontDownloads.state(for: name) {
         case .downloading:
-            return "\(draft.font.rawValue)是系统可下载字体，正在下载，完成后正文自动换上。"
+            return "\(draft.font.rawValue)是系统可下载字体，正在下载（最长等 60 秒），完成后正文自动换上。"
+        case .timedOut:
+            return "\(draft.font.rawValue)下载超时（60 秒未完成），正文暂用黑体；检查网络后点字体标签重试。"
         case .failed:
             return "\(draft.font.rawValue)下载失败（需联网），正文暂用黑体；点字体标签重试。"
         case nil:
@@ -421,15 +433,28 @@ struct AaView: View {
                 Picker("页眉内容", selection: $draft.headerContent) {
                     ForEach(HeaderFooterContent.allCases) { Text($0.rawValue).tag($0) }
                 }
+                Picker("页眉对齐", selection: $draft.headerAlignment) {
+                    ForEach(HeaderFooterAlignment.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
             }
             Toggle("页脚", isOn: $draft.footerEnabled)
             if draft.footerEnabled {
                 Picker("页脚内容", selection: $draft.footerContent) {
                     ForEach(HeaderFooterContent.allCases) { Text($0.rawValue).tag($0) }
                 }
-            }
-            Picker("进度显示", selection: $draft.progressStyle) {
-                ForEach(ProgressStyle.allCases) { Text($0.rawValue).tag($0) }
+                Picker("页脚对齐", selection: $draft.footerAlignment) {
+                    ForEach(HeaderFooterAlignment.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                // 进度样式只作用于页脚（第十三波 D-52）：页脚
+                // 关时不摆死开关，底部菜单百分比独立常显
+                Picker("页脚进度样式", selection: $draft.progressStyle) {
+                    ForEach(ProgressStyle.allCases) { Text($0.rawValue).tag($0) }
+                }
+            } else {
+                Text("页脚关闭，页脚进度样式不显示；开启页脚后可调。")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
         }
     }
@@ -441,6 +466,16 @@ struct AaView: View {
             }
             if draft.pageTurnMode == .tapStep {
                 sliderRow("点按区", value: $draft.tapZoneRatio, range: 0.2...0.45, format: "%.2f")
+                // 点按动作自定义（第十一波）：三区各选，实时生效
+                Picker("左区点按", selection: $draft.leftTapAction) {
+                    ForEach(TapAction.allCases) { Text($0.rawValue).tag($0) }
+                }
+                Picker("中区点按", selection: $draft.centerTapAction) {
+                    ForEach(TapAction.allCases) { Text($0.rawValue).tag($0) }
+                }
+                Picker("右区点按", selection: $draft.rightTapAction) {
+                    ForEach(TapAction.allCases) { Text($0.rawValue).tag($0) }
+                }
             }
             Picker("翻页动画", selection: $draft.pageAnimation) {
                 ForEach(PageAnimation.allCases) { Text($0.rawValue).tag($0) }
@@ -453,6 +488,7 @@ struct AaView: View {
     private var readingSection: some View {
         Section {
             HStack(spacing: 16) {
+                Toggle("长按选词", isOn: $draft.textSelectionEnabled)
                 Toggle("繁体显示", isOn: $draft.traditional)
                 Toggle("自动阅读", isOn: $draft.autoScroll)
             }

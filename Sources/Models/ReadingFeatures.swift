@@ -1,0 +1,787 @@
+import Foundation
+
+// MARK: - 第九波：书签 / 全文搜索 / 阅读统计（D-46）
+
+/// 书签：按书隔离持久化（LibraryStore.bookmarks），摘录为加书签时
+/// 锚点段落前 60 字，跳转按章+段定位。
+struct Bookmark: Identifiable, Codable, Equatable, Hashable {
+    var id: UUID = UUID()
+    var bookID: UUID
+    var chapterIndex: Int
+    var paragraphIndex: Int
+    var chapterTitle: String
+    var excerpt: String
+    var createdAt: Date = Date()
+
+    static func make(bookID: UUID, chapter: Chapter, paragraphIndex: Int) -> Bookmark {
+        let paragraph = chapter.paragraphs.indices.contains(paragraphIndex)
+            ? chapter.paragraphs[paragraphIndex] : ""
+        return Bookmark(bookID: bookID, chapterIndex: chapter.index,
+                        paragraphIndex: max(paragraphIndex, 0),
+                        chapterTitle: chapter.title,
+                        excerpt: String(paragraph.prefix(60)))
+    }
+}
+
+/// 全文搜索命中：章+段定位，摘录带命中前后上下文。
+struct BookSearchHit: Identifiable, Equatable {
+    var chapterIndex: Int
+    var chapterTitle: String
+    var paragraphIndex: Int
+    var excerpt: String
+    /// 命中在摘录中的字符偏移（高亮用）
+    var matchOffsetInExcerpt: Int
+    var matchLength: Int
+
+    var id: String { "\(chapterIndex)-\(paragraphIndex)-\(matchOffsetInExcerpt)" }
+}
+
+enum BookSearch {
+    static let defaultLimit = 200
+    static let contextCharacters = 30
+
+    /// 搜索词的简繁变体（第十三波 D-52）：原词/繁体/简体
+    /// 去重。显示繁体时用户可能输简体、原文繁体时用户可能
+    /// 输简体，双向都认，不要求用户先切输入法。
+    static func queryVariants(_ query: String) -> [String] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return [] }
+        var variants: [String] = []
+        for candidate in [needle,
+                          ChineseConverter.toTraditional(needle),
+                          ChineseConverter.toSimplified(needle)]
+        where !variants.contains(candidate) {
+            variants.append(candidate)
+        }
+        return variants
+    }
+
+    /// 书内全文搜索：全部章节段落，大小写不敏感；同一段多次命中
+    /// 逐条出结果；达到 limit 即停（防长篇卡顿），调用方据
+    /// hits.count == limit 提示可能还有更多。
+    /// traditional=true 时按显示文本（繁体转换后）搜索，
+    /// 摘录/章名即显示形态，命中偏移与正文高亮同坐标；
+    /// 搜索词简繁变体都匹配（D-52 修旧「搜原文、高亮按
+    /// 输入词对显示文本」对不上）。
+    static func search(chapters: [Chapter], query: String,
+                       traditional: Bool = false,
+                       limit: Int = defaultLimit,
+                       shouldContinue: () -> Bool = { true })
+        -> [BookSearchHit] {
+        let variants = queryVariants(query)
+        guard !variants.isEmpty, limit > 0 else { return [] }
+        var hits: [BookSearchHit] = []
+        for chapter in chapters {
+            // 后台搜索取消检查（D-53）：逐章查，新搜索作废旧任务
+            guard shouldContinue() else { return hits }
+            let chapterTitle = ChineseConverter.convert(
+                chapter.title, traditional: traditional)
+            for (paragraphIndex, rawParagraph) in chapter.paragraphs.enumerated() {
+                // 单章超大时逐章检查不够（D-54 审计）：每
+                // 128 段再查取消，旧搜索真停不与新搜索抢 CPU
+                if paragraphIndex > 0, paragraphIndex % 128 == 0,
+                   !shouldContinue() { return hits }
+                let paragraph = ChineseConverter.convert(
+                    rawParagraph, traditional: traditional)
+                var searchStart = paragraph.startIndex
+                while searchStart < paragraph.endIndex {
+                    // 多变体取位置最靠前（同位取最长）的命中
+                    var best: Range<String.Index>?
+                    for variant in variants {
+                        guard let range = paragraph.range(
+                            of: variant, options: .caseInsensitive,
+                            range: searchStart..<paragraph.endIndex)
+                        else { continue }
+                        if let current = best {
+                            if range.lowerBound < current.lowerBound
+                                || (range.lowerBound == current.lowerBound
+                                    && range.upperBound > current.upperBound) {
+                                best = range
+                            }
+                        } else {
+                            best = range
+                        }
+                    }
+                    guard let range = best else { break }
+                    let matchLength = paragraph.distance(
+                        from: range.lowerBound, to: range.upperBound)
+                    let matchStart = paragraph.distance(
+                        from: paragraph.startIndex, to: range.lowerBound)
+                    let excerptStart = max(0, matchStart - contextCharacters)
+                    let excerptEnd = min(
+                        paragraph.count,
+                        matchStart + matchLength + contextCharacters)
+                    let excerpt = String(paragraph.dropFirst(excerptStart)
+                        .prefix(excerptEnd - excerptStart))
+                    hits.append(BookSearchHit(
+                        chapterIndex: chapter.index,
+                        chapterTitle: chapterTitle,
+                        paragraphIndex: paragraphIndex,
+                        excerpt: (excerptStart > 0 ? "…" : "") + excerpt
+                            + (excerptEnd < paragraph.count ? "…" : ""),
+                        matchOffsetInExcerpt: (excerptStart > 0 ? 1 : 0)
+                            + (matchStart - excerptStart),
+                        matchLength: matchLength))
+                    if hits.count >= limit { return hits }
+                    searchStart = range.upperBound > range.lowerBound
+                        ? range.upperBound
+                        : paragraph.index(after: range.lowerBound)
+                }
+            }
+        }
+        return hits
+    }
+}
+
+/// 阅读计时防挂机：前台停留才计时，无操作超过 idleLimit 秒后
+/// 暂停累计（操作=翻页/点按/滚动锚点变化/朗读中，ReaderView
+/// 更新 lastInteraction）。纯逻辑可单测，ReaderView 每 5 秒 tick。
+struct ReadingTimeAccumulator: Equatable {
+    static let idleLimit: TimeInterval = 120
+    private(set) var creditedSeconds: Double = 0
+    private var lastTick: Date?
+    private var lastInteraction: Date?
+
+    mutating func interact(at now: Date) {
+        lastInteraction = now
+        if lastTick == nil { lastTick = now }
+    }
+
+    /// 返回本次新累计秒数（供落盘增量）。
+    @discardableResult
+    mutating func tick(now: Date, isActive: Bool) -> Double {
+        defer { lastTick = now }
+        guard isActive, let last = lastTick, let interaction = lastInteraction
+        else { return 0 }
+        let elapsed = now.timeIntervalSince(last)
+        guard elapsed > 0 else { return 0 }
+        // 距上次操作已超 idleLimit 的部分不计：只计到
+        // interaction+idleLimit 为止，挂机不虚高。
+        let creditEnd = min(now, interaction.addingTimeInterval(Self.idleLimit))
+        let credit = max(0, creditEnd.timeIntervalSince(last))
+        let capped = min(credit, elapsed)
+        creditedSeconds += capped
+        return capped
+    }
+}
+
+enum ReadingStatsFormat {
+    /// 累计时长展示：<1 分钟「不足 1 分钟」，<1 小时「N 分钟」，
+    /// 否则「H 小时 M 分」。
+    static func duration(seconds: Double) -> String {
+        let total = Int(seconds)
+        if total < 60 { return "不足 1 分钟" }
+        if total < 3600 { return "\(total / 60) 分钟" }
+        return "\(total / 3600) 小时 \((total % 3600) / 60) 分"
+    }
+
+    /// 字数展示：万以上用「x.x 万字」。
+    static func characters(_ count: Int) -> String {
+        if count < 10_000 { return "\(count) 字" }
+        return String(format: "%.1f 万字", Double(count) / 10_000)
+    }
+}
+
+/// 跨章连续朗读策略（第九波 D-46）：纯逻辑可单测。
+enum ContinuousChapterPolicy {
+    /// 本章自然播完后的下一章下标；开关关或已是最后一章返回 nil。
+    static func nextIndex(current: Int, chapterCount: Int,
+                          enabled: Bool) -> Int? {
+        guard enabled, current + 1 < chapterCount else { return nil }
+        return current + 1
+    }
+
+    /// 章间等待毫秒：自然听书开时用章节停顿档（默认 1500），
+    /// Native 策略不加额外停顿；自然听书关时固定 1500。
+    static func pauseMs(settings: TTSSettings) -> Int {
+        guard settings.prosody.enabled else { return 1500 }
+        return settings.prosody.strategy == .native
+            ? 0 : settings.prosody.chapterPause
+    }
+}
+
+// MARK: - 第十波：划线笔记 / 按章睡眠（D-48）
+
+/// 划线颜色（段落级划线，第十波）：rawValue 存盘，视图映射底色。
+enum HighlightColor: String, Codable, CaseIterable, Identifiable {
+    case yellow = "黄"
+    case green = "绿"
+    case blue = "蓝"
+    case pink = "粉"
+    var id: String { rawValue }
+}
+
+/// 划线笔记：长按段落划线（颜色可选）+ 可选笔记文字，按书隔离
+/// 持久化（LibraryStore.notes），同书同章同段至多一条，重复划线
+/// 改颜色/笔记。excerpt 为划线时段落原文（截 200 字），
+/// 笔记列表跳转按章+段定位。
+struct HighlightNote: Identifiable, Codable, Equatable, Hashable {
+    var id: UUID = UUID()
+    var bookID: UUID
+    var chapterIndex: Int
+    var paragraphIndex: Int
+    var chapterTitle: String
+    var excerpt: String
+    var color: HighlightColor = .yellow
+    var note: String = ""
+    /// 收藏标记（第十五波 D-54 段落收藏，长按菜单入口）：与划线
+    /// 可并存。纯收藏 hasHighlight=false、color 无意义
+    /// 不展示；旧 JSON 无此二字段取 划线/未收藏。
+    var isFavorite: Bool = false
+    var hasHighlight: Bool = true
+    var createdAt: Date = Date()
+    var updatedAt: Date = Date()
+
+    static func make(bookID: UUID, chapter: Chapter, paragraphIndex: Int,
+                     color: HighlightColor = .yellow,
+                     note: String = "",
+                     isFavorite: Bool = false,
+                     hasHighlight: Bool = true) -> HighlightNote {
+        let paragraph = chapter.paragraphs.indices.contains(paragraphIndex)
+            ? chapter.paragraphs[paragraphIndex] : ""
+        return HighlightNote(bookID: bookID, chapterIndex: chapter.index,
+                             paragraphIndex: max(paragraphIndex, 0),
+                             chapterTitle: chapter.title,
+                             excerpt: String(paragraph.prefix(200)),
+                             color: color, note: note,
+                             isFavorite: isFavorite,
+                             hasHighlight: hasHighlight)
+    }
+
+    /// 同位置判定（同书同章同段视为同一条划线）
+    func isSamePosition(bookID: UUID, chapterIndex: Int,
+                        paragraphIndex: Int) -> Bool {
+        self.bookID == bookID && self.chapterIndex == chapterIndex
+            && self.paragraphIndex == paragraphIndex
+    }
+}
+
+/// 按章睡眠策略（第十波 D-48）：纯逻辑可单测。
+/// remaining 为本次朗读还可播的章数（含当前章），nil 表示未设
+/// 按章停、完全跟随跨章连续开关。设了按章停时：播完一章
+/// remaining-1，到 0 停；remaining>1 时即使跨章连续关也续章
+/// （用户设「播完 3 章停」的预期就是连播 3 章）。
+enum SleepChapterPolicy {
+    /// 手动开始朗读时的初始 remaining；sleepChapters<=0 返回 nil
+    static func initialRemaining(sleepChapters: Int) -> Int? {
+        sleepChapters > 0 ? sleepChapters : nil
+    }
+
+    /// 一章自然播完后是否续下一章，及续章后新的 remaining。
+    /// hasNext 为是否还有下一章（最后一章永远停）。
+    static func afterChapterFinished(remaining: Int?, continuousEnabled: Bool,
+                                     hasNext: Bool)
+        -> (shouldContinue: Bool, remaining: Int?) {
+        guard hasNext else { return (false, remaining) }
+        guard let remaining else { return (continuousEnabled, nil) }
+        if remaining <= 1 { return (false, 0) }
+        return (true, remaining - 1)
+    }
+}
+
+// MARK: - 容错解码（审计 M9）：缺字段/未知枚举回默认，不整包失败
+
+extension Bookmark {
+    private enum CodingKeys: String, CodingKey {
+        case id, bookID, chapterIndex, paragraphIndex
+        case chapterTitle, excerpt, createdAt
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decodeTolerant(UUID.self, forKey: .id) ?? UUID()
+        bookID = c.decodeTolerant(UUID.self, forKey: .bookID) ?? UUID()
+        chapterIndex = c.decodeTolerant(Int.self, forKey: .chapterIndex) ?? 0
+        paragraphIndex = c.decodeTolerant(Int.self, forKey: .paragraphIndex) ?? 0
+        chapterTitle = c.decodeTolerant(String.self, forKey: .chapterTitle) ?? ""
+        excerpt = c.decodeTolerant(String.self, forKey: .excerpt) ?? ""
+        createdAt = c.decodeTolerant(Date.self, forKey: .createdAt) ?? Date()
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(bookID, forKey: .bookID)
+        try c.encode(chapterIndex, forKey: .chapterIndex)
+        try c.encode(paragraphIndex, forKey: .paragraphIndex)
+        try c.encode(chapterTitle, forKey: .chapterTitle)
+        try c.encode(excerpt, forKey: .excerpt)
+        try c.encode(createdAt, forKey: .createdAt)
+    }
+}
+
+extension HighlightNote {
+    private enum CodingKeys: String, CodingKey {
+        case id, bookID, chapterIndex, paragraphIndex
+        case chapterTitle, excerpt, color, note, isFavorite
+        case hasHighlight, createdAt, updatedAt
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decodeTolerant(UUID.self, forKey: .id) ?? UUID()
+        bookID = c.decodeTolerant(UUID.self, forKey: .bookID) ?? UUID()
+        chapterIndex = c.decodeTolerant(Int.self, forKey: .chapterIndex) ?? 0
+        paragraphIndex = c.decodeTolerant(Int.self, forKey: .paragraphIndex) ?? 0
+        chapterTitle = c.decodeTolerant(String.self, forKey: .chapterTitle) ?? ""
+        excerpt = c.decodeTolerant(String.self, forKey: .excerpt) ?? ""
+        color = c.decodeTolerant(HighlightColor.self, forKey: .color) ?? .yellow
+        note = c.decodeTolerant(String.self, forKey: .note) ?? ""
+        isFavorite = c.decodeTolerant(Bool.self, forKey: .isFavorite) ?? false
+        hasHighlight = c.decodeTolerant(
+            Bool.self, forKey: .hasHighlight) ?? true
+        createdAt = c.decodeTolerant(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = c.decodeTolerant(Date.self, forKey: .updatedAt) ?? createdAt
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(bookID, forKey: .bookID)
+        try c.encode(chapterIndex, forKey: .chapterIndex)
+        try c.encode(paragraphIndex, forKey: .paragraphIndex)
+        try c.encode(chapterTitle, forKey: .chapterTitle)
+        try c.encode(excerpt, forKey: .excerpt)
+        try c.encode(color, forKey: .color)
+        try c.encode(note, forKey: .note)
+        try c.encode(isFavorite, forKey: .isFavorite)
+        try c.encode(hasHighlight, forKey: .hasHighlight)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
+    }
+}
+
+/// 收藏切换判定（第十五波 D-54，纯逻辑）：同位置
+/// 已有记录时只动收藏标记，不吞划线/笔记；纯收藏再
+/// 切换整条删除；有划线的取消收藏只摘标记保留划线。
+enum FavoriteToggleLogic {
+    enum Decision: Equatable {
+        case createFavorite
+        case markFavorite
+        case unmarkKeepHighlight
+        case deletePureFavorite
+    }
+    static func decision(existing: HighlightNote?) -> Decision {
+        guard let existing else { return .createFavorite }
+        if !existing.isFavorite { return .markFavorite }
+        return existing.hasHighlight
+            ? .unmarkKeepHighlight : .deletePureFavorite
+    }
+}
+
+/// 睡眠淡出策略（第十五波 D-54，纯逻辑）：分钟定时
+/// 最后 30 秒线性渐弱到 0；按章停无预知整章时长，
+/// 只在最后一句音频已知时长后、其最后至多 5 秒
+/// （且不超过该句一半）渐弱，文案如实说明。
+enum SleepFadePolicy {
+    static let minuteFadeSeconds: TimeInterval = 30
+    static let chapterFadeMaxSeconds: TimeInterval = 5
+
+    /// 距分钟截止 remaining 秒时的音量 0...1；
+    /// 淡出关恒 1，截止后 0。
+    static func minuteVolume(remaining: TimeInterval,
+                             enabled: Bool) -> Double {
+        guard enabled else { return 1 }
+        if remaining <= 0 { return 0 }
+        return min(remaining / minuteFadeSeconds, 1)
+    }
+
+    /// 是否进入分钟淡出窗口
+    static func isInMinuteFadeWindow(remaining: TimeInterval,
+                                     enabled: Bool) -> Bool {
+        enabled && remaining > 0
+            && remaining <= minuteFadeSeconds
+    }
+
+    /// 按章停最后一句的淡出时长：至多 5 秒、不超过
+    /// 该句时长一半（短句不整句无声）；非最后一章/
+    /// 淡出关/时长未知返回 0 不淡出。
+    static func chapterFadeDuration(audioDuration: TimeInterval,
+                                    enabled: Bool,
+                                    isFinalSleepChapter: Bool)
+        -> TimeInterval {
+        guard enabled, isFinalSleepChapter,
+              audioDuration > 0 else { return 0 }
+        return min(chapterFadeMaxSeconds, audioDuration / 2)
+    }
+}
+
+// MARK: - 第十三波：听书历史 / 章节预加载（D-52）
+
+/// 听书历史一条：最近朗读的书+章+句位置+时间，首页一键
+/// 续播从记录句开始。同书只保留最新一条（逻辑见下）。
+struct ListeningHistoryEntry: Identifiable, Codable, Equatable, Hashable {
+    var bookID: UUID
+    var bookTitle: String
+    var chapterIndex: Int
+    var chapterTitle: String
+    /// 句下标（与朗读管线 sentences 同坐标，续播直接作起点）
+    var sentenceIndex: Int
+    /// 记录句所在段下标（第十六波 D-55）：续播锚点直接
+    /// 用它，不再靠摘录文本匹配（过滤改写过的句旧法
+    /// 找不到、锚点停章首）。旧记录无此字段为 nil，
+    /// 回退摘录匹配。
+    var paragraphIndex: Int? = nil
+    var sentenceExcerpt: String = ""
+    var updatedAt: Date = Date()
+
+    var id: UUID { bookID }
+}
+
+enum ListeningHistoryLogic {
+    static let limit = 20
+
+    /// 记一条：同书去重保留最新，按时间倒序，超上限裁最旧。
+    static func upsert(_ entry: ListeningHistoryEntry,
+                       into entries: [ListeningHistoryEntry],
+                       limit: Int = limit) -> [ListeningHistoryEntry] {
+        var result = entries.filter { $0.bookID != entry.bookID }
+        result.append(entry)
+        result.sort { $0.updatedAt > $1.updatedAt }
+        return Array(result.prefix(max(limit, 0)))
+    }
+
+    /// 删书连带清理 / 备份恢复后只留仍在书架的书。
+    static func pruning(_ entries: [ListeningHistoryEntry],
+                        keepingBookIDs: Set<UUID>) -> [ListeningHistoryEntry] {
+        entries.filter { keepingBookIDs.contains($0.bookID) }
+    }
+
+    static func removing(bookIDs: Set<UUID>,
+                         from entries: [ListeningHistoryEntry])
+        -> [ListeningHistoryEntry] {
+        entries.filter { !bookIDs.contains($0.bookID) }
+    }
+}
+
+extension ListeningHistoryEntry {
+    private enum CodingKeys: String, CodingKey {
+        case bookID, bookTitle, chapterIndex, chapterTitle
+        case sentenceIndex, paragraphIndex, sentenceExcerpt, updatedAt
+    }
+    // 容错解码：旧 settings.json 无此字段由调用方取空数组，
+    // 单条缺字段回默认不整包失败
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bookID = c.decodeTolerant(UUID.self, forKey: .bookID) ?? UUID()
+        bookTitle = c.decodeTolerant(String.self, forKey: .bookTitle) ?? ""
+        chapterIndex = max(
+            c.decodeTolerant(Int.self, forKey: .chapterIndex) ?? 0, 0)
+        chapterTitle = c.decodeTolerant(
+            String.self, forKey: .chapterTitle) ?? ""
+        sentenceIndex = max(
+            c.decodeTolerant(Int.self, forKey: .sentenceIndex) ?? 0, 0)
+        paragraphIndex = c.decodeTolerant(
+            Int.self, forKey: .paragraphIndex).map { max($0, 0) }
+        sentenceExcerpt = c.decodeTolerant(
+            String.self, forKey: .sentenceExcerpt) ?? ""
+        updatedAt = c.decodeTolerant(Date.self, forKey: .updatedAt) ?? Date()
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(bookID, forKey: .bookID)
+        try c.encode(bookTitle, forKey: .bookTitle)
+        try c.encode(chapterIndex, forKey: .chapterIndex)
+        try c.encode(chapterTitle, forKey: .chapterTitle)
+        try c.encode(sentenceIndex, forKey: .sentenceIndex)
+        try c.encodeIfPresent(paragraphIndex,
+                              forKey: .paragraphIndex)
+        try c.encode(sentenceExcerpt, forKey: .sentenceExcerpt)
+        try c.encode(updatedAt, forKey: .updatedAt)
+    }
+}
+
+/// 一章朗读句计划：过滤+切句/韵律分段的结果，playChapter
+/// 与章节预加载共用同一构造（预加载的计划切章时直接消费，
+/// 不重复算）。fingerprint 绑定影响计划的设置/规则/章内容，
+/// 不匹配的预加载计划一律不消费、现场重算。
+struct ChapterSentencePlan: Equatable {
+    var chapterIndex: Int
+    var sentences: [String]
+    /// 与 sentences 等长：该句是否用对话音色（D-53，
+    /// DialogueAnalyzer.usesDialogueVoice 判定）
+    var dialogueFlags: [Bool] = []
+    /// 与 sentences 等长：句所在段下标，标题句 -1（D-55
+    /// 听书历史锚点直存，不靠摘录匹配）
+    var paragraphIndices: [Int] = []
+    var pauseOverrides: [Int: Int]
+    var fingerprint: String
+    var characterCount: Int
+    /// 内嵌图文件名（预加载顺带预热图片解码用，最多取前几张）
+    var inlineImageFileNames: [String]
+}
+
+enum ChapterSentencePlanner {
+    static func fingerprint(chapter: Chapter, settings: TTSSettings,
+                            rules: [FilterRule]) -> String {
+        var hasher = Hasher()
+        hasher.combine(chapter.index)
+        hasher.combine(chapter.title)
+        hasher.combine(chapter.paragraphs.count)
+        // 全段入指纹（D-54 审计）：旧指纹只吃首尾段+总
+        // 字数，中间段同长改动（备份覆盖等）会误消费
+        // 旧预加载计划；一章文本哈希成本远小于切句
+        for paragraph in chapter.paragraphs {
+            hasher.combine(paragraph)
+        }
+        for image in chapter.inlineImages {
+            hasher.combine(image.paragraphIndex)
+            hasher.combine(image.fileName)
+        }
+        hasher.combine(settings.prosody.fingerprint)
+        hasher.combine(settings.pauses.title)
+        hasher.combine(settings.pauses.paragraph)
+        hasher.combine(settings.engine.rawValue)
+        for rule in rules where rule.enabled {
+            hasher.combine(rule.keyword)
+            hasher.combine(rule.action.rawValue)
+            hasher.combine(rule.replacement)
+            hasher.combine(rule.isRegex)
+        }
+        return String(hasher.finalize())
+    }
+
+    static func plan(chapter: Chapter, settings: TTSSettings,
+                     rules: [FilterRule]) -> ChapterSentencePlan {
+        var sentences: [String] = []
+        var dialogueFlags: [Bool] = []
+        var paragraphIndices: [Int] = []
+        var pauseOverrides: [Int: Int] = [:]
+        if settings.prosody.enabled {
+            // 自然听书（D-45）：逐段过滤后交韵律引擎分段
+            let filteredTitle = FilterPipeline.apply(
+                chapter.title, rules: rules).text
+            let filteredParagraphs = chapter.paragraphs.map {
+                FilterPipeline.apply($0, rules: rules).text
+            }
+            let segments = ProsodyController.plan(
+                title: filteredTitle, paragraphs: filteredParagraphs,
+                settings: settings.prosody,
+                capabilities: TTSProviderCapabilities.forEngine(
+                    settings.engine))
+            sentences = segments.map(\.text)
+            // 标题恒旁白（D-54 审计：带引号的章名旧实现
+            // 会误用对话音色，与 D-53 声明不符）
+            dialogueFlags = segments.map {
+                !$0.isTitle
+                    && DialogueAnalyzer.usesDialogueVoice($0.text)
+            }
+            paragraphIndices = segments.map(\.paragraphIndex)
+            for (index, segment) in segments.enumerated() {
+                pauseOverrides[index] = segment.pauseAfterMs
+            }
+        } else {
+            let segments = [chapter.title] + chapter.paragraphs
+            for (segmentIndex, segment) in segments.enumerated() {
+                let filtered = FilterPipeline.apply(
+                    segment, rules: rules).text
+                let segmentSentences = filtered
+                    .components(separatedBy: "\n")
+                    .flatMap { SentenceSplitter.split($0) }
+                guard !segmentSentences.isEmpty else { continue }
+                sentences.append(contentsOf: segmentSentences)
+                // segmentIndex 0 为标题，恒旁白（同上）
+                dialogueFlags.append(contentsOf: segmentSentences.map {
+                    segmentIndex != 0
+                        && DialogueAnalyzer.usesDialogueVoice($0)
+                })
+                paragraphIndices.append(contentsOf: Array(
+                    repeating: segmentIndex - 1,
+                    count: segmentSentences.count))
+                pauseOverrides[sentences.count - 1] = segmentIndex == 0
+                    ? settings.pauses.title : settings.pauses.paragraph
+            }
+        }
+        return ChapterSentencePlan(
+            chapterIndex: chapter.index,
+            sentences: sentences,
+            dialogueFlags: dialogueFlags,
+            paragraphIndices: paragraphIndices,
+            pauseOverrides: pauseOverrides,
+            fingerprint: fingerprint(chapter: chapter,
+                                     settings: settings, rules: rules),
+            characterCount: chapter.paragraphs.reduce(0) { $0 + $1.count },
+            inlineImageFileNames: Array(
+                chapter.inlineImages.map(\.fileName).prefix(6)))
+    }
+}
+
+/// 笔记导出 Markdown（第十四波 D-53）：按章分组、章内按
+/// 段序；摘录逐行引用块，笔记正文与颜色/时间附后。
+/// 标题里的 # 等标记转义防破坏结构；空笔记只出摘录。
+enum NotesMarkdownExporter {
+    static func markdown(bookTitle: String, author: String,
+                         notes: [HighlightNote]) -> String {
+        let sorted = notes.sorted {
+            ($0.chapterIndex, $0.paragraphIndex, $0.createdAt)
+                < ($1.chapterIndex, $1.paragraphIndex, $1.createdAt)
+        }
+        var lines: [String] = ["# 《\(escape(bookTitle))》笔记与收藏", ""]
+        if !author.isEmpty {
+            lines.append("作者：\(escape(author))")
+            lines.append("")
+        }
+        lines.append("共 \(sorted.count) 条")
+        var currentChapter: Int?
+        for note in sorted {
+            if note.chapterIndex != currentChapter {
+                currentChapter = note.chapterIndex
+                lines.append("")
+                lines.append("## \(escape(note.chapterTitle))")
+            }
+            lines.append("")
+            for excerptLine in note.excerpt
+                .components(separatedBy: "\n") {
+                lines.append("> \(excerptLine)")
+            }
+            let noteText = note.note.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            if !noteText.isEmpty {
+                lines.append("")
+                // 笔记行首 # 转义防冒充标题破坏结构（D-54）
+                lines.append(noteText.components(separatedBy: "\n")
+                    .map { $0.hasPrefix("#") ? "\\" + $0 : $0 }
+                    .joined(separator: "\n"))
+            }
+            lines.append("")
+            // 收藏标记（D-54）：纯收藏不写颜色（无颜色
+            // 区分），收藏+划线两者都写
+            var tags: [String] = []
+            if note.isFavorite { tags.append("收藏") }
+            if note.hasHighlight {
+                tags.append("划线颜色：\(note.color.rawValue)")
+            }
+            lines.append("- " + tags.joined(separator: " · ")
+                + (tags.isEmpty ? "" : " · ")
+                + note.updatedAt.formatted(
+                    date: .abbreviated, time: .shortened))
+        }
+        lines.append("")
+        return lines.joined(separator: "\n")
+    }
+
+    /// 文件名：书名-笔记.md。非法字符/控制字符（含
+    /// 换行）替换下划线、去首尾点与空白防隐藏文件、
+    /// 书名部分截 60 字防超长文件名导出失败（D-54
+    /// 审计：旧实现长书名/带换行书名会导出失败）
+    static func fileName(bookTitle: String) -> String {
+        var illegal = CharacterSet(charactersIn: "/\\:*?\"<>|")
+        illegal.formUnion(.controlCharacters)
+        let cleaned = bookTitle.components(separatedBy: illegal)
+            .joined(separator: "_")
+            .trimmingCharacters(in: CharacterSet(
+                charactersIn: " ."))
+        let capped = String(cleaned.prefix(60))
+            .trimmingCharacters(in: CharacterSet(
+                charactersIn: " ."))
+        return "\(capped.isEmpty ? "未命名" : capped)-笔记.md"
+    }
+
+    private static func escape(_ text: String) -> String {
+        // 标题单行化：换行/控制字符折成空格防破坏结构
+        let singleLine = text.components(
+            separatedBy: .controlCharacters)
+            .joined(separator: " ")
+        return singleLine.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "#", with: "\\#")
+            .replacingOccurrences(of: "*", with: "\\*")
+            .replacingOccurrences(of: "_", with: "\\_")
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+            .replacingOccurrences(of: "`", with: "\\`")
+    }
+}
+
+/// 章节预加载策略（纯逻辑）：接近章末预加载下一章、
+/// 接近章首预加载上一章；缓存只留当前章与相邻章（至多
+/// 3 章计划），切远/切书/删书即释放。不预合成音频——
+/// 那是已有提前缓存（PreCachePlanner）的事。
+enum ChapterPreloadPolicy {
+    /// 阅读锚点距章末段数阈值
+    static let nearEndParagraphs = 4
+    /// 朗读句进度阈值（句下标/总句数）
+    static let nearEndSentenceFraction = 0.8
+
+    static func shouldPreloadNext(anchorParagraph: Int,
+                                  paragraphCount: Int,
+                                  sentenceIndex: Int = -1,
+                                  sentenceCount: Int = 0) -> Bool {
+        if paragraphCount > 0,
+           anchorParagraph >= paragraphCount - nearEndParagraphs {
+            return true
+        }
+        if sentenceCount > 0, sentenceIndex >= 0,
+           Double(sentenceIndex + 1) / Double(sentenceCount)
+               >= nearEndSentenceFraction {
+            return true
+        }
+        return false
+    }
+
+    static func shouldPreloadPrevious(anchorParagraph: Int) -> Bool {
+        anchorParagraph <= 2
+    }
+
+    /// 允许保留的章下标集合：当前章 + 相邻章，有界。
+    static func retainedIndices(current: Int,
+                                chapterCount: Int) -> Set<Int> {
+        Set([current - 1, current, current + 1]
+            .filter { $0 >= 0 && $0 < chapterCount })
+    }
+
+    /// 把计划缓存裁到保留集合，返回裁后字典。
+    static func trimming(_ plans: [Int: ChapterSentencePlan],
+                         current: Int, chapterCount: Int)
+        -> [Int: ChapterSentencePlan] {
+        let keep = retainedIndices(current: current,
+                                   chapterCount: chapterCount)
+        return plans.filter { keep.contains($0.key) }
+    }
+}
+
+
+// MARK: - 第十六波：倍速快捷档 / 章节字数与预计时长（D-55）
+
+/// 听书倍速快捷档：rate 为百分比偏移（0=1.0x），
+/// 与语速滑杆同一字段，一键设值不另存状态。
+enum SpeechRatePreset {
+    static let all: [(label: String, rate: Double)] = [
+        ("0.8x", -20), ("1.0x", 0), ("1.25x", 25),
+        ("1.5x", 50), ("2.0x", 100),
+    ]
+    /// 当前 rate 是否正落在某档（滑杆微调后无档高亮）
+    static func isSelected(rate: Double, preset: Double) -> Bool {
+        abs(rate - preset) < 0.5
+    }
+}
+
+/// 章节字数与预计阅读时长：速度取本书记载的
+/// 已读字数/阅读秒数推算（样本太少不用），夹在
+/// 200–800 字/分；无样本按 400 字/分，文案标预计。
+enum ChapterReadingEstimate {
+    static let defaultCharsPerMinute: Double = 400
+
+    static func charsPerMinute(readCharacters: Int,
+                               readingSeconds: Double) -> Double {
+        guard readingSeconds >= 300, readCharacters >= 2000
+        else { return defaultCharsPerMinute }
+        let speed = Double(readCharacters) / readingSeconds * 60
+        return min(max(speed, 200), 800)
+    }
+
+    /// 预计分钟（向上取整，至少 1；空章 0）
+    static func minutes(characters: Int,
+                        charsPerMinute: Double) -> Int {
+        guard characters > 0, charsPerMinute > 0 else { return 0 }
+        return max(1, Int((Double(characters)
+                            / charsPerMinute).rounded(.up)))
+    }
+
+    static func text(characters: Int, readCharacters: Int,
+                     readingSeconds: Double) -> String {
+        let mins = minutes(
+            characters: characters,
+            charsPerMinute: charsPerMinute(
+                readCharacters: readCharacters,
+                readingSeconds: readingSeconds))
+        return mins > 0
+            ? "本章 \(characters) 字 · 预计约 \(mins) 分钟"
+            : "本章 \(characters) 字"
+    }
+}
