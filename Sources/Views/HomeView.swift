@@ -125,7 +125,62 @@ struct HomeView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { homeRoot }
+    }
+
+    private var homeRoot: some View {
+        homeChrome
+            .alert("封面", isPresented: Binding(
+                get: { coverError != nil },
+                set: { if !$0 { coverError = nil } })) {
+                Button("好", role: .cancel) { coverError = nil }
+            } message: {
+                Text(coverError ?? "")
+            }
+            .alert("数据提示", isPresented: Binding(
+                get: { store.loadWarning != nil },
+                set: { if !$0 { store.loadWarning = nil } })) {
+                Button("好", role: .cancel) { store.loadWarning = nil }
+            } message: {
+                Text(store.loadWarning ?? "")
+            }
+            .alert("今日目标达成", isPresented: $showGoalAchieved) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("今天已阅读 \(Int(store.todayReadingSeconds / 60)) 分钟，达到每日 \(store.dailyGoalMinutes) 分钟目标。")
+            }
+            .onAppear { checkGoalAchieved() }
+            .onChange(of: store.todayReadingSeconds) { _, _ in
+                checkGoalAchieved()
+            }
+            .onChange(of: store.groups) { _, groups in
+                // 筛选分组被删则回全部（审计 L6）
+                if case .group(let id) = groupFilter,
+                   !groups.contains(where: { $0.id == id }) {
+                    groupFilter = .all
+                }
+            }
+            .onChange(of: store.books) { _, _ in
+                if let format = selectedFormat,
+                   !formatsPresent.contains(format) {
+                    selectedFormat = nil
+                }
+                pruneSelectionToVisible()
+            }
+            // 筛选变化时剔除不可见已选，防批量删看不见的书
+            .onChange(of: searchText) { _, _ in pruneSelectionToVisible() }
+            .onChange(of: selectedFormat) { _, _ in pruneSelectionToVisible() }
+            .onChange(of: groupFilter) { _, _ in pruneSelectionToVisible() }
+            .alert("导入失败", isPresented: Binding(
+                get: { importError != nil },
+                set: { if !$0 { importError = nil } })) {
+                Button("好", role: .cancel) { importError = nil }
+            } message: {
+                Text(importError ?? "")
+            }
+    }
+
+    private var homeChrome: some View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     searchField
@@ -241,55 +296,6 @@ struct HomeView: View {
                     coverError = error.localizedDescription
                 }
             }
-            .alert("封面", isPresented: Binding(
-                get: { coverError != nil },
-                set: { if !$0 { coverError = nil } })) {
-                Button("好", role: .cancel) { coverError = nil }
-            } message: {
-                Text(coverError ?? "")
-            }
-            .alert("数据提示", isPresented: Binding(
-                get: { store.loadWarning != nil },
-                set: { if !$0 { store.loadWarning = nil } })) {
-                Button("好", role: .cancel) { store.loadWarning = nil }
-            } message: {
-                Text(store.loadWarning ?? "")
-            }
-            .alert("今日目标达成", isPresented: $showGoalAchieved) {
-                Button("好", role: .cancel) {}
-            } message: {
-                Text("今天已阅读 \(Int(store.todayReadingSeconds / 60)) 分钟，达到每日 \(store.dailyGoalMinutes) 分钟目标。")
-            }
-            .onAppear { checkGoalAchieved() }
-            .onChange(of: store.todayReadingSeconds) { _, _ in
-                checkGoalAchieved()
-            }
-            .onChange(of: store.groups) { _, groups in
-                // 筛选分组被删则回全部（审计 L6）
-                if case .group(let id) = groupFilter,
-                   !groups.contains(where: { $0.id == id }) {
-                    groupFilter = .all
-                }
-            }
-            .onChange(of: store.books) { _, _ in
-                if let format = selectedFormat,
-                   !formatsPresent.contains(format) {
-                    selectedFormat = nil
-                }
-                pruneSelectionToVisible()
-            }
-            // 筛选变化时剔除不可见已选，防批量删看不见的书
-            .onChange(of: searchText) { _, _ in pruneSelectionToVisible() }
-            .onChange(of: selectedFormat) { _, _ in pruneSelectionToVisible() }
-            .onChange(of: groupFilter) { _, _ in pruneSelectionToVisible() }
-            .alert("导入失败", isPresented: Binding(
-                get: { importError != nil },
-                set: { if !$0 { importError = nil } })) {
-                Button("好", role: .cancel) { importError = nil }
-            } message: {
-                Text(importError ?? "")
-            }
-        }
     }
 
     // MARK: - 区块
