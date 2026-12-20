@@ -68,7 +68,7 @@ guard!line.isEmpty, line.count <= maxTitleLength else { return.body}
 // 这里再挡装饰符包裹的正文句）
 func matches(_ r: NSRegularExpression?) -> Bool {
 r?.firstMatch(in: line,
-range: NSRange(line.startIndex..., in: line))!= nil
+range: NSRange(line.startIndex..., in: line)) != nil
 }
 if matches(volumeRegex) { return.volume}
 if matches(chapterRegex) || matches(englishRegex) { return.chapter}
@@ -99,7 +99,7 @@ var kinds = lines.map(classify)
 suppressTOC(lines: lines, kinds: &kinds)
 suppressNumericNoise(lines: lines, kinds: &kinds)
 
-let hasTitle = kinds.contains { $0!=.body}
+let hasTitle = kinds.contains { $0 != .body}
 guard hasTitle else { return fallbackSplit(lines)}
 
 var chapters: [Chapter] = []
@@ -161,9 +161,9 @@ static func suppressTOC(lines: [String], kinds: inout [LineKind]) {
 var i = 0
 var sawBody = false
 while i < lines.count {
-if kinds[i] ==.body { sawBody = true; i += 1; continue}
+if kinds[i] == .body { sawBody = true; i += 1; continue}
 var j = i
-while j < lines.count, kinds[j]!=.body { j += 1}
+while j < lines.count, kinds[j] != .body { j += 1}
 let run = j - i
 // 目录特征：长串标题 + （尚未见正文 或 串后正文很长
 // 才出现下一标题）。中段真章节串（每章极短）也可能
@@ -172,7 +172,7 @@ let run = j - i
 // 呼应不是目录）才抑制。
 let titles = Array(lines[i..<j])
 if run >= tocRunThreshold, Set(titles).count == run,!sawBody {
-for k in i..<j { kinds[k] =.body}
+for k in i..<j { kinds[k] = .body}
 // 目录行前插入标记由调用方无法改 lines：借首行
 // 仍为正文段落，章名走默认「正文」；为让目录可辨，
 // 把首行改判 special 标题「目录」语义——但 lines
@@ -190,7 +190,7 @@ i = j
 static func suppressNumericNoise(lines: [String], kinds: inout [LineKind]) {
 var numericIndices: [Int] = []
 var realTitles = 0
-for (i, line) in lines.enumerated() where kinds[i]!=.body {
+for (i, line) in lines.enumerated() where kinds[i] != .body {
 let stripped = line.trimmingCharacters(
 in: CharacterSet(charactersIn: "《》〈〉「」『』()（）*★☆◆◇■□·—-=~# 　"))
 if stripped.first?.isNumber == true,
@@ -201,9 +201,9 @@ realTitles += 1
 }
 }
 guard!numericIndices.isEmpty else { return}
-let bodyCount = kinds.filter { $0 ==.body}.count
+let bodyCount = kinds.filter { $0 == .body}.count
 if realTitles > 0 || numericIndices.count > bodyCount * 2 {
-for i in numericIndices { kinds[i] =.body}
+for i in numericIndices { kinds[i] = .body}
 }
 }
 
@@ -225,7 +225,7 @@ guard!current.isEmpty else { return}
 let n = chapters.count + 1
 chapters.append(Chapter(
 index: chapters.count,
-title: n == 1? (firstTitle?? "第1部分"): "第\(n)部分",
+title: n == 1 ? (firstTitle ?? "第1部分") : "第\(n)部分",
 paragraphs: current))
 current = []
 chars = 0
@@ -249,6 +249,6 @@ s = s.trimmingCharacters(in: decoSet)
 // 连续空白压成单空格
 while s.contains(" ") { s = s.replacingOccurrences(of: " ", with: " ")}
 s = s.replacingOccurrences(of: "　", with: " ")
-return s.isEmpty? line: s
+return s.isEmpty ? line : s
 }
 }

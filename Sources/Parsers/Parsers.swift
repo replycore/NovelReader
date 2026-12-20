@@ -116,10 +116,10 @@ enum InlineImageExtractor {
                                    range: NSRange(location: 0, length: ns.length)) {
                 let tag = ns.substring(with: m.range)
                 let source = TextCleaner.firstMatch(
-                    "recindex\\s*=\\s*[\\"']([^\\"']+)[\\"']", in: tag)
+                    #"recindex\s*=\s*["']([^"']+)["']"#, in: tag)
                     .map { "recindex:\($0)" }
                     ?? TextCleaner.firstMatch(
-                        "(?:src|xlink:href|href)\\s*=\\s*[\\"']([^\\"']+)[\\"']", in: tag)
+                        #"(?:src|xlink:href|href)\s*=\s*["']([^"']+)["']"#, in: tag)
                 out += ns.substring(with: NSRange(
                     location: last, length: m.range.location - last))
                 if let source, !source.isEmpty {
