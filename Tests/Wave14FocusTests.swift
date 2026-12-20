@@ -120,9 +120,9 @@ ReaderSettings.self, from: Data("{}".utf8))
 XCTAssertEqual(old.headerAlignment,.leading)
 XCTAssertEqual(old.footerAlignment,.trailing)
 var custom = ReaderSettings()
-custom.leftTapAction =.none
-custom.progressStyle =.ring
-custom.headerContent =.bookAndChapter
+custom.leftTapAction = .none
+custom.progressStyle = .ring
+custom.headerContent = .bookAndChapter
 let round = try JSONDecoder().decode(
 ReaderSettings.self, from: JSONEncoder().encode(custom))
 XCTAssertEqual(round, custom)
