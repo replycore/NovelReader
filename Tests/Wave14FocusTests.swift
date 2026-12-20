@@ -10,14 +10,14 @@ final class Wave14FocusTests: XCTestCase {
 func testClassifyChapterVariants() {
 for title in ["第一章 桥洞", "第12章", "第一百零三回 风波",
 "第3节", "第五话", "第2幕", "Chapter 7 The Bridge",
-"chapter 12", "决战", "《第九章》",
+"chapter 12", "第八章 决战", "《第九章》",
 "★第十章★", "001", "12、钟声", "3. 雾桥"] {
 XCTAssertEqual(TXTChapterSplitter.classify(title),.chapter, title)
 }
 }
 
 func testClassifyVolumeAndSpecial() {
-for title in ["第一卷 青桥", "第二篇", "卷三", "第4集", ""] {
+for title in ["第一卷 青桥", "第二篇", "卷三", "第4集", "第3部"] {
 XCTAssertEqual(TXTChapterSplitter.classify(title),.volume, title)
 }
 for title in ["序章", "楔子", "引子", "前言", "后记", "尾声",
@@ -103,7 +103,7 @@ XCTAssertEqual(chapters[0].title, "正文")
 }
 
 func testCleanTitleStripsDecoration() {
-XCTAssertEqual(TXTChapterSplitter.cleanTitle("决战"), "第八章决战")
+XCTAssertEqual(TXTChapterSplitter.cleanTitle("★第八章决战★"), "第八章决战")
 XCTAssertEqual(TXTChapterSplitter.cleanTitle("★第十章★"), "第十章")
 }
 

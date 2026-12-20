@@ -121,7 +121,7 @@ enum WiFiHTTP {
 
     /// 上传文件名清洗：只取基名，拒绝路径穿越与隐藏文件。
     static func sanitizedFilename(_ raw: String) -> String? {
-        let base = (raw as NSString).lastPathComponent
+        let base = (raw.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !base.isEmpty, !base.hasPrefix("."),
               !base.contains("/"), !base.contains("\\") else { return nil }
