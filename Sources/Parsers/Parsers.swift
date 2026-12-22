@@ -13,7 +13,7 @@ enum BookParser {
     static func parse(url: URL, workDir: URL,
                       fallbackTitle: String? = nil) throws -> ParsedBook {
         let ext = url.pathExtension.lowercased()
-        let fb = normalizedTitle(fallbackTitle) ?? fallbackTitle(url)
+        let fb = normalizedTitle(fallbackTitle) ?? BookParser.fallbackTitle(url)
         var parsed: ParsedBook
         switch ext {
         case "txt": parsed = try TXTParser.parse(url: url, fallbackTitle: fb)
