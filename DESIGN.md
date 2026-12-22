@@ -1916,3 +1916,40 @@ animated:false 传 [front, back] 必崩（进仿真模式即崩）。
 仅此两处。Wave37 单测 2 项，总计 336。
 真机清单：仿真模式打开不崩、左右卷页背面透字、跨章卷、
 朗读跟随跳页不崩。
+
+## D-76 黄底红禁止符号占位图修复 + 悬浮面板/设置密度（0.10.2 (9)）
+
+0.10.1(8) 真机：阅读正文整屏黄色底+巨大红色禁止符号，
+无正文（顶栏/缓存条/底栏正常，朗读正常）。定案：这不是
+应用元素，是系统占位图——SwiftUI drawingGroup/
+ImageRenderer 栅格化画不了 UIKit 承载视图，在其位置画
+黄方块+红禁止符号。pageLayer 挂了
+.drawingGroup(opaque: isPageAnimating)（D-68 覆盖/淡入
+性能优化），opaque:false 照样栅格化；正文层含卷页
+UIPageViewController（UIViewControllerRepresentable）、
+选字 UITextView、ScrollView，整层被一张占位图替代
+（截图像素 #FFCC00/#FF383B 系统黄/红，单符号居中
+整屏，与整层单占位一致；全仓无 nosign/黄底红圈元素）。
+修：移除 drawingGroup，覆盖/淡入靠图层 transform/
+opacity 合成。同类扫：全仓 drawingGroup 仅此一处，
+ImageRenderer 无（UIGraphicsImageRenderer 画位图无关）。
+
+并入 srv 追加三项：
+- 悬浮面板展开后点外部自动收起：透明捕获层垫球/面板
+  之下盖正文与菜单栏，首点只收起不误触翻页/菜单，
+  面板内控件照常可点，拖球不受影响。
+- 面板紧凑：原 ScrollView frame(maxHeight:340) 贪满
+  上限恒 340 高大片空白；改内容实测高
+  （ReaderLayoutPolicy.ballPanelHeight 纯逻辑封顶，
+  横屏超上限才滚动），间距 10→6、内边距 12→10、
+  按钮行距 18→14。
+- 设置密度：denseSettingsForm 行高 34→30、行内边距
+  上下 4→2、Section 间距 compact→8、顶部边距 6→4；
+  Aa/TTS/设置/规则/音色共用，不删设置。
+
+验证：Wave38 单测 3 项（面板高随内容/横屏封顶/未测
+用封顶），总计 339。
+真机清单：仿真卷页正文正常显示卷动背面透字；覆盖/
+淡入翻页正文正常；选字长按菜单正常；悬浮面板展开
+点外部收起、面板高度贴内容无大空白；设置页同屏
+可见项变多。

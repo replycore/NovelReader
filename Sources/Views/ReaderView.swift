@@ -201,9 +201,13 @@ struct ReaderView: View {
                     // 固定层级（D-37）：正文 0、动画中新页 1、
                     // 页眉页脚与菜单栏 2、亮度遮罩 3、Aa 面板 4
                     .zIndex(Double(pageToken))
-                    // 覆盖/淡入动画期整页栅格化（D-68）：只动 transform/
-                    // opacity，不逐帧重绘整章文本
-                    .drawingGroup(opaque: isPageAnimating)
+                    // 不用 drawingGroup 栅格化（D-76 真机定案）：
+                    // drawingGroup/ImageRenderer 画不了 UIKit 承载
+                    // 视图（卷页 UIPageViewController、选字
+                    // UITextView、ScrollView），整层被系统黄底红
+                    // 禁止符号占位图替代，正文全没；且 opaque:false
+                    // 照样栅格化，常驻占位。覆盖/淡入只动
+                    // transform/opacity，靠图层合成即可。
                     // 页眉页脚常驻占位（D-65）；菜单栏纯 overlay
                     // 浮在正文上，显隐不改变正文布局，不闪不重排
                     .safeAreaInset(edge: .top, spacing: 0) {
@@ -1446,7 +1450,21 @@ struct ReaderView: View {
         let total = max(ttsPlayer.sentences.count, 1)
         let fraction = Double(max(ttsPlayer.currentSentenceIndex + 1, 0))
             / Double(total)
-        return VStack(alignment: .trailing, spacing: 8) {
+        return ZStack {
+            // 展开后点外部收起（D-76）：透明捕获层垫在球/
+            // 面板之下、盖住正文与菜单栏，首点只收起不误触
+            // 翻页/菜单；面板内控件在上层照常可点
+            if ballExpanded {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.3,
+                                              dampingFraction: 0.85)) {
+                            ballExpanded = false
+                        }
+                    }
+            }
+        VStack(alignment: .trailing, spacing: 6) {
             if ballExpanded { ballPanel }
             ZStack {
                 Circle().fill(displaySettings.effectiveBackground.opacity(0.92))
@@ -1494,17 +1512,22 @@ struct ReaderView: View {
                alignment: .bottomTrailing)
         .offset(x: ballOffset.width + ballDragOffset.width,
                 y: ballOffset.height + ballDragOffset.height)
+        }
     }
 
+    /// 面板内容实测高（D-76 紧凑）：ScrollView 给 maxHeight
+    /// 会贪满上限，面板恒 340 高大片空白；按内容高收，
+    /// 横屏超上限才滚动
+    @State private var ballPanelContentHeight: CGFloat = 0
     private var ballPanel: some View {
         // 面板加收藏音色/定时后变高（D-74）：横屏可滚动，
         // 高度按屏高封顶（与 ballBottomPadding 同口径，
         // ballPanelMaxHeight），不顶出屏
         ScrollView(showsIndicators: false) {
-        VStack(spacing: 10) {
+        VStack(spacing: 6) {
             Text("第 \(max(ttsPlayer.currentSentenceIndex + 1, 1))/\(ttsPlayer.sentences.count) 句 · 已缓存 \(ttsPlayer.cacheProgress.cachedSentences)/\(ttsPlayer.cacheProgress.plannedSentences) 句")
                 .font(.caption2).monospacedDigit()
-            HStack(spacing: 18) {
+            HStack(spacing: 14) {
                 ballButton("上一句", icon: "backward.fill") {
                     ttsPlayer.jumpToSentence(ttsPlayer.currentSentenceIndex - 1)
                 }
@@ -1555,9 +1578,18 @@ struct ReaderView: View {
             ballFavoriteVoices
             ballSleepTimer
         }
-        .padding(12)
+        .padding(10)
+        .background(GeometryReader { geo in
+            Color.clear.onAppear {
+                ballPanelContentHeight = geo.size.height
+            }
+            .onChange(of: geo.size.height) { _, h in
+                ballPanelContentHeight = h
+            }
+        })
         }
-        .frame(maxHeight: ReaderLayoutPolicy.ballPanelMaxHeight(
+        .frame(height: ReaderLayoutPolicy.ballPanelHeight(
+            contentHeight: ballPanelContentHeight,
             viewHeight: viewHeight))
         .foregroundStyle(displaySettings.effectiveText)
         .background(displaySettings.effectiveBackground.opacity(0.95),

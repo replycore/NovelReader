@@ -141,6 +141,16 @@ enum ReaderLayoutPolicy {
         return min(ballPanelHeight, max(0, available))
     }
 
+    /// 面板渲染高（D-76 紧凑）：按内容实测高，封顶
+    /// ballPanelMaxHeight；实测未到（0）先用封顶，
+    /// 测到后收紧，不恒占 340 空高
+    static func ballPanelHeight(contentHeight: CGFloat,
+                                viewHeight: CGFloat) -> CGFloat {
+        let cap = ballPanelMaxHeight(viewHeight: viewHeight)
+        guard contentHeight > 0 else { return cap }
+        return min(contentHeight, cap)
+    }
+
     static func ballBottomPadding(viewHeight: CGFloat,
                                   expanded: Bool) -> CGFloat {
         guard expanded else { return ballDefaultBottomPadding }
