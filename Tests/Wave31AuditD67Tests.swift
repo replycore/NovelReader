@@ -12,14 +12,20 @@ final class Wave31AuditD67Tests: XCTestCase {
             viewHeight: 800, expanded: true), 110)
         XCTAssertEqual(ReaderLayoutPolicy.ballBottomPadding(
             viewHeight: 350, expanded: false), 110)
-        // 横屏约 350 高展开：面板+球+底距不超屏高，
-        // 关闭钮留在屏内可达
+        // 横屏约 350 高展开：面板有效高度按屏高封顶（自然高
+        // 340 本身+球就超屏），面板+球+底距不超屏高，
+        // 关闭钮留在屏内可达；竖屏面板保持自然高
+        XCTAssertEqual(ReaderLayoutPolicy.ballPanelMaxHeight(
+            viewHeight: 800), ReaderLayoutPolicy.ballPanelHeight)
+        XCTAssertLessThan(ReaderLayoutPolicy.ballPanelMaxHeight(
+            viewHeight: 350), ReaderLayoutPolicy.ballPanelHeight)
         let pad = ReaderLayoutPolicy.ballBottomPadding(
             viewHeight: 350, expanded: true)
         XCTAssertLessThan(pad, 110)
         XCTAssertLessThanOrEqual(
             pad + ReaderLayoutPolicy.ballDiameter + 8
-                + ReaderLayoutPolicy.ballPanelHeight, 350)
+                + ReaderLayoutPolicy.ballPanelMaxHeight(
+                    viewHeight: 350), 350)
         // 极矮屏底距不为负
         XCTAssertEqual(ReaderLayoutPolicy.ballBottomPadding(
             viewHeight: 200, expanded: true), 16)

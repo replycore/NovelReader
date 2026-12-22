@@ -239,9 +239,15 @@ final class Wave8NRSTests: XCTestCase {
         var b = a
         b.handles[0].params["voiceName"] = .string("zh-CN-YunxiNeural")
         XCTAssertNotEqual(a.fingerprint, b.fingerprint)
-        // Codable 往返不丢字段（沙盒持久化）
+        // Codable 往返不丢字段（沙盒持久化）：落盘统一自有
+        // 格式（D-62），%@ 转 {{text}} 是既定规格，往返后
+        // 期望转换后形态、其余字段全等；指纹归一占位语法，
+        // 往返前后相同（重启不换缓存键）
         let restored = try JSONDecoder().decode(
             NRSConfig.self, from: JSONEncoder().encode(a))
-        XCTAssertEqual(restored, a)
+        var expected = a
+        expected.handles[0].params["text"] = .string("{{text}}")
+        XCTAssertEqual(restored, expected)
+        XCTAssertEqual(restored.fingerprint, a.fingerprint)
     }
 }

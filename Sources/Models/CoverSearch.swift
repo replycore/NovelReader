@@ -1,5 +1,29 @@
 import Foundation
 
+/// 严格 query 编码：URLComponents.queryItems 的 setter 不编码
+/// +（query 合法字符），但服务端按 form 语义把 + 解成空格，
+/// rate=+10% / 书名含 + 都会被改义。参数拼接一律走这里：
+/// 只留 RFC 3986 unreserved，其余百分号编码（+→%2B）。
+extension URLComponents {
+    static func strictQueryEncode(_ value: String) -> String {
+        // 不能用 CharacterSet.alphanumerics：含中文等 Unicode
+        // 字母不编码，塞进 percentEncodedQuery 会成非法 URL
+        let allowed = CharacterSet(charactersIn:
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            + "abcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return value.addingPercentEncoding(
+            withAllowedCharacters: allowed) ?? value
+    }
+
+    mutating func setStrictQueryItems(_ items: [URLQueryItem]) {
+        percentEncodedQueryItems = items.map {
+            URLQueryItem(
+                name: Self.strictQueryEncode($0.name),
+                value: $0.value.map(Self.strictQueryEncode))
+        }
+    }
+}
+
 /// 网络封面搜索结果（D-58）：缩略图网格点选，下载原图作封面。
 struct CoverSearchResult: Identifiable, Equatable {
     var id: String
@@ -125,11 +149,11 @@ enum CoverSearchService {
     static func bingURL(query: String) -> URL? {
         var components = URLComponents(
             string: "https://www.bing.com/images/search")
-        components?.queryItems = [
+        components?.setStrictQueryItems([
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "form", value: "HDRSC2"),
             URLQueryItem(name: "count", value: "35"),
-        ]
+        ])
         return components?.url
     }
 
@@ -184,11 +208,11 @@ enum CoverSearchService {
     static func so360URL(query: String) -> URL? {
         var components = URLComponents(
             string: "https://image.so.com/j")
-        components?.queryItems = [
+        components?.setStrictQueryItems([
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "src", value: "srp"),
             URLQueryItem(name: "pn", value: "1"),
-        ]
+        ])
         return components?.url
     }
 
@@ -243,13 +267,13 @@ enum CoverSearchService {
     static func openverseURL(query: String) -> URL? {
         var components = URLComponents(
             string: "https://api.openverse.org/v1/images/")
-        components?.queryItems = [
+        components?.setStrictQueryItems([
             URLQueryItem(name: "q", value: query),
             // 匿名上限 20，超了返回 401（D-59 定案）
             URLQueryItem(name: "page_size", value: "20"),
             URLQueryItem(name: "fields",
                          value: "id,title,url,thumbnail"),
-        ]
+        ])
         return components?.url
     }
 
@@ -292,7 +316,7 @@ enum CoverSearchService {
     static func commonsURL(query: String) -> URL? {
         var components = URLComponents(
             string: "https://commons.wikimedia.org/w/api.php")
-        components?.queryItems = [
+        components?.setStrictQueryItems([
             URLQueryItem(name: "action", value: "query"),
             URLQueryItem(name: "format", value: "json"),
             URLQueryItem(name: "generator", value: "search"),
@@ -303,7 +327,7 @@ enum CoverSearchService {
             URLQueryItem(name: "prop", value: "imageinfo"),
             URLQueryItem(name: "iiprop", value: "url|mime"),
             URLQueryItem(name: "iiurlwidth", value: "300"),
-        ]
+        ])
         return components?.url
     }
 

@@ -79,6 +79,12 @@ final class Wave22CoverSearchTests: XCTestCase {
         XCTAssertTrue(url?.absoluteString.contains("api.openverse.org")
                       == true)
         XCTAssertFalse(url?.absoluteString.contains(" ") == true)
+        // + 必须 %2B：queryItems setter 不编码 +，服务端会
+        // 把书名里的 + 解成空格（与 NRS rate 同类）
+        let plus = CoverSearchService.bingURL(query: "C++ 入门")
+        XCTAssertTrue(plus?.absoluteString
+            .contains("q=C%2B%2B%20") == true,
+            plus?.absoluteString ?? "nil")
         let commons = CoverSearchService.commonsURL(query: "三体")
         XCTAssertTrue(commons?.absoluteString
             .contains("commons.wikimedia.org") == true)

@@ -107,7 +107,8 @@ final class Wave26NRSVoiceListTests: XCTestCase {
         let legacy = #"""
         [{"id":"old1","name":"旧配置","headers":{},
           "handles":[{"isGET":true,"url":"https://tts.example.com/x",
-                      "params":{"text":"%@"},"parser":{},
+                      "params":{"text":"%@","speed":1.5,
+                                "count":2,"vip":true},"parser":{},
                       "headers":{}}]}]
         """#
         let configs = try JSONDecoder().decode(
@@ -115,6 +116,15 @@ final class Wave26NRSVoiceListTests: XCTestCase {
         XCTAssertEqual(configs[0].name, "旧配置")
         XCTAssertEqual(configs[0].voiceList, [])
         XCTAssertNil(configs[0].group)
+        // params 裸值三型保真（合成 Codable 字典形态曾全挂）
+        XCTAssertEqual(configs[0].handles[0].params["text"],
+                       .string("%@"))
+        XCTAssertEqual(configs[0].handles[0].params["speed"],
+                       .number(1.5))
+        XCTAssertEqual(configs[0].handles[0].params["count"],
+                       .number(2))
+        XCTAssertEqual(configs[0].handles[0].params["vip"],
+                       .bool(true))
     }
 
     func testSettingsVoiceSelectionPersistenceAndOldJSON() throws {

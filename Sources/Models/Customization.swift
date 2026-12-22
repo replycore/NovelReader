@@ -116,20 +116,39 @@ enum FooterProgressDedup {
 }
 
 /// 阅读布局策略（D-67 审计 D-65/D-66）：悬浮球底距与
-/// 偏移夹取的纯逻辑。横屏高约 350pt，展开面板（约 340，D-74 加收藏/定时后可滚动封顶）
-/// + 球（52）+ 默认底距 110 会顶出屏幕上沿、关闭钮
-/// 不可达，展开时按屏高收底距；旋转后旧偏移可能把球
-/// 带出屏外，尺寸变化时重新夹取。
+/// 偏移夹取的纯逻辑。横屏高约 350pt，展开面板（自然高
+/// 约 340，D-74 加收藏/定时后）+ 球（52）+ 默认底距 110
+/// 会顶出屏幕上沿、关闭钮不可达。只收底距不够：340+52+8
+/// 本身就超横屏高（run 26 定案 416>350），面板有效高度
+/// 必须按屏高封顶（可滚动），底距再按有效高度收；
+/// 旋转后旧偏移可能把球带出屏外，尺寸变化时重新夹取。
 enum ReaderLayoutPolicy {
     static let ballDiameter: CGFloat = 52
+    /// 面板自然高估算（竖屏封顶值）
     static let ballPanelHeight: CGFloat = 340
     static let ballDefaultBottomPadding: CGFloat = 110
+    /// 展开时面板与球间距 / 面板距屏顶最小留白
+    static let ballPanelSpacing: CGFloat = 8
+    static let ballPanelTopMargin: CGFloat = 8
+    static let ballMinBottomPadding: CGFloat = 16
+
+    /// 面板实际渲染高度上限：屏高扣最小底距、球、间距、
+    /// 顶留白后与自然高取小。ReaderView 的 frame maxHeight
+    /// 必须用这个值，与底距同口径才不顶出屏。
+    static func ballPanelMaxHeight(viewHeight: CGFloat) -> CGFloat {
+        let available = viewHeight - ballMinBottomPadding
+            - ballDiameter - ballPanelSpacing - ballPanelTopMargin
+        return min(ballPanelHeight, max(0, available))
+    }
 
     static func ballBottomPadding(viewHeight: CGFloat,
                                   expanded: Bool) -> CGFloat {
         guard expanded else { return ballDefaultBottomPadding }
-        let fit = viewHeight - 8 - ballDiameter - 8 - ballPanelHeight
-        return min(ballDefaultBottomPadding, max(16, fit))
+        let fit = viewHeight - ballPanelTopMargin - ballDiameter
+            - ballPanelSpacing
+            - ballPanelMaxHeight(viewHeight: viewHeight)
+        return min(ballDefaultBottomPadding,
+                   max(ballMinBottomPadding, fit))
     }
 
     static func clampedBallOffset(_ offset: CGSize,

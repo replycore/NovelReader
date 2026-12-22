@@ -1498,7 +1498,8 @@ struct ReaderView: View {
 
     private var ballPanel: some View {
         // 面板加收藏音色/定时后变高（D-74）：横屏可滚动，
-        // 高度封顶不顶出屏（ballPanelHeight 同步估算）
+        // 高度按屏高封顶（与 ballBottomPadding 同口径，
+        // ballPanelMaxHeight），不顶出屏
         ScrollView(showsIndicators: false) {
         VStack(spacing: 10) {
             Text("第 \(max(ttsPlayer.currentSentenceIndex + 1, 1))/\(ttsPlayer.sentences.count) 句 · 已缓存 \(ttsPlayer.cacheProgress.cachedSentences)/\(ttsPlayer.cacheProgress.plannedSentences) 句")
@@ -1556,7 +1557,8 @@ struct ReaderView: View {
         }
         .padding(12)
         }
-        .frame(maxHeight: max(220, viewHeight - 170))
+        .frame(maxHeight: ReaderLayoutPolicy.ballPanelMaxHeight(
+            viewHeight: viewHeight))
         .foregroundStyle(displaySettings.effectiveText)
         .background(displaySettings.effectiveBackground.opacity(0.95),
                     in: RoundedRectangle(cornerRadius: 16))

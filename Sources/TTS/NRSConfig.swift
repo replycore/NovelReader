@@ -17,6 +17,52 @@ enum NRSValue: Codable, Equatable {
     case number(Double)
     case bool(Bool)
 
+    // 裸值编解码（"text":"{{text}}" / "speed":1.5 / "vip":true），
+    // 与自有格式手写 JSON、旧版落盘 params 的形态一致。合成
+    // Codable 会编成 {"string":{"_0":…}} 字典，裸字符串解码
+    // typeMismatch（旧落盘/混合数组自有项全挂，run 26 定案）；
+    // 已落盘的字典形态仍兼容解码，不丢已存配置。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else {
+            let legacy = try container.decode(LegacyForm.self)
+            if let value = legacy.string {
+                self = .string(value._0)
+            } else if let value = legacy.number {
+                self = .number(value._0)
+            } else if let value = legacy.bool {
+                self = .bool(value._0)
+            } else {
+                throw DecodingError.dataCorruptedError(
+                    in: container,
+                    debugDescription: "params 值不是字符串/数字/布尔")
+            }
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .string(let value): try container.encode(value)
+        case .number(let value): try container.encode(value)
+        case .bool(let value): try container.encode(value)
+        }
+    }
+
+    /// 合成 Codable 时期的落盘形态 {"string":{"_0":…}} 等
+    private struct LegacyBox<T: Decodable>: Decodable { var _0: T }
+    private struct LegacyForm: Decodable {
+        var string: LegacyBox<String>?
+        var number: LegacyBox<Double>?
+        var bool: LegacyBox<Bool>?
+    }
+
     var stringValue: String {
         switch self {
         case .string(let s): return s
@@ -288,9 +334,28 @@ struct NRSConfig: Codable, Equatable, Identifiable {
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
+        // 占位先归一自有语法再哈希：导入时 %@/@json: 与落盘
+        // 再读回的 {{text}}/{{voice}} 语义相同，指纹须相同，
+        // 否则重启一次缓存键全换、旧音全失效
+        let normalizedHandles = handles.map { handle in
+            var copy = handle
+            copy.url = Self.ownPlaceholderSyntax(handle.url)
+            copy.params = handle.params.mapValues { value in
+                if case .string(let text) = value {
+                    return .string(Self.ownPlaceholderSyntax(text))
+                }
+                return value
+            }
+            copy.headers = handle.headers
+                .mapValues(Self.ownPlaceholderSyntax)
+            copy.bodyTemplate = handle.bodyTemplate
+                .map(Self.ownPlaceholderSyntax)
+            return copy
+        }
         let data = (try? encoder.encode(AudioRelevant(
-            loginUrl: loginUrl, headers: headers,
-            handles: handles))) ?? Data()
+            loginUrl: loginUrl,
+            headers: headers.mapValues(Self.ownPlaceholderSyntax),
+            handles: normalizedHandles))) ?? Data()
         return "nrs:" + SHA256.hash(data: data)
             .map { String(format: "%02x", $0) }.joined()
     }
@@ -793,16 +858,33 @@ enum NRSExecutor {
         headers = headers.mapValues { substitute($0, text: text, variables: variables) }
 
         // URL 中 %@ 与变量先占位替换再整体校验；占位文本含中文/空格
-        // 需百分号编码，故替换时用编码后的文本
-        let encodedText = text.addingPercentEncoding(
-            withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+"))) ?? text
+        // 需百分号编码，故替换时用严格编码后的文本（urlQueryAllowed
+        // 会漏 ?/;/+ 等，文本里的 ? 会拆出新 query）
+        let encodedText = URLComponents.strictQueryEncode(text)
+        // App 设置变量进 URL 同样严格编码（rate 的 +→%2B，
+        // 否则服务端解成空格）；parser 字段变量可能是整段
+        // 链接，原样保留不编码
+        var urlVariables = variables
+        for key in appVariableKeys {
+            if let value = urlVariables[key] {
+                urlVariables[key] =
+                    URLComponents.strictQueryEncode(value)
+            }
+        }
         // 单遍替换（D-64）：编码后文本不被二次扫描
         let urlString = substitute(handle.url, text: encodedText,
-                                   variables: variables)
+                                   variables: urlVariables)
         guard var components = URLComponents(string: urlString),
               components.scheme == "http" || components.scheme == "https",
               components.host != nil else {
             throw NRSExecuteError.badURL(handle.url, step: step)
+        }
+        // URL 模板自带 query 先取下（已百分号解码），拼接时
+        // 严格重编码：模板里的 + 保留字面义不被解成空格，
+        // GET/POST 一致
+        let templateQuery = components.queryItems ?? []
+        if !templateQuery.isEmpty {
+            components.setStrictQueryItems(templateQuery)
         }
 
         let substitutedParams: [(String, NRSValue)] = handle.params
@@ -823,11 +905,17 @@ enum NRSExecutor {
 
         var request: URLRequest
         if handle.isGET {
-            var query = components.queryItems ?? []
+            // 严格编码拼接：queryItems setter 不编码 +，
+            // rate=+10% 会被服务端解成 " 10%"（run 26 定案）
+            var query = templateQuery
             query += substitutedParams.map {
                 URLQueryItem(name: $0.0, value: $0.1.stringValue)
             }
-            components.queryItems = query.isEmpty ? nil : query
+            if query.isEmpty {
+                components.queryItems = nil
+            } else {
+                components.setStrictQueryItems(query)
+            }
             guard let url = components.url else {
                 throw NRSExecuteError.badURL(handle.url, step: step)
             }
@@ -898,9 +986,9 @@ enum NRSExecutor {
     }
 
     private static func formEncode(_ value: String) -> String {
-        var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-._~")
-        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+        // 与 query 同一严格口径（旧 alphanumerics 含中文不编码，
+        // form 体里中文裸奔靠服务端猜编码）
+        URLComponents.strictQueryEncode(value)
     }
 
     enum PlayData {
