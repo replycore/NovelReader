@@ -59,7 +59,14 @@ struct TTSView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        // 表单/呈现/观察分组拆分（CI 类型检查超时预防），
+        // 修饰符顺序与原链一致，行为零变化
+        ttsObservationModifiers(NavigationStack {
+            ttsPresentationModifiers(ttsForm)
+        })
+    }
+
+    private var ttsForm: some View {
             Form {
                 playbackSection
                 engineSection
@@ -85,114 +92,121 @@ struct TTSView: View {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
-            .denseSettingsForm()
-            .navigationTitle("听书朗读")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-            .sheet(isPresented: $showVoicePicker) {
-                VoicePickerView(target: .narration).appAppearance()
-            }
-            .sheet(isPresented: $showDialogueVoicePicker) {
-                VoicePickerView(target: .dialogue).appAppearance()
-            }
-            .fileImporter(isPresented: $showNRSImporter,
-                          allowedContentTypes: Self.nrsImportTypes) { result in
-                importNRSFile(result)
-            }
-            .sheet(isPresented: $showNRSPaste) {
-                nrsPasteSheet.appAppearance()
-            }
-            .sheet(item: $editorTarget) { target in
-                NRSConfigEditorView(config: target.config).appAppearance()
-            }
-            .sheet(isPresented: $showNRSLink) {
-                nrsLinkSheet.appAppearance()
-            }
-            .fileExporter(isPresented: $showNRSExporter,
-                          document: nrsExportDocument,
-                          contentType: .json,
-                          defaultFilename: "听书配置.json") { result in
-                if case .failure(let error) = result {
-                    nrsMessage = "导出失败：\(error.localizedDescription)"
-                }
-            }
-            .alert("听书配置", isPresented: Binding(
-                get: { nrsMessage != nil },
-                set: { if !$0 { nrsMessage = nil } })) {
-                Button("好", role: .cancel) {}
-            } message: {
-                Text(nrsMessage ?? "")
-            }
-            .alert("输入 .itts 口令", isPresented: Binding(
-                get: { pendingITTS != nil },
-                set: { if !$0 { pendingITTS = nil; ittsPasswordDraft = "" } })) {
-                SecureField("口令", text: $ittsPasswordDraft)
-                Button("导入") { importPendingITTS() }
-                Button("取消", role: .cancel) {
-                    pendingITTS = nil
-                    ittsPasswordDraft = ""
-                    ittsPasswordHint = nil
-                }
-            } message: {
-                Text(ittsPasswordHint
-                     ?? "此听书配置已加密，输入导出时设置的口令。口令只用于本次解密，不保存。")
-            }
-            .sheet(item: $editingRule) { rule in
-                RuleEditView(rule: rule) { updated in
-                    if let i = store.filterRules.firstIndex(where: { $0.id == updated.id }) {
-                        store.filterRules[i] = updated
+    }
+
+    private func ttsPresentationModifiers<Content: View>(_ content: Content) -> some View {
+        content
+                .denseSettingsForm()
+                .navigationTitle("听书朗读")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { dismiss() }
                     }
-                }.appAppearance()
+                }
+                .sheet(isPresented: $showVoicePicker) {
+                    VoicePickerView(target: .narration).appAppearance()
+                }
+                .sheet(isPresented: $showDialogueVoicePicker) {
+                    VoicePickerView(target: .dialogue).appAppearance()
+                }
+                .fileImporter(isPresented: $showNRSImporter,
+                              allowedContentTypes: Self.nrsImportTypes) { result in
+                    importNRSFile(result)
+                }
+                .sheet(isPresented: $showNRSPaste) {
+                    nrsPasteSheet.appAppearance()
+                }
+                .sheet(item: $editorTarget) { target in
+                    NRSConfigEditorView(config: target.config).appAppearance()
+                }
+                .sheet(isPresented: $showNRSLink) {
+                    nrsLinkSheet.appAppearance()
+                }
+                .fileExporter(isPresented: $showNRSExporter,
+                              document: nrsExportDocument,
+                              contentType: .json,
+                              defaultFilename: "听书配置.json") { result in
+                    if case .failure(let error) = result {
+                        nrsMessage = "导出失败：\(error.localizedDescription)"
+                    }
+                }
+                .alert("听书配置", isPresented: Binding(
+                    get: { nrsMessage != nil },
+                    set: { if !$0 { nrsMessage = nil } })) {
+                    Button("好", role: .cancel) {}
+                } message: {
+                    Text(nrsMessage ?? "")
+                }
+                .alert("输入 .itts 口令", isPresented: Binding(
+                    get: { pendingITTS != nil },
+                    set: { if !$0 { pendingITTS = nil; ittsPasswordDraft = "" } })) {
+                    SecureField("口令", text: $ittsPasswordDraft)
+                    Button("导入") { importPendingITTS() }
+                    Button("取消", role: .cancel) {
+                        pendingITTS = nil
+                        ittsPasswordDraft = ""
+                        ittsPasswordHint = nil
+                    }
+                } message: {
+                    Text(ittsPasswordHint
+                         ?? "此听书配置已加密，输入导出时设置的口令。口令只用于本次解密，不保存。")
+                }
+                .sheet(item: $editingRule) { rule in
+                    RuleEditView(rule: rule) { updated in
+                        if let i = store.filterRules.firstIndex(where: { $0.id == updated.id }) {
+                            store.filterRules[i] = updated
+                        }
+                    }.appAppearance()
+                }
+    }
+
+    private func ttsObservationModifiers<Content: View>(_ content: Content) -> some View {
+        content
+            .confirmationDialog("恢复默认朗读设置？", isPresented: $showResetConfirm,
+                                titleVisibility: .visible) {
+                Button("恢复默认", role: .destructive) {
+                    store.ttsSettings.resetToDefaultsKeepingVoice()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("密钥与关键词过滤规则不会动。")
             }
-        }
-        .confirmationDialog("恢复默认朗读设置？", isPresented: $showResetConfirm,
-                            titleVisibility: .visible) {
-            Button("恢复默认", role: .destructive) {
-                store.ttsSettings.resetToDefaultsKeepingVoice()
+            .presentationDetents([.large])
+            .onChange(of: store.ttsSettings) { oldValue, newValue in
+                // 音色/语速/音调/区域/引擎变更失效已缓存音频；缓存字符数变更按新目标补齐
+                ttsPlayer.updateSettings(newValue, nrsConfig: store.selectedNRSConfig)
+                // 换音色/区域/自定义名后已选风格不在支持表则自动清（审计 M2）
+                if (oldValue.effectiveVoice != newValue.effectiveVoice
+                    || oldValue.region != newValue.region),
+                   !newValue.azureStyle.isEmpty,
+                   let voice = AzureVoiceService.cached(region: newValue.region)?
+                       .first(where: { $0.shortName == newValue.effectiveVoice }),
+                   !voice.styleList.contains(newValue.azureStyle) {
+                    store.ttsSettings.azureStyle = ""
+                    voiceMessage = "当前音色不支持原情感风格，已恢复默认"
+                }
             }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("密钥与关键词过滤规则不会动。")
-        }
-        .presentationDetents([.large])
-        .onChange(of: store.ttsSettings) { oldValue, newValue in
-            // 音色/语速/音调/区域/引擎变更失效已缓存音频；缓存字符数变更按新目标补齐
-            ttsPlayer.updateSettings(newValue, nrsConfig: store.selectedNRSConfig)
-            // 换音色/区域/自定义名后已选风格不在支持表则自动清（审计 M2）
-            if (oldValue.effectiveVoice != newValue.effectiveVoice
-                || oldValue.region != newValue.region),
-               !newValue.azureStyle.isEmpty,
-               let voice = AzureVoiceService.cached(region: newValue.region)?
-                   .first(where: { $0.shortName == newValue.effectiveVoice }),
-               !voice.styleList.contains(newValue.azureStyle) {
-                store.ttsSettings.azureStyle = ""
-                voiceMessage = "当前音色不支持原情感风格，已恢复默认"
+            .onChange(of: store.nrsConfigs) { _, _ in
+                // 配置内容被同 ID 导入覆盖时，指纹变化失效已缓存音频
+                ttsPlayer.updateSettings(store.ttsSettings,
+                                         nrsConfig: store.selectedNRSConfig)
             }
-        }
-        .onChange(of: store.nrsConfigs) { _, _ in
-            // 配置内容被同 ID 导入覆盖时，指纹变化失效已缓存音频
-            ttsPlayer.updateSettings(store.ttsSettings,
-                                     nrsConfig: store.selectedNRSConfig)
-        }
-        .onChange(of: store.filterRules) { _, _ in
-            ttsPlayer.invalidateCache()
-        }
-        .onChange(of: store.ttsSettings.audioCacheDays) { _, days in
-            // 保留天数变更立即按新天数清理（0 = 清全部）
-            TTSAudioCache.prune(
-                days: days, maxMB: store.ttsSettings.audioCacheMaxMB)
-            audioCacheStats = TTSAudioCache.stats()
-        }
-        .onChange(of: store.ttsSettings.audioCacheMaxMB) { _, maxMB in
-            // 容量上限变更立即按 LRU 淘汰到上限内（D-52）
-            TTSAudioCache.enforceCapacity(maxMB: maxMB)
-            audioCacheStats = TTSAudioCache.stats()
-        }
-        .onAppear { audioCacheStats = TTSAudioCache.stats() }
+            .onChange(of: store.filterRules) { _, _ in
+                ttsPlayer.invalidateCache()
+            }
+            .onChange(of: store.ttsSettings.audioCacheDays) { _, days in
+                // 保留天数变更立即按新天数清理（0 = 清全部）
+                TTSAudioCache.prune(
+                    days: days, maxMB: store.ttsSettings.audioCacheMaxMB)
+                audioCacheStats = TTSAudioCache.stats()
+            }
+            .onChange(of: store.ttsSettings.audioCacheMaxMB) { _, maxMB in
+                // 容量上限变更立即按 LRU 淘汰到上限内（D-52）
+                TTSAudioCache.enforceCapacity(maxMB: maxMB)
+                audioCacheStats = TTSAudioCache.stats()
+            }
+            .onAppear { audioCacheStats = TTSAudioCache.stats() }
     }
 
     // MARK: - 播放
@@ -302,102 +316,117 @@ struct TTSView: View {
                     }
                 }
             }
-            Button {
-                showNRSImporter = true
-            } label: {
-                Label("导入听书配置（.nrs/.itts）", systemImage: "square.and.arrow.down")
-            }
-            Button {
-                showNRSPaste = true
-            } label: {
-                Label("粘贴配置 JSON 导入", systemImage: "doc.on.clipboard")
-            }
-            Button {
-                editorTarget = EditorTarget(config: nil)
-            } label: {
-                Label("新建配置（UI）", systemImage: "slider.horizontal.3")
-            }
-            Button {
-                showNRSLink = true
-            } label: {
-                Label("从导入链接添加", systemImage: "link")
-            }
-            Text("已有配置左滑可编辑。导入链接支持爱阅记 iReadNote://、阅读 legado:// 一键导入链接与配置直链（如 tts.yfi.moe 生成的链接）。")
-                .font(.caption2).foregroundStyle(.secondary)
-            Text("兼容爱阅记在线语音库配置（.nrs JSON / .itts 加密包，加密包导入时输口令）：导入后点选为当前引擎，过滤/停顿/提前缓存照常生效；语速音调由配置自身参数决定。")
-                .font(.caption2).foregroundStyle(.secondary)
-            if store.ttsSettings.engine == .nrs,
-               let config = store.selectedNRSConfig,
-               !config.voiceList.isEmpty {
-                // 导入配置音色列表（D-74）：点选+星标收藏，
-                // 收藏后悬浮球面板可快捷切换
-                ForEach(config.voiceList) { voice in
-                    HStack(spacing: 6) {
-                        Button {
-                            store.ttsSettings
-                                .nrsVoiceByConfigID[config.id] = voice.name
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(voice.display)
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                if config.effectiveVoiceName(
-                                    selected: store.ttsSettings
-                                        .nrsVoiceByConfigID[config.id])
-                                    == voice.name {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(Color.accentColor)
-                                }
+            engineImportRows
+            nrsVoiceListRows
+            nrsEngineRows
+        }
+    }
+
+    @ViewBuilder
+    private var engineImportRows: some View {
+        Button {
+            showNRSImporter = true
+        } label: {
+            Label("导入听书配置（.nrs/.itts）", systemImage: "square.and.arrow.down")
+        }
+        Button {
+            showNRSPaste = true
+        } label: {
+            Label("粘贴配置 JSON 导入", systemImage: "doc.on.clipboard")
+        }
+        Button {
+            editorTarget = EditorTarget(config: nil)
+        } label: {
+            Label("新建配置（UI）", systemImage: "slider.horizontal.3")
+        }
+        Button {
+            showNRSLink = true
+        } label: {
+            Label("从导入链接添加", systemImage: "link")
+        }
+        Text("已有配置左滑可编辑。导入链接支持爱阅记 iReadNote://、阅读 legado:// 一键导入链接与配置直链（如 tts.yfi.moe 生成的链接）。")
+            .font(.caption2).foregroundStyle(.secondary)
+        Text("兼容爱阅记在线语音库配置（.nrs JSON / .itts 加密包，加密包导入时输口令）：导入后点选为当前引擎，过滤/停顿/提前缓存照常生效；语速音调由配置自身参数决定。")
+            .font(.caption2).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private var nrsVoiceListRows: some View {
+        if store.ttsSettings.engine == .nrs,
+           let config = store.selectedNRSConfig,
+           !config.voiceList.isEmpty {
+            // 导入配置音色列表（D-74）：点选+星标收藏，
+            // 收藏后悬浮球面板可快捷切换
+            ForEach(config.voiceList) { voice in
+                HStack(spacing: 6) {
+                    Button {
+                        store.ttsSettings
+                            .nrsVoiceByConfigID[config.id] = voice.name
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(voice.display)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if config.effectiveVoiceName(
+                                selected: store.ttsSettings
+                                    .nrsVoiceByConfigID[config.id])
+                                == voice.name {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(Color.accentColor)
                             }
                         }
-                        .buttonStyle(.plain)
-                        favoriteStar(FavoriteVoice(
-                            engine: .nrs, configID: config.id,
-                            voiceName: voice.name,
-                            display: voice.display))
                     }
+                    .buttonStyle(.plain)
+                    favoriteStar(FavoriteVoice(
+                        engine: .nrs, configID: config.id,
+                        voiceName: voice.name,
+                        display: voice.display))
                 }
             }
-            if store.ttsSettings.engine == .nrs {
-                // 通用占位映射：配置带 @json:/{{}} 占位或空
-                // rate/pitch/volume 时吃这里的设置；固定值不吃
-                sliderRow("语速", value: $store.ttsSettings.rate,
-                          range: -50...100, unit: "%")
-                sliderRow("音调", value: $store.ttsSettings.pitch,
-                          range: -50...50, unit: "%")
-                sliderRow("音量", value: $store.ttsSettings.volume,
-                          range: -50...100, unit: "%")
-                if let config = store.selectedNRSConfig {
-                    Button {
-                        do {
-                            nrsExportDocument = BackupFileDocument(
-                                data: try config.exportData())
-                            showNRSExporter = true
-                        } catch {
-                            nrsMessage = "导出失败：\(error.localizedDescription)"
-                        }
-                    } label: {
-                        Label("导出当前配置（自有格式 JSON）",
-                              systemImage: "square.and.arrow.up")
+        }
+    }
+
+    @ViewBuilder
+    private var nrsEngineRows: some View {
+        if store.ttsSettings.engine == .nrs {
+            // 通用占位映射：配置带 @json:/{{}} 占位或空
+            // rate/pitch/volume 时吃这里的设置；固定值不吃
+            sliderRow("语速", value: $store.ttsSettings.rate,
+                      range: -50...100, unit: "%")
+            sliderRow("音调", value: $store.ttsSettings.pitch,
+                      range: -50...50, unit: "%")
+            sliderRow("音量", value: $store.ttsSettings.volume,
+                      range: -50...100, unit: "%")
+            if let config = store.selectedNRSConfig {
+                Button {
+                    do {
+                        nrsExportDocument = BackupFileDocument(
+                            data: try config.exportData())
+                        showNRSExporter = true
+                    } catch {
+                        nrsMessage = "导出失败：\(error.localizedDescription)"
                     }
-                    Text("导出为 NovelReader 自有格式，可再导入本应用；配置含访问凭据时导出文件同样含凭据，请勿外发。")
-                        .font(.caption2).foregroundStyle(.secondary)
+                } label: {
+                    Label("导出当前配置（自有格式 JSON）",
+                          systemImage: "square.and.arrow.up")
                 }
-                HStack {
-                    Button {
-                        previewVoice()
-                    } label: {
-                        Label("试听当前配置", systemImage: "play.circle")
-                    }
-                    if let voiceMessage {
-                        Text(voiceMessage).font(.caption).foregroundStyle(.red)
-                    }
+                Text("导出为 NovelReader 自有格式，可再导入本应用；配置含访问凭据时导出文件同样含凭据，请勿外发。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button {
+                    previewVoice()
+                } label: {
+                    Label("试听当前配置", systemImage: "play.circle")
                 }
-                if let config = store.selectedNRSConfig,
-                   let loginUrl = config.loginUrl, !loginUrl.isEmpty {
-                    Text("此配置带登录地址，若合成报未登录，需先在爱阅记里登录该来源。")
-                        .font(.caption2).foregroundStyle(.orange)
+                if let voiceMessage {
+                    Text(voiceMessage).font(.caption).foregroundStyle(.red)
                 }
+            }
+            if let config = store.selectedNRSConfig,
+               let loginUrl = config.loginUrl, !loginUrl.isEmpty {
+                Text("此配置带登录地址，若合成报未登录，需先在爱阅记里登录该来源。")
+                    .font(.caption2).foregroundStyle(.orange)
             }
         }
     }
@@ -618,84 +647,103 @@ struct TTSView: View {
         let imported = try store.importNRSConfigs(
             data: data, sourceFileName: fileName, password: password)
         let overwritten = imported.filter { existingIDs.contains($0.id) }
-        nrsMessage = "已导入 \(imported.count) 个听书配置："
-            + imported.map(\.name).joined(separator: "、")
-            + "。点选即可设为当前引擎。"
-            + (overwritten.isEmpty ? ""
-               : "其中同 ID 已覆盖原有配置："
-                 + overwritten.map(\.name).joined(separator: "、") + "。")
+        // 显式类型拆分（CI 类型检查超时）：拼接分步成型
+        let importedNames: String = imported.map(\.name)
+            .joined(separator: "、")
+        let overwrittenNames: String = overwritten.map(\.name)
+            .joined(separator: "、")
+        let overwrittenNote: String = overwritten.isEmpty ? ""
+            : "其中同 ID 已覆盖原有配置：" + overwrittenNames + "。"
+        let message: String = "已导入 \(imported.count) 个听书配置："
+            + importedNames + "。点选即可设为当前引擎。" + overwrittenNote
+        nrsMessage = message
     }
 
     // MARK: - Azure 配置
 
     private var azureSection: some View {
         Section("Azure 配置") {
-            HStack {
-                SecureField(hasSavedKey ? "密钥已保存（输入可覆盖）" : "订阅密钥", text: $keyDraft)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                Button("保存") {
-                    Keychain.saveAzureKey(keyDraft)
-                    hasSavedKey = Keychain.loadAzureKey() != nil
-                    keyDraft = ""
-                }
-                .disabled(keyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            if hasSavedKey {
-                Button("删除已存密钥", role: .destructive) {
-                    Keychain.deleteAzureKey()
-                    hasSavedKey = false
-                }
-                .font(.caption)
-            }
-            Picker("区域", selection: $store.ttsSettings.region) {
-                ForEach(TTSSettings.regions, id: \.self) { Text($0).tag($0) }
-            }
-            Button {
-                showVoicePicker = true
-            } label: {
-                HStack {
-                    Text("音色")
-                    Spacer()
-                    Text(currentVoiceLabel).foregroundStyle(.secondary).lineLimit(1)
-                    Image(systemName: "chevron.right")
-                        .font(.caption).foregroundStyle(.tertiary)
-                }
-            }
-            .foregroundStyle(.primary)
-            TextField("自定义音色名（高级，留空用所选）",
-                      text: $store.ttsSettings.customVoiceName)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .font(.caption)
-            HStack {
-                Button {
-                    previewVoice()
-                } label: {
-                    Label("试听", systemImage: "play.circle")
-                }
-                if let voiceMessage {
-                    Text(voiceMessage).font(.caption).foregroundStyle(.red)
-                }
-            }
-            sliderRow("语速", value: $store.ttsSettings.rate, range: -50...100, unit: "%")
-            // 倍速快捷档（D-55）：与滑杆同一 rate 字段
-            HStack(spacing: 6) {
-                ForEach(SpeechRatePreset.all, id: \.label) { preset in
-                    Button(preset.label) {
-                        store.ttsSettings.rate = preset.rate
-                    }
-                    .font(.caption)
-                    .buttonStyle(.bordered)
-                    .tint(SpeechRatePreset.isSelected(
-                        rate: store.ttsSettings.rate,
-                        preset: preset.rate) ? .accentColor : .secondary)
-                }
-            }
-            sliderRow("音调", value: $store.ttsSettings.pitch, range: -50...50, unit: "%")
-            sliderRow("音量", value: $store.ttsSettings.volume, range: -50...100, unit: "%")
+            azureKeyRows
+            azureVoiceRows
+            azureSliderRows
             azureStyleRows
         }
+    }
+
+    @ViewBuilder
+    private var azureKeyRows: some View {
+        HStack {
+            SecureField(hasSavedKey ? "密钥已保存（输入可覆盖）" : "订阅密钥", text: $keyDraft)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("保存") {
+                Keychain.saveAzureKey(keyDraft)
+                hasSavedKey = Keychain.loadAzureKey() != nil
+                keyDraft = ""
+            }
+            .disabled(keyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        if hasSavedKey {
+            Button("删除已存密钥", role: .destructive) {
+                Keychain.deleteAzureKey()
+                hasSavedKey = false
+            }
+            .font(.caption)
+        }
+    }
+
+    @ViewBuilder
+    private var azureVoiceRows: some View {
+        Picker("区域", selection: $store.ttsSettings.region) {
+            ForEach(TTSSettings.regions, id: \.self) { Text($0).tag($0) }
+        }
+        Button {
+            showVoicePicker = true
+        } label: {
+            HStack {
+                Text("音色")
+                Spacer()
+                Text(currentVoiceLabel).foregroundStyle(.secondary).lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.caption).foregroundStyle(.tertiary)
+            }
+        }
+        .foregroundStyle(.primary)
+        TextField("自定义音色名（高级，留空用所选）",
+                  text: $store.ttsSettings.customVoiceName)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            .font(.caption)
+        HStack {
+            Button {
+                previewVoice()
+            } label: {
+                Label("试听", systemImage: "play.circle")
+            }
+            if let voiceMessage {
+                Text(voiceMessage).font(.caption).foregroundStyle(.red)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var azureSliderRows: some View {
+        sliderRow("语速", value: $store.ttsSettings.rate, range: -50...100, unit: "%")
+        // 倍速快捷档（D-55）：与滑杆同一 rate 字段
+        HStack(spacing: 6) {
+            ForEach(SpeechRatePreset.all, id: \.label) { preset in
+                Button(preset.label) {
+                    store.ttsSettings.rate = preset.rate
+                }
+                .font(.caption)
+                .buttonStyle(.bordered)
+                .tint(SpeechRatePreset.isSelected(
+                    rate: store.ttsSettings.rate,
+                    preset: preset.rate) ? .accentColor : .secondary)
+            }
+        }
+        sliderRow("音调", value: $store.ttsSettings.pitch, range: -50...50, unit: "%")
+        sliderRow("音量", value: $store.ttsSettings.volume, range: -50...100, unit: "%")
     }
 
     /// 对话多音色（第十四波 D-53）：旁白/对话分音色，
@@ -1216,110 +1264,8 @@ struct VoicePickerView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    HStack(spacing: 10) {
-                        Menu {
-                            Button("全部语言") { localeFilter = nil }
-                            ForEach(locales, id: \.self) { locale in
-                                Button(locale) { localeFilter = locale }
-                            }
-                        } label: {
-                            Label(localeFilter ?? "全部语言", systemImage: "globe")
-                                .font(.subheadline)
-                        }
-                        Menu {
-                            Button("全部性别") { genderFilter = nil }
-                            Button("女") { genderFilter = "Female" }
-                            Button("男") { genderFilter = "Male" }
-                        } label: {
-                            Label(genderFilter == nil ? "全部性别"
-                                  : (genderFilter == "Female" ? "女" : "男"),
-                                  systemImage: "person")
-                                .font(.subheadline)
-                        }
-                        Spacer()
-                        Text("\(filtered.count) 个").font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Button {
-                        fetchOnline()
-                    } label: {
-                        if fetching {
-                            Label("拉取中…", systemImage: "arrow.triangle.2.circlepath")
-                        } else {
-                            Label("在线拉取 \(store.ttsSettings.region) 全部音色",
-                                  systemImage: "cloud.download")
-                        }
-                    }
-                    .disabled(fetching)
-                    if let message {
-                        Text(message).font(.caption).foregroundStyle(.orange)
-                    }
-                    Text(usingOnline ? "当前为在线拉取的区域音色表（已缓存）"
-                         : "当前为内置中文音色表（\(AzureVoice.builtin.count) 个）")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Section {
-                    ForEach(filtered) { voice in
-                      HStack(spacing: 6) {
-                        Button {
-                            switch target {
-                            case .narration:
-                                store.ttsSettings.voice = voice.shortName
-                                store.ttsSettings.customVoiceName = ""
-                            case .dialogue:
-                                store.ttsSettings.dialogueVoice
-                                    = voice.shortName
-                            }
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(voice.name).foregroundStyle(.primary)
-                                Text("\(voice.locale) · \(voice.genderLabel)")
-                                    .font(.caption2).foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                Spacer()
-                                if (target == .narration
-                                    && store.ttsSettings.voice
-                                        == voice.shortName
-                                    && store.ttsSettings.customVoiceName
-                                        .isEmpty)
-                                    || (target == .dialogue
-                                        && store.ttsSettings.dialogueVoice
-                                            == voice.shortName) {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        // 星标收藏（D-74）：仅旁白音色收藏，
-                        // 悬浮球面板切换的是朗读主音色
-                        if target == .narration {
-                            let fav = FavoriteVoice(
-                                engine: .azure, configID: nil,
-                                voiceName: voice.shortName,
-                                display: voice.name)
-                            let favored = store.ttsSettings
-                                .isFavoriteVoice(
-                                    engine: .azure, configID: nil,
-                                    voiceName: voice.shortName)
-                            Button {
-                                store.ttsSettings
-                                    .toggleFavoriteVoice(fav)
-                            } label: {
-                                Image(systemName: favored
-                                      ? "star.fill" : "star")
-                                    .foregroundStyle(favored
-                                        ? Color.orange : Color.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(favored
-                                ? "取消收藏音色" : "收藏音色")
-                        }
-                      }
-                    }
-                }
+                voiceFilterSection
+                voiceListSection
             }
             .denseSettingsForm()
             .searchable(text: $query, prompt: "搜索音色名或 ID")
@@ -1337,6 +1283,116 @@ struct VoicePickerView: View {
                     voices = cached
                     usingOnline = true
                 }
+            }
+        }
+    }
+
+    private var voiceFilterSection: some View {
+        Section {
+            HStack(spacing: 10) {
+                Menu {
+                    Button("全部语言") { localeFilter = nil }
+                    ForEach(locales, id: \.self) { locale in
+                        Button(locale) { localeFilter = locale }
+                    }
+                } label: {
+                    Label(localeFilter ?? "全部语言", systemImage: "globe")
+                        .font(.subheadline)
+                }
+                Menu {
+                    Button("全部性别") { genderFilter = nil }
+                    Button("女") { genderFilter = "Female" }
+                    Button("男") { genderFilter = "Male" }
+                } label: {
+                    Label(genderFilter == nil ? "全部性别"
+                          : (genderFilter == "Female" ? "女" : "男"),
+                          systemImage: "person")
+                        .font(.subheadline)
+                }
+                Spacer()
+                Text("\(filtered.count) 个").font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Button {
+                fetchOnline()
+            } label: {
+                if fetching {
+                    Label("拉取中…", systemImage: "arrow.triangle.2.circlepath")
+                } else {
+                    Label("在线拉取 \(store.ttsSettings.region) 全部音色",
+                          systemImage: "cloud.download")
+                }
+            }
+            .disabled(fetching)
+            if let message {
+                Text(message).font(.caption).foregroundStyle(.orange)
+            }
+            Text(usingOnline ? "当前为在线拉取的区域音色表（已缓存）"
+                 : "当前为内置中文音色表（\(AzureVoice.builtin.count) 个）")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var voiceListSection: some View {
+        Section {
+            ForEach(filtered) { voice in
+              HStack(spacing: 6) {
+                Button {
+                    switch target {
+                    case .narration:
+                        store.ttsSettings.voice = voice.shortName
+                        store.ttsSettings.customVoiceName = ""
+                    case .dialogue:
+                        store.ttsSettings.dialogueVoice
+                            = voice.shortName
+                    }
+                    dismiss()
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(voice.name).foregroundStyle(.primary)
+                        Text("\(voice.locale) · \(voice.genderLabel)")
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        if (target == .narration
+                            && store.ttsSettings.voice
+                                == voice.shortName
+                            && store.ttsSettings.customVoiceName
+                                .isEmpty)
+                            || (target == .dialogue
+                                && store.ttsSettings.dialogueVoice
+                                    == voice.shortName) {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                // 星标收藏（D-74）：仅旁白音色收藏，
+                // 悬浮球面板切换的是朗读主音色
+                if target == .narration {
+                    let fav = FavoriteVoice(
+                        engine: .azure, configID: nil,
+                        voiceName: voice.shortName,
+                        display: voice.name)
+                    let favored = store.ttsSettings
+                        .isFavoriteVoice(
+                            engine: .azure, configID: nil,
+                            voiceName: voice.shortName)
+                    Button {
+                        store.ttsSettings
+                            .toggleFavoriteVoice(fav)
+                    } label: {
+                        Image(systemName: favored
+                              ? "star.fill" : "star")
+                            .foregroundStyle(favored
+                                ? Color.orange : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(favored
+                        ? "取消收藏音色" : "收藏音色")
+                }
+              }
             }
         }
     }

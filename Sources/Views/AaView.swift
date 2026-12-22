@@ -44,76 +44,85 @@ struct AaView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            tabBar
-            Form {
-                switch tab {
-                case .general: generalTab
-                case .title: titleTab
-                case .body: bodyTab
-                case .page: pageTab
-                case .widget: widgetTab
+        // 内容/呈现修饰符拆分（CI 类型检查超时预防），行为零变化
+        aaPresentationModifiers(aaContent)
+    }
+
+    private var aaContent: some View {
+            VStack(spacing: 0) {
+                tabBar
+                Form {
+                    switch tab {
+                    case .general: generalTab
+                    case .title: titleTab
+                    case .body: bodyTab
+                    case .page: pageTab
+                    case .widget: widgetTab
+                    }
+                }
+                .denseSettingsForm()
+                .scrollContentBackground(.hidden)
+                footerBar
+            }
+    }
+
+    private func aaPresentationModifiers<Content: View>(_ content: Content) -> some View {
+        content
+            .onDisappear {
+                // 未保存关闭（取消/X/拖拽/点外）：删本轮新图，
+                // 原背景文件未动，恢复原样（D-71）
+                if !didSave {
+                    for name in sessionBackgroundNames {
+                        store.deleteBackgroundImage(name: name)
+                    }
                 }
             }
-            .denseSettingsForm()
-            .scrollContentBackground(.hidden)
-            footerBar
-        }
-        .onDisappear {
-            // 未保存关闭（取消/X/拖拽/点外）：删本轮新图，
-            // 原背景文件未动，恢复原样（D-71）
-            if !didSave {
-                for name in sessionBackgroundNames {
-                    store.deleteBackgroundImage(name: name)
+            .onChange(of: photoItem) { _, item in
+                guard let item else { return }
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        saveBackground(data: data)
+                    } else {
+                        errorMessage = "读不到这张图片，请换一张"
+                    }
+                    photoItem = nil
                 }
             }
-        }
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            Task {
-                if let data = try? await item.loadTransferable(type: Data.self) {
-                    saveBackground(data: data)
-                } else {
-                    errorMessage = "读不到这张图片，请换一张"
-                }
-                photoItem = nil
+            .fileImporter(isPresented: Binding(
+                get: { importMode != nil },
+                set: { if !$0 { importMode = nil } }),
+                allowedContentTypes: importMode == .font
+                    ? [UTType(filenameExtension: "ttf") ?? .data,
+                       UTType(filenameExtension: "otf") ?? .data]
+                    : [.image]) { result in
+                handleImport(result)
             }
-        }
-        .fileImporter(isPresented: Binding(
-            get: { importMode != nil },
-            set: { if !$0 { importMode = nil } }),
-            allowedContentTypes: importMode == .font
-                ? [UTType(filenameExtension: "ttf") ?? .data,
-                   UTType(filenameExtension: "otf") ?? .data]
-                : [.image]) { result in
-            handleImport(result)
-        }
-        .confirmationDialog("恢复默认阅读设置？", isPresented: $showResetConfirm,
-                            titleVisibility: .visible) {
-            Button("恢复默认", role: .destructive) { draft = ReaderSettings() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("只改草稿预览，点保存才生效；取消恢复原样。")
-        }
-        .alert("保存预设", isPresented: $showSavePreset) {
-            TextField("预设名", text: $presetName)
-            Button("保存") {
-                let name = presetName.trimmingCharacters(in: .whitespaces)
-                if !name.isEmpty {
-                    store.readerPresets.append(
-                        ReaderPreset(name: name, settings: draft))
-                }
-                presetName = ""
+            .confirmationDialog("恢复默认阅读设置？", isPresented: $showResetConfirm,
+                                titleVisibility: .visible) {
+                Button("恢复默认", role: .destructive) { draft = ReaderSettings() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("只改草稿预览，点保存才生效；取消恢复原样。")
             }
-            Button("取消", role: .cancel) { presetName = "" }
-        }
-        .alert("出错了", isPresented: Binding(
-            get: { errorMessage != nil },
-            set: { if !$0 { errorMessage = nil } })) {
-            Button("好", role: .cancel) { errorMessage = nil }
-        } message: {
-            Text(errorMessage ?? "")
-        }
+            .alert("保存预设", isPresented: $showSavePreset) {
+                TextField("预设名", text: $presetName)
+                Button("保存") {
+                    let name = presetName.trimmingCharacters(in: .whitespaces)
+                    if !name.isEmpty {
+                        store.readerPresets.append(
+                            ReaderPreset(name: name, settings: draft))
+                    }
+                    presetName = ""
+                }
+                Button("取消", role: .cancel) { presetName = "" }
+            }
+            .alert("出错了", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } })) {
+                Button("好", role: .cancel) { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
+            }
     }
 
     /// 顶部标签：五区切换，不在一页长划

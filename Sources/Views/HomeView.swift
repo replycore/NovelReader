@@ -138,66 +138,79 @@ struct HomeView: View {
     }
 
     private var homeRoot: some View {
-        homeChrome
-            .alert("封面", isPresented: Binding(
-                get: { coverError != nil },
-                set: { if !$0 { coverError = nil } })) {
-                Button("好", role: .cancel) { coverError = nil }
-            } message: {
-                Text(coverError ?? "")
-            }
-            .alert("数据提示", isPresented: Binding(
-                get: { store.loadWarning != nil },
-                set: { if !$0 { store.loadWarning = nil } })) {
-                Button("好", role: .cancel) { store.loadWarning = nil }
-            } message: {
-                Text(store.loadWarning ?? "")
-            }
-            .alert("今日目标达成", isPresented: $showGoalAchieved) {
-                Button("好", role: .cancel) {}
-            } message: {
-                Text("今天已阅读 \(Int(store.todayReadingSeconds / 60)) 分钟，达到每日 \(store.dailyGoalMinutes) 分钟目标。")
-            }
-            .onAppear { checkGoalAchieved() }
-            .task { await attemptAutoReadOnLaunch() }
-            .navigationDestination(item: $autoReadRoute) { route in
-                if let book = store.books.first(
-                    where: { $0.id == route.entry.bookID }) {
-                    ReaderView(book: book, resumeEntry: route.entry,
-                               isAutoReadLaunch: true)
+        homeObservationModifiers(homeAlertModifiers(homeChrome))
+    }
+
+    private func homeAlertModifiers<Content: View>(_ content: Content) -> some View {
+        content
+                .alert("封面", isPresented: Binding(
+                    get: { coverError != nil },
+                    set: { if !$0 { coverError = nil } })) {
+                    Button("好", role: .cancel) { coverError = nil }
+                } message: {
+                    Text(coverError ?? "")
                 }
-            }
-            .onChange(of: store.todayReadingSeconds) { _, _ in
-                checkGoalAchieved()
-            }
-            .onChange(of: store.groups) { _, groups in
-                // 筛选分组被删则回全部（审计 L6）
-                if case .group(let id) = groupFilter,
-                   !groups.contains(where: { $0.id == id }) {
-                    groupFilter = .all
+                .alert("数据提示", isPresented: Binding(
+                    get: { store.loadWarning != nil },
+                    set: { if !$0 { store.loadWarning = nil } })) {
+                    Button("好", role: .cancel) { store.loadWarning = nil }
+                } message: {
+                    Text(store.loadWarning ?? "")
                 }
-            }
-            .onChange(of: store.books) { _, _ in
-                if let format = selectedFormat,
-                   !formatsPresent.contains(format) {
-                    selectedFormat = nil
+                .alert("今日目标达成", isPresented: $showGoalAchieved) {
+                    Button("好", role: .cancel) {}
+                } message: {
+                    Text("今天已阅读 \(Int(store.todayReadingSeconds / 60)) 分钟，达到每日 \(store.dailyGoalMinutes) 分钟目标。")
                 }
-                pruneSelectionToVisible()
-            }
-            // 筛选变化时剔除不可见已选，防批量删看不见的书
-            .onChange(of: searchText) { _, _ in pruneSelectionToVisible() }
-            .onChange(of: selectedFormat) { _, _ in pruneSelectionToVisible() }
-            .onChange(of: groupFilter) { _, _ in pruneSelectionToVisible() }
-            .alert("导入失败", isPresented: Binding(
-                get: { importError != nil },
-                set: { if !$0 { importError = nil } })) {
-                Button("好", role: .cancel) { importError = nil }
-            } message: {
-                Text(importError ?? "")
-            }
+                .onAppear { checkGoalAchieved() }
+                .task { await attemptAutoReadOnLaunch() }
+                .navigationDestination(item: $autoReadRoute) { route in
+                    if let book = store.books.first(
+                        where: { $0.id == route.entry.bookID }) {
+                        ReaderView(book: book, resumeEntry: route.entry,
+                                   isAutoReadLaunch: true)
+                    }
+                }
+    }
+
+    private func homeObservationModifiers<Content: View>(_ content: Content) -> some View {
+        content
+                .onChange(of: store.todayReadingSeconds) { _, _ in
+                    checkGoalAchieved()
+                }
+                .onChange(of: store.groups) { _, groups in
+                    // 筛选分组被删则回全部（审计 L6）
+                    if case .group(let id) = groupFilter,
+                       !groups.contains(where: { $0.id == id }) {
+                        groupFilter = .all
+                    }
+                }
+                .onChange(of: store.books) { _, _ in
+                    if let format = selectedFormat,
+                       !formatsPresent.contains(format) {
+                        selectedFormat = nil
+                    }
+                    pruneSelectionToVisible()
+                }
+                // 筛选变化时剔除不可见已选，防批量删看不见的书
+                .onChange(of: searchText) { _, _ in pruneSelectionToVisible() }
+                .onChange(of: selectedFormat) { _, _ in pruneSelectionToVisible() }
+                .onChange(of: groupFilter) { _, _ in pruneSelectionToVisible() }
+                .alert("导入失败", isPresented: Binding(
+                    get: { importError != nil },
+                    set: { if !$0 { importError = nil } })) {
+                    Button("好", role: .cancel) { importError = nil }
+                } message: {
+                    Text(importError ?? "")
+                }
     }
 
     private var homeChrome: some View {
+        // 滚动内容/呈现修饰符拆分（CI 类型检查超时预防），行为零变化
+        homeSheetModifiers(homePresentationModifiers(homeScrollContent))
+    }
+
+    private var homeScrollContent: some View {
             ScrollView {
                 // 首页重排（D-70）：书架优先一屏见书——统计并入
                 // 目标卡、格式/分组筛选合并一行、工具行紧凑、
@@ -218,97 +231,105 @@ struct HomeView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 28)
             }
-            .background(pageBackground.ignoresSafeArea())
-            .navigationTitle("书房")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    HStack(spacing: 16) {
-                        Button { showImporter = true } label: {
-                            Image(systemName: "plus.circle.fill").font(.title3)
+    }
+
+    private func homePresentationModifiers<Content: View>(_ content: Content) -> some View {
+        content
+                .background(pageBackground.ignoresSafeArea())
+                .navigationTitle("书房")
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        HStack(spacing: 16) {
+                            Button { showImporter = true } label: {
+                                Image(systemName: "plus.circle.fill").font(.title3)
+                            }
+                            .disabled(importProgressText != nil)
+                            .accessibilityLabel("导入新书")
+                            Button { showWiFi = true } label: {
+                                Image(systemName: "wifi")
+                            }
+                            .accessibilityLabel("WiFi 传书")
                         }
-                        .disabled(importProgressText != nil)
-                        .accessibilityLabel("导入新书")
-                        Button { showWiFi = true } label: {
-                            Image(systemName: "wifi")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showSettings = true } label: {
+                            Image(systemName: "gearshape")
                         }
-                        .accessibilityLabel("WiFi 传书")
+                        .accessibilityLabel("设置")
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showSettings = true } label: {
-                        Image(systemName: "gearshape")
+                .safeAreaInset(edge: .bottom) {
+                    if isSelecting { batchActionBar }
+                }
+                .overlay(alignment: .bottom) {
+                    if let importProgressText {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text(importProgressText)
+                                .font(.caption).lineLimit(2)
+                            Button("取消") { importTask?.cancel() }
+                                .font(.caption)
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(.regularMaterial, in: Capsule())
+                        .shadow(color: .black.opacity(0.15),
+                                radius: 8, y: 2)
+                        .padding(.bottom, isSelecting ? 76 : 20)
+                        .padding(.horizontal, 18)
                     }
-                    .accessibilityLabel("设置")
                 }
-            }
-            .safeAreaInset(edge: .bottom) {
-                if isSelecting { batchActionBar }
-            }
-            .overlay(alignment: .bottom) {
-                if let importProgressText {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text(importProgressText)
-                            .font(.caption).lineLimit(2)
-                        Button("取消") { importTask?.cancel() }
-                            .font(.caption)
+    }
+
+    private func homeSheetModifiers<Content: View>(_ content: Content) -> some View {
+        content
+                .confirmationDialog(
+                    "删除选中的 \(selectedBookIDs.count) 本书？",
+                    isPresented: $showBatchDeleteConfirm,
+                    titleVisibility: .visible) {
+                    Button("删除 \(selectedBookIDs.count) 本",
+                           role: .destructive) {
+                        store.deleteBooks(ids: selectedBookIDs)
+                        exitSelection()
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .shadow(color: .black.opacity(0.15),
-                            radius: 8, y: 2)
-                    .padding(.bottom, isSelecting ? 76 : 20)
-                    .padding(.horizontal, 18)
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text(batchDeleteMessage)
                 }
-            }
-            .confirmationDialog(
-                "删除选中的 \(selectedBookIDs.count) 本书？",
-                isPresented: $showBatchDeleteConfirm,
-                titleVisibility: .visible) {
-                Button("删除 \(selectedBookIDs.count) 本",
-                       role: .destructive) {
-                    store.deleteBooks(ids: selectedBookIDs)
-                    exitSelection()
+                .fileImporter(isPresented: $showImporter,
+                              allowedContentTypes: importTypes,
+                              allowsMultipleSelection: true) { result in
+                    handleImport(result)
                 }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text(batchDeleteMessage)
-            }
-            .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: importTypes,
-                          allowsMultipleSelection: true) { result in
-                handleImport(result)
-            }
-            .sheet(isPresented: $showSettings) { SettingsView().appAppearance() }
-            .sheet(isPresented: $showWiFi) { WiFiTransferView().appAppearance() }
-            .sheet(isPresented: $showGroupManager) { GroupManagerView().appAppearance() }
-            .sheet(item: $editTarget) { book in
-                BookInfoEditorView(book: book, isImport: false) { result in
-                    saveEditedBook(book, result: result)
-                }
-                .appAppearance()
-            }
-            // 导入确认队列（D-58）：逐本编辑确认，id 切换重建
-            // 编辑页状态；下滑关闭=取消全部待确认
-            .sheet(isPresented: Binding(
-                get: { !pendingImports.isEmpty },
-                set: { if !$0 { cancelPendingImports() } })) {
-                if let book = pendingImports.first {
-                    BookInfoEditorView(
-                        book: book, isImport: true,
-                        queueText: "待确认 \(pendingImportTotal - pendingImports.count + 1) / \(pendingImportTotal) 本",
-                        onSave: { result in
-                            confirmPendingImport(book, result: result)
-                        },
-                        onSkip: { skipPendingImport(book) },
-                        onImportAllRemaining: { result in
-                            importAllPending(book, result: result)
-                        },
-                        onCancelAll: { cancelPendingImports() })
-                    .id(book.id)
+                .sheet(isPresented: $showSettings) { SettingsView().appAppearance() }
+                .sheet(isPresented: $showWiFi) { WiFiTransferView().appAppearance() }
+                .sheet(isPresented: $showGroupManager) { GroupManagerView().appAppearance() }
+                .sheet(item: $editTarget) { book in
+                    BookInfoEditorView(book: book, isImport: false) { result in
+                        saveEditedBook(book, result: result)
+                    }
                     .appAppearance()
                 }
-            }
+                // 导入确认队列（D-58）：逐本编辑确认，id 切换重建
+                // 编辑页状态；下滑关闭=取消全部待确认
+                .sheet(isPresented: Binding(
+                    get: { !pendingImports.isEmpty },
+                    set: { if !$0 { cancelPendingImports() } })) {
+                    if let book = pendingImports.first {
+                        BookInfoEditorView(
+                            book: book, isImport: true,
+                            queueText: "待确认 \(pendingImportTotal - pendingImports.count + 1) / \(pendingImportTotal) 本",
+                            onSave: { result in
+                                confirmPendingImport(book, result: result)
+                            },
+                            onSkip: { skipPendingImport(book) },
+                            onImportAllRemaining: { result in
+                                importAllPending(book, result: result)
+                            },
+                            onCancelAll: { cancelPendingImports() })
+                        .id(book.id)
+                        .appAppearance()
+                    }
+                }
     }
 
     // MARK: - 区块
@@ -1015,50 +1036,8 @@ struct GroupManagerView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("新建分组") {
-                    HStack {
-                        TextField("分组名", text: $newName)
-                            .autocorrectionDisabled()
-                        Button("添加") {
-                            do {
-                                _ = try store.createGroup(name: newName)
-                                newName = ""
-                            } catch {
-                                errorMessage = error.localizedDescription
-                            }
-                        }
-                        .disabled(newName.trimmingCharacters(
-                            in: .whitespaces).isEmpty)
-                    }
-                }
-                Section("已有分组") {
-                    if store.groups.isEmpty {
-                        Text("暂无分组").foregroundStyle(.secondary)
-                    }
-                    ForEach(store.groups) { group in
-                        HStack {
-                            Label(group.name, systemImage: "folder")
-                            Spacer()
-                            Text("\(store.bookCount(inGroup: group.id)) 本")
-                                .foregroundStyle(.secondary)
-                        }
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                store.deleteGroup(id: group.id)
-                            } label: {
-                                Label("删除分组", systemImage: "trash")
-                            }
-                            Button {
-                                renaming = group
-                                renameText = group.name
-                            } label: {
-                                Label("改名", systemImage: "pencil")
-                            }
-                        }
-                    }
-                    Text("删除分组不删书，组内书回到未分组。长按书架上的书可移入分组。")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
+                newGroupSection
+                existingGroupsSection
             }
             .denseSettingsForm()
             .navigationTitle("书架分组")
@@ -1092,6 +1071,56 @@ struct GroupManagerView: View {
             } message: {
                 Text(errorMessage ?? "")
             }
+        }
+    }
+
+    private var newGroupSection: some View {
+        Section("新建分组") {
+            HStack {
+                TextField("分组名", text: $newName)
+                    .autocorrectionDisabled()
+                Button("添加") {
+                    do {
+                        _ = try store.createGroup(name: newName)
+                        newName = ""
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
+                }
+                .disabled(newName.trimmingCharacters(
+                    in: .whitespaces).isEmpty)
+            }
+        }
+    }
+
+    private var existingGroupsSection: some View {
+        Section("已有分组") {
+            if store.groups.isEmpty {
+                Text("暂无分组").foregroundStyle(.secondary)
+            }
+            ForEach(store.groups) { group in
+                HStack {
+                    Label(group.name, systemImage: "folder")
+                    Spacer()
+                    Text("\(store.bookCount(inGroup: group.id)) 本")
+                        .foregroundStyle(.secondary)
+                }
+                .swipeActions {
+                    Button(role: .destructive) {
+                        store.deleteGroup(id: group.id)
+                    } label: {
+                        Label("删除分组", systemImage: "trash")
+                    }
+                    Button {
+                        renaming = group
+                        renameText = group.name
+                    } label: {
+                        Label("改名", systemImage: "pencil")
+                    }
+                }
+            }
+            Text("删除分组不删书，组内书回到未分组。长按书架上的书可移入分组。")
+                .font(.caption2).foregroundStyle(.secondary)
         }
     }
 }

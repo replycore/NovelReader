@@ -105,152 +105,179 @@ struct BookInfoEditorView: View {
     }
 
     var body: some View {
+        // 分区拆分（CI 类型检查超时预防），行为零变化
         NavigationStack {
-            Form {
-                Section("封面") {
-                    HStack(alignment: .top, spacing: 16) {
-                        coverPreview
-                        VStack(alignment: .leading, spacing: 10) {
-                            Button { activeCoverSheet = .photo } label: {
-                                Label("从相册换封面", systemImage: "photo")
-                            }
-                            Button { activeCoverSheet = .file } label: {
-                                Label("从文件换封面", systemImage: "doc")
-                            }
-                            Button { activeCoverSheet = .search } label: {
-                                Label("网络搜索封面",
-                                      systemImage: "magnifyingglass")
-                            }
-                            if case .replace = coverAction,
-                               cropSourceData != nil {
-                                Button { activeCoverSheet = .crop } label: {
-                                    Label("调整裁剪",
-                                          systemImage: "crop")
-                                }
-                            }
-                            if hasCustomCover {
-                                Button(role: .destructive) {
-                                    coverAction = .remove
-                                } label: {
-                                    Label("恢复默认封面",
-                                          systemImage: "arrow.uturn.backward")
-                                }
-                            }
-                            Text(coverStatusText)
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer()
+            bookInfoModifiers(bookInfoForm)
+        }
+    }
+
+    private var bookInfoForm: some View {
+        Form {
+            coverSection
+            bookInfoSection
+            importActionsSection
+        }
+    }
+
+    private var coverSection: some View {
+        Section("封面") {
+            HStack(alignment: .top, spacing: 16) {
+                coverPreview
+                VStack(alignment: .leading, spacing: 10) {
+                    Button { activeCoverSheet = .photo } label: {
+                        Label("从相册换封面", systemImage: "photo")
                     }
-                    .padding(.vertical, 4)
-                }
-                Section("书籍信息") {
-                    TextField("书名", text: $title)
-                        .autocorrectionDisabled()
-                    TextField("作者（可空）", text: $author)
-                        .autocorrectionDisabled()
-                    Picker("分组", selection: $groupID) {
-                        Text("未分组").tag(UUID?.none)
-                        ForEach(store.groups) { group in
-                            Text(group.name).tag(UUID?.some(group.id))
+                    Button { activeCoverSheet = .file } label: {
+                        Label("从文件换封面", systemImage: "doc")
+                    }
+                    Button { activeCoverSheet = .search } label: {
+                        Label("网络搜索封面",
+                              systemImage: "magnifyingglass")
+                    }
+                    if case .replace = coverAction,
+                       cropSourceData != nil {
+                        Button { activeCoverSheet = .crop } label: {
+                            Label("调整裁剪",
+                                  systemImage: "crop")
                         }
                     }
-                    Text("\(book.formatLabel) · \(book.totalChapters) 章"
-                         + (queueText.map { " · \($0)" } ?? ""))
+                    if hasCustomCover {
+                        Button(role: .destructive) {
+                            coverAction = .remove
+                        } label: {
+                            Label("恢复默认封面",
+                                  systemImage: "arrow.uturn.backward")
+                        }
+                    }
+                    Text(coverStatusText)
                         .font(.caption2).foregroundStyle(.secondary)
                 }
-                if isImport {
-                    Section {
-                        if let onImportAllRemaining {
-                            Button {
-                                onImportAllRemaining(result)
-                                dismiss()
-                            } label: {
-                                Label("全部直接导入（不再逐本确认）",
-                                      systemImage: "tray.and.arrow.down")
-                            }
-                            .disabled(!canSave)
-                        }
-                        if let onSkip {
-                            Button {
-                                onSkip()
-                                // 队列还有下一本时 sheet 内容靠 id
-                                // 切换重建，不 dismiss
-                            } label: {
-                                Label("跳过此本", systemImage: "forward")
-                            }
-                        }
-                        if let onCancelAll {
-                            Button(role: .destructive) {
-                                onCancelAll()
-                                dismiss()
-                            } label: {
-                                Label("取消全部导入", systemImage: "xmark")
-                            }
-                        }
-                    } footer: {
-                        Text("确认导入前可改书名、作者、封面与分组；"
-                             + "取消/跳过的书不会入架。")
-                    }
+                Spacer()
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private var bookInfoSection: some View {
+        Section("书籍信息") {
+            TextField("书名", text: $title)
+                .autocorrectionDisabled()
+            TextField("作者（可空）", text: $author)
+                .autocorrectionDisabled()
+            Picker("分组", selection: $groupID) {
+                Text("未分组").tag(UUID?.none)
+                ForEach(store.groups) { group in
+                    Text(group.name).tag(UUID?.some(group.id))
                 }
             }
-            .denseSettingsForm()
-            .navigationTitle(isImport ? "确认导入" : "编辑书籍信息")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(isImport ? "跳过" : "取消") {
-                        if isImport { onSkip?() } else { dismiss() }
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(isImport ? "确认导入" : "保存") {
-                        onSave(result)
-                        if !isImport { dismiss() }
+            Text("\(book.formatLabel) · \(book.totalChapters) 章"
+                 + (queueText.map { " · \($0)" } ?? ""))
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var importActionsSection: some View {
+        if isImport {
+            Section {
+                if let onImportAllRemaining {
+                    Button {
+                        onImportAllRemaining(result)
+                        dismiss()
+                    } label: {
+                        Label("全部直接导入（不再逐本确认）",
+                              systemImage: "tray.and.arrow.down")
                     }
                     .disabled(!canSave)
                 }
-            }
-            .sheet(item: $activeCoverSheet, onDismiss: {
-                if pendingCrop {
-                    pendingCrop = false
-                    activeCoverSheet = .crop
-                }
-            }) { sheet in
-                switch sheet {
-                case .photo:
-                    PhotoPickerSheet { data in
-                        handlePickedCover(data)
-                    }
-                case .file:
-                    DocumentPickerSheet { data in
-                        handlePickedCover(data)
-                    }
-                case .search:
-                    CoverSearchView(
-                        initialQuery: [title, author]
-                            .filter { !$0.isEmpty }
-                            .joined(separator: " ")) { data in
-                        handlePickedCover(data)
-                    }
-                    .appAppearance()
-                case .crop:
-                    if let cropSourceData,
-                       let image = UIImage(data: cropSourceData) {
-                        CoverCropView(image: image) { cropped in
-                            coverAction = .replace(cropped)
-                        }
-                        .appAppearance()
+                if let onSkip {
+                    Button {
+                        onSkip()
+                        // 队列还有下一本时 sheet 内容靠 id
+                        // 切换重建，不 dismiss
+                    } label: {
+                        Label("跳过此本", systemImage: "forward")
                     }
                 }
-            }
-            .alert("封面", isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { if !$0 { errorMessage = nil } })) {
-                Button("好", role: .cancel) { errorMessage = nil }
-            } message: {
-                Text(errorMessage ?? "")
+                if let onCancelAll {
+                    Button(role: .destructive) {
+                        onCancelAll()
+                        dismiss()
+                    } label: {
+                        Label("取消全部导入", systemImage: "xmark")
+                    }
+                }
+            } footer: {
+                Text("确认导入前可改书名、作者、封面与分组；"
+                     + "取消/跳过的书不会入架。")
             }
         }
+    }
+
+    private func bookInfoModifiers<Content: View>(_ content: Content) -> some View {
+        content
+                .denseSettingsForm()
+                .navigationTitle(isImport ? "确认导入" : "编辑书籍信息")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(isImport ? "跳过" : "取消") {
+                            if isImport { onSkip?() } else { dismiss() }
+                        }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(isImport ? "确认导入" : "保存") {
+                            onSave(result)
+                            if !isImport { dismiss() }
+                        }
+                        .disabled(!canSave)
+                    }
+                }
+                .sheet(item: $activeCoverSheet, onDismiss: {
+                    if pendingCrop {
+                        pendingCrop = false
+                        activeCoverSheet = .crop
+                    }
+                }) { sheet in
+                    coverSheetContent(sheet)
+                }
+                .alert("封面", isPresented: Binding(
+                    get: { errorMessage != nil },
+                    set: { if !$0 { errorMessage = nil } })) {
+                    Button("好", role: .cancel) { errorMessage = nil }
+                } message: {
+                    Text(errorMessage ?? "")
+                }
+    }
+
+    @ViewBuilder
+    private func coverSheetContent(_ sheet: CoverSheet) -> some View {
+            switch sheet {
+            case .photo:
+                PhotoPickerSheet { data in
+                    handlePickedCover(data)
+                }
+            case .file:
+                DocumentPickerSheet { data in
+                    handlePickedCover(data)
+                }
+            case .search:
+                CoverSearchView(
+                    initialQuery: [title, author]
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " ")) { data in
+                    handlePickedCover(data)
+                }
+                .appAppearance()
+            case .crop:
+                if let cropSourceData,
+                   let image = UIImage(data: cropSourceData) {
+                    CoverCropView(image: image) { cropped in
+                        coverAction = .replace(cropped)
+                    }
+                    .appAppearance()
+                }
+            }
     }
 
     private var hasCustomCover: Bool {

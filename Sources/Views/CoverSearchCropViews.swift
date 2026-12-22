@@ -178,62 +178,8 @@ struct CoverCropView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 18) {
-                ZStack {
-                    Color.black.opacity(0.85)
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: frameSize.width,
-                               height: frameSize.height)
-                        .scaleEffect(zoom)
-                        .offset(CoverCropLogic.clampedOffset(
-                            offset, imageSize: image.size,
-                            frameSize: frameSize, zoom: zoom))
-                }
-                .frame(width: frameSize.width, height: frameSize.height)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .gesture(
-                    DragGesture()
-                        .onChanged { value in
-                            offset = CGSize(
-                                width: dragStart.width
-                                    + value.translation.width,
-                                height: dragStart.height
-                                    + value.translation.height)
-                        }
-                        .onEnded { _ in
-                            offset = CoverCropLogic.clampedOffset(
-                                offset, imageSize: image.size,
-                                frameSize: frameSize, zoom: zoom)
-                            dragStart = offset
-                        })
-                .simultaneousGesture(
-                    MagnifyGesture()
-                        .onChanged { value in
-                            zoom = min(max(pinchStart
-                                           * value.magnification, 1), 4)
-                            offset = CoverCropLogic.clampedOffset(
-                                offset, imageSize: image.size,
-                                frameSize: frameSize, zoom: zoom)
-                            dragStart = offset
-                        }
-                        .onEnded { _ in pinchStart = zoom })
-                HStack(spacing: 10) {
-                    Image(systemName: "minus.magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    Slider(value: $zoom, in: 1...4) { editing in
-                        if !editing {
-                            pinchStart = zoom
-                            offset = CoverCropLogic.clampedOffset(
-                                offset, imageSize: image.size,
-                                frameSize: frameSize, zoom: zoom)
-                            dragStart = offset
-                        }
-                    }
-                    Image(systemName: "plus.magnifyingglass")
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 24)
+                cropCanvas
+                cropZoomControls
                 Text("拖动调整位置，双指或滑杆缩放，框内即封面区域")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -255,6 +201,68 @@ struct CoverCropView: View {
                 }
             }
         }
+    }
+
+    private var cropCanvas: some View {
+        ZStack {
+            Color.black.opacity(0.85)
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: frameSize.width,
+                       height: frameSize.height)
+                .scaleEffect(zoom)
+                .offset(CoverCropLogic.clampedOffset(
+                    offset, imageSize: image.size,
+                    frameSize: frameSize, zoom: zoom))
+        }
+        .frame(width: frameSize.width, height: frameSize.height)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .gesture(
+            DragGesture()
+                .onChanged { value in
+                    offset = CGSize(
+                        width: dragStart.width
+                            + value.translation.width,
+                        height: dragStart.height
+                            + value.translation.height)
+                }
+                .onEnded { _ in
+                    offset = CoverCropLogic.clampedOffset(
+                        offset, imageSize: image.size,
+                        frameSize: frameSize, zoom: zoom)
+                    dragStart = offset
+                })
+        .simultaneousGesture(
+            MagnifyGesture()
+                .onChanged { value in
+                    zoom = min(max(pinchStart
+                                   * value.magnification, 1), 4)
+                    offset = CoverCropLogic.clampedOffset(
+                        offset, imageSize: image.size,
+                        frameSize: frameSize, zoom: zoom)
+                    dragStart = offset
+                }
+                .onEnded { _ in pinchStart = zoom })
+    }
+
+    private var cropZoomControls: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "minus.magnifyingglass")
+                .foregroundStyle(.secondary)
+            Slider(value: $zoom, in: 1...4) { editing in
+                if !editing {
+                    pinchStart = zoom
+                    offset = CoverCropLogic.clampedOffset(
+                        offset, imageSize: image.size,
+                        frameSize: frameSize, zoom: zoom)
+                    dragStart = offset
+                }
+            }
+            Image(systemName: "plus.magnifyingglass")
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 24)
     }
 
     /// 按裁剪矩形从原图裁出 JPEG。先把方向烘焙进像素，
