@@ -28,7 +28,7 @@ final class Wave24AutoReadTests: XCTestCase {
     }
 
     func testDisabledReturnsNil() {
-        let b = book(lastReadAt: Date(), progress: 0.5)
+        let b = book(progress: 0.5, lastReadAt: Date())
         XCTAssertNil(AutoReadOnLaunchPolicy.target(
             enabled: false,
             history: [entry(book: b, updatedAt: Date())],
