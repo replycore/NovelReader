@@ -10,6 +10,14 @@ final class Wave7AppearanceFontTests: XCTestCase {
         XCTAssertEqual(AppearanceMode.dark.colorScheme, .dark)
     }
 
+    func testAppearanceDetailTextFollowsSelection() {
+        // D-56：说明文案按选择，不写死跟随系统
+        XCTAssertTrue(AppearanceMode.system.detailText.hasPrefix("跟随系统"))
+        XCTAssertTrue(AppearanceMode.light.detailText.hasPrefix("浅色"))
+        XCTAssertTrue(AppearanceMode.dark.detailText.hasPrefix("深色"))
+        XCTAssertEqual(Set(AppearanceMode.allCases.map(\.detailText)).count, 3)
+    }
+
     func testDisplaySettingsAutoNight() {
         var settings = ReaderSettings() // 默认米黄 + 跟随自动夜间
         XCTAssertEqual(settings.displaySettings(colorScheme: .dark).themeName, "纯黑")

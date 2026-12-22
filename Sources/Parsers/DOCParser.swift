@@ -18,9 +18,10 @@ import Foundation
 //   （切章走 TXT 章节正则，与 RTF 同路）。
 
 enum DOCParser {
-    static func parse(url: URL) throws -> ParsedBook {
+    static func parse(url: URL, fallbackTitle: String? = nil) throws -> ParsedBook {
         let data = try Data(contentsOf: url)
-        return try parse(data: data, fallbackTitle: BookParser.fallbackTitle(url))
+        return try parse(data: data,
+                         fallbackTitle: fallbackTitle ?? BookParser.fallbackTitle(url))
     }
 
     static func parse(data: Data, fallbackTitle: String) throws -> ParsedBook {

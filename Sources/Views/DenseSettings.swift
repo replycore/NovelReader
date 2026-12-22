@@ -15,3 +15,18 @@ extension View {
             .contentMargins(.horizontal, 12, for: .scrollContent)
     }
 }
+
+/// 外观实时跟随（D-56）：preferredColorScheme 只挂根视图时，
+/// 已呈现的 sheet 不随根视图变更实时切换（设置页里选深色，
+/// 设置页本身仍停在呈现时的外观）。每个 sheet 内容根部再挂
+/// 一次，读 @Published appearanceMode，改选当场切换。
+struct AppAppearanceModifier: ViewModifier {
+    @EnvironmentObject private var store: LibraryStore
+    func body(content: Content) -> some View {
+        content.preferredColorScheme(store.appearanceMode.colorScheme)
+    }
+}
+
+extension View {
+    func appAppearance() -> some View { modifier(AppAppearanceModifier()) }
+}

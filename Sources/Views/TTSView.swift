@@ -80,10 +80,10 @@ struct TTSView: View {
                 }
             }
             .sheet(isPresented: $showVoicePicker) {
-                VoicePickerView(target: .narration)
+                VoicePickerView(target: .narration).appAppearance()
             }
             .sheet(isPresented: $showDialogueVoicePicker) {
-                VoicePickerView(target: .dialogue)
+                VoicePickerView(target: .dialogue).appAppearance()
             }
             .fileImporter(isPresented: $showNRSImporter,
                           allowedContentTypes: Self.nrsImportTypes) { result in
@@ -115,7 +115,7 @@ struct TTSView: View {
                     if let i = store.filterRules.firstIndex(where: { $0.id == updated.id }) {
                         store.filterRules[i] = updated
                     }
-                }
+                }.appAppearance()
             }
         }
         .confirmationDialog("恢复默认朗读设置？", isPresented: $showResetConfirm,

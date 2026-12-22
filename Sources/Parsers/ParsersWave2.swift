@@ -60,7 +60,7 @@ enum ComicPages {
 /// DOCX = ZIP + word/document.xml。XMLParser 抽 w:t、w:p 分段，
 /// 标题样式（Heading1/2、标题 1/2 或 outlineLvl 0/1）切章，core.xml 取标题作者。
 enum DOCXParser {
-    static func parse(url: URL, workDir: URL? = nil) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL? = nil, fallbackTitle: String? = nil) throws -> ParsedBook {
         let archive: Archive
         do { archive = try Archive(url: url, accessMode: .read) }
         catch { throw ParseError.corrupt("DOCX 不是有效的 ZIP") }
@@ -76,7 +76,7 @@ enum DOCXParser {
         guard let document = entryData("word/document.xml") else {
             throw ParseError.corrupt("DOCX 缺少 word/document.xml")
         }
-        var title = BookParser.fallbackTitle(url)
+        var title = (fallbackTitle ?? BookParser.fallbackTitle(url))
         var author = ""
         if let core = entryData("docProps/core.xml"),
            let coreText = String(data: core, encoding: .utf8) {
@@ -252,7 +252,7 @@ private final class DOCXDelegate: NSObject, XMLParserDelegate {
 /// \uN Unicode（跳过 \uc 个回退字符）、\par 分段、跳过 fonttbl/colortbl/info/pict
 /// 等目标组与 \* 未知目标组、\{ \} \\ 转义。分章走 TXT 章节正则。
 enum RTFParser {
-    static func parse(url: URL, workDir: URL? = nil) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL? = nil, fallbackTitle: String? = nil) throws -> ParsedBook {
         let data = try Data(contentsOf: url)
         let (text, images) = parseTextWithImages([UInt8](data))
         var writer = InlineImageWriter(workDir: workDir, prefix: "rtf")
@@ -272,7 +272,7 @@ enum RTFParser {
                            inlineImages: extracted.inlineImages)
         }
         guard !chapters.isEmpty else { throw ParseError.emptyContent }
-        return ParsedBook(title: BookParser.fallbackTitle(url), author: "", chapters: chapters)
+        return ParsedBook(title: (fallbackTitle ?? BookParser.fallbackTitle(url)), author: "", chapters: chapters)
     }
 
     private struct State {
@@ -621,7 +621,7 @@ enum TarParser {
 }
 
 enum CBTParser {
-    static func parse(url: URL, workDir: URL) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL, fallbackTitle: String? = nil) throws -> ParsedBook {
         let bytes = [UInt8](try Data(contentsOf: url))
         let images = try TarParser.entries(bytes)
             .filter { ComicPages.imageExts.contains(
@@ -630,7 +630,7 @@ enum CBTParser {
         guard !images.isEmpty else {
             throw ParseError.corrupt("CBT 内没有图片页")
         }
-        return try ComicPages.book(title: BookParser.fallbackTitle(url),
+        return try ComicPages.book(title: (fallbackTitle ?? BookParser.fallbackTitle(url)),
                                    images: images, workDir: workDir)
     }
 }
@@ -670,7 +670,7 @@ enum ZIPContainerParser {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    static func parseComic(url: URL, workDir: URL) throws -> ParsedBook {
+    static func parseComic(url: URL, workDir: URL, fallbackTitle: String? = nil) throws -> ParsedBook {
         let archive: Archive
         do { archive = try Archive(url: url, accessMode: .read) }
         catch { throw ParseError.corrupt("ZIP 无法打开") }
@@ -698,7 +698,7 @@ enum ZIPContainerParser {
             }
             throw ParseError.corrupt("ZIP 内既没有支持格式的书，也没有图片页")
         }
-        return try ComicPages.book(title: BookParser.fallbackTitle(url),
+        return try ComicPages.book(title: (fallbackTitle ?? BookParser.fallbackTitle(url)),
                                    images: images, workDir: workDir)
     }
 }
@@ -761,7 +761,7 @@ enum RARParser {
         return books.isEmpty ? nil : books
     }
 
-    static func parse(url: URL, workDir: URL) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL, fallbackTitle: String? = nil) throws -> ParsedBook {
         let entries = try extractEntries(url: url)
         let images = entries.filter {
             ComicPages.imageExts.contains(($0.name as NSString).pathExtension.lowercased())
@@ -769,7 +769,7 @@ enum RARParser {
         guard !images.isEmpty else {
             throw ParseError.corrupt("RAR 内没有图片页（内含书籍请从导入入口逐本导入）")
         }
-        return try ComicPages.book(title: BookParser.fallbackTitle(url),
+        return try ComicPages.book(title: (fallbackTitle ?? BookParser.fallbackTitle(url)),
                                    images: images, workDir: workDir)
     }
 
@@ -905,7 +905,7 @@ enum RARParser {
 /// 长度=载荷+9）、'$' 正文 zlib 块（长度=压缩字节+9）、0xF1 块尾、0x81 块索引、0x0C 文件尾。
 /// 结构经 umdlib 写入端源码核实；真实文件未实测，解析全程防御性校验。
 enum UMDParser {
-    static func parse(url: URL, workDir: URL? = nil) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL? = nil, fallbackTitle: String? = nil) throws -> ParsedBook {
         let bytes = [UInt8](try Data(contentsOf: url))
         guard bytes.count > 12, Array(bytes[0..<4]) == [0x89, 0x9B, 0x9A, 0xDE] else {
             throw ParseError.corrupt("不是 UMD 文件（头签名不匹配）")
@@ -982,7 +982,7 @@ enum UMDParser {
         let chapters = makeChapters(content: content, offsets: chapterOffsets,
                                     titles: chapterTitles)
         guard !chapters.isEmpty else { throw ParseError.emptyContent }
-        return ParsedBook(title: title ?? BookParser.fallbackTitle(url),
+        return ParsedBook(title: title ?? (fallbackTitle ?? BookParser.fallbackTitle(url)),
                           author: author, chapters: chapters)
     }
 
@@ -1087,7 +1087,7 @@ enum CHMParser {
         var length: Int
     }
 
-    static func parse(url: URL, workDir: URL? = nil) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL? = nil, fallbackTitle: String? = nil) throws -> ParsedBook {
         let bytes = [UInt8](try Data(contentsOf: url))
         let (entries, contentOffset) = try directory(bytes)
         let htmlEntries = entries.filter {
@@ -1199,7 +1199,7 @@ enum CHMParser {
                                     paragraphs: body, inlineImages: inlineImages))
         }
         guard !chapters.isEmpty else { throw ParseError.emptyContent }
-        return ParsedBook(title: bookTitle ?? BookParser.fallbackTitle(url),
+        return ParsedBook(title: bookTitle ?? (fallbackTitle ?? BookParser.fallbackTitle(url)),
                           author: "", chapters: chapters)
     }
 

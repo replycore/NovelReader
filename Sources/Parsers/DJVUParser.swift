@@ -24,7 +24,7 @@ import UniformTypeIdentifiers
 /// 在外部文件）明确报错。图像解码失败同理：有文本保留文本，无文本
 /// 抛错不出空白页。
 enum DJVUParser {
-    static func parse(url: URL, workDir: URL) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL, fallbackTitle: String? = nil) throws -> ParsedBook {
         let bytes = [UInt8](try Data(contentsOf: url))
         guard bytes.count >= 16, ByteReader.ascii(bytes, 0, 8) == "AT&TFORM" else {
             throw ParseError.corrupt("不是 DJVU 文件（AT&TFORM 签名不匹配）")
@@ -105,7 +105,7 @@ enum DJVUParser {
             if c.title.isEmpty { c.title = "第 \(result.count + 1) 页" }
             result.append(c)
         }
-        return ParsedBook(title: BookParser.fallbackTitle(url), author: "",
+        return ParsedBook(title: (fallbackTitle ?? BookParser.fallbackTitle(url)), author: "",
                           chapters: result)
     }
 

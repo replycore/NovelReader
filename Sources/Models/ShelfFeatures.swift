@@ -208,3 +208,29 @@ enum ShelfSortLogic {
         }
     }
 }
+
+// MARK: - 书籍信息编辑（D-58）
+
+/// 书名/作者规范化：去首尾空白；书名空返回 nil（拒绝保存），
+/// 作者可空。导入确认与已导入编辑共用，store 层同口径兜底。
+enum BookInfoEditLogic {
+    static func normalizedTitle(_ raw: String) -> String? {
+        let title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? nil : title
+    }
+
+    static func normalizedAuthor(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 把编辑结果写进待入架的书（导入确认）；书名空返回 nil。
+    static func applying(title rawTitle: String, author rawAuthor: String,
+                         groupID: UUID?, to book: Book) -> Book? {
+        guard let title = normalizedTitle(rawTitle) else { return nil }
+        var edited = book
+        edited.title = title
+        edited.author = normalizedAuthor(rawAuthor)
+        edited.groupID = groupID
+        return edited
+    }
+}

@@ -14,6 +14,18 @@ enum AppearanceMode: String, Codable, CaseIterable, Identifiable {
         case .dark: return .dark
         }
     }
+    /// 设置页说明随选择更新（D-56：旧文案写死「跟随系统」，
+    /// 选浅色/深色仍显示跟随说明，用户报不实时更新）
+    var detailText: String {
+        switch self {
+        case .system:
+            return "跟随系统：随 iOS 深色模式自动切换，阅读页自动夜间（可在 Aa 关）。"
+        case .light:
+            return "浅色：始终浅色，不随系统深色模式变化。"
+        case .dark:
+            return "深色：始终深色，阅读页自动夜间（可在 Aa 关）。"
+        }
+    }
 }
 
 extension ReaderTheme {

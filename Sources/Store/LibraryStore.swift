@@ -275,7 +275,13 @@ final class LibraryStore: ObservableObject {
                 try fm.removeItem(at: dest)
             }
             try fm.copyItem(at: sourceURL, to: dest)
-            let parsed = try BookParser.parse(url: dest, workDir: dir)
+            // 书名回落源文件名（去扩展名，D-57）：dest 已改名
+            // original.<ext>，不传源名则无元数据格式书名全是
+            // "original"（TXT/RTF/漫画/DJVU 必现，其余无元数据时现）
+            let parsed = try BookParser.parse(
+                url: dest, workDir: dir,
+                fallbackTitle: sourceURL.deletingPathExtension()
+                    .lastPathComponent)
             let cache = try JSONEncoder().encode(parsed.chapters)
             try cache.write(to: dir.appendingPathComponent("chapters.json"))
             var book = Book(
@@ -298,6 +304,30 @@ final class LibraryStore: ObservableObject {
         guard !prepared.isEmpty else { return }
         books.insert(contentsOf: prepared.reversed(), at: 0)
         saveLibrary()
+    }
+
+    /// 导入确认入架（D-58）：解析已备好、用户在编辑页确认后
+    /// 才入架；编辑后的书名/作者/分组已写进 book，封面图
+    /// 先校验可读再入架，避免入架后才报封面失败。
+    func commitPrepared(_ book: Book, coverData: Data? = nil) throws {
+        if let coverData,
+           Self.downscaledJPEG(data: coverData,
+                               maxDimension: CoverImageSizing.maxDimension)
+               == nil {
+            throw AssetError.imageUnreadable
+        }
+        commitImported([book])
+        if let coverData {
+            try setCustomCover(bookID: book.id, imageData: coverData)
+        }
+    }
+
+    /// 放弃待确认导入（跳过/取消全部，D-58）：清解析残目录，
+    /// 不入架。已入架的书不在此列，不受影响。
+    func discardPrepared(_ prepared: [Book]) {
+        for book in prepared {
+            try? fm.removeItem(at: bookDir(book))
+        }
     }
 
     /// 导入入口（同步，WiFi 传书等已在后台/小文件路径用）：
@@ -323,23 +353,29 @@ final class LibraryStore: ObservableObject {
         return book
     }
 
-    /// 异步批量导入（第十四波 D-53）：逐文件后台拷贝/解析，
-    /// 主线程只入架与报进度，大 TXT 不卡 UI。progress 在
-    /// 主线程回调阶段文案（含第几本/文件名/大小）；返回
-    /// 逐文件错误汇总（空=全成功）。安全作用域由调用方在
-    /// await 期间持有。取消（第十六波 D-55）：调用方取消
-    /// 外层 Task 后，当前文件解析完不入架（残目录清掉）、
-    /// 后续文件不再导入，已入架的保留；单文件解析内无
-    /// 取消点，不假装能中断解析本身。
-    func importBooksAsync(
+    /// 异步批量解析待确认（D-58 导入确认步）：逐文件后台
+    /// 拷贝/解析，备好的书不入架，交调用方弹编辑页确认后
+    /// commitPrepared 入架、跳过/取消 discardPrepared 清残。
+    /// progress 主线程回调阶段文案；安全作用域由调用方在
+    /// await 期间持有。取消：已备好的全部放弃清残（尚未
+    /// 入架，无「已入架保留」问题），后续文件不再解析；
+    /// 单文件解析内无取消点，不假装能中断解析本身。
+    struct PreparedImport {
+        var books: [Book] = []
+        var errors: [String] = []
+    }
+
+    func prepareBooksAsync(
         from urls: [URL],
         progress: @escaping @MainActor (String) -> Void
-    ) async -> [String] {
-        var errors: [String] = []
+    ) async -> PreparedImport {
+        var result = PreparedImport()
         let dir = booksDir
         for (index, url) in urls.enumerated() {
             if Task.isCancelled {
-                errors.append("已取消导入（已入架的保留）")
+                discardPrepared(result.books)
+                result.books = []
+                result.errors.append("已取消导入")
                 break
             }
             let size = (try? url.resourceValues(
@@ -356,24 +392,34 @@ final class LibraryStore: ObservableObject {
                     try Self.prepareImportBooks(from: url, booksDir: dir)
                 }.value
                 if Task.isCancelled {
-                    // 取消后解析完的书不入架，残目录清掉
-                    for book in outcome.books {
-                        try? fm.removeItem(at: bookDir(book))
-                    }
-                    errors.append("已取消导入（已入架的保留）")
+                    discardPrepared(result.books + outcome.books)
+                    result.books = []
+                    result.errors.append("已取消导入")
                     break
                 }
-                commitImported(outcome.books)
+                result.books.append(contentsOf: outcome.books)
                 if let failure = outcome.failureMessage {
-                    errors.append(
+                    result.errors.append(
                         "\(url.lastPathComponent)：\(failure)")
                 }
             } catch {
-                errors.append(
+                result.errors.append(
                     "\(url.lastPathComponent)：\(error.localizedDescription)")
             }
         }
-        return errors
+        return result
+    }
+
+    /// 异步批量导入直接入架（WiFi 传书用，浏览器端无编辑
+    /// 确认步）：解析备好即入架，返回逐文件错误汇总。
+    func importBooksAsync(
+        from urls: [URL],
+        progress: @escaping @MainActor (String) -> Void
+    ) async -> [String] {
+        let prepared = await prepareBooksAsync(
+            from: urls, progress: progress)
+        commitImported(prepared.books)
+        return prepared.errors
     }
 
     func delete(_ book: Book) {
@@ -482,7 +528,8 @@ final class LibraryStore: ObservableObject {
         guard let safeName = safeBasename(book.fileName) else { return [] }
         let original = bookDir.appendingPathComponent(safeName)
         if let parsed = try? BookParser.parse(
-            url: original, workDir: bookDir) {
+            url: original, workDir: bookDir,
+            fallbackTitle: book.title) {
             if let data = try? JSONEncoder().encode(parsed.chapters) {
                 try? data.write(to: cache)
             }
@@ -501,7 +548,9 @@ final class LibraryStore: ObservableObject {
         // 缓存丢失时从原文件重解析
         guard let safeName = Self.safeBasename(book.fileName) else { return [] }
         let original = bookDir(book).appendingPathComponent(safeName)
-        if let parsed = try? BookParser.parse(url: original, workDir: bookDir(book)) {
+        if let parsed = try? BookParser.parse(
+            url: original, workDir: bookDir(book),
+            fallbackTitle: book.title) {
             if let data = try? JSONEncoder().encode(parsed.chapters) {
                 try? data.write(to: cache)
             }
@@ -604,6 +653,25 @@ final class LibraryStore: ObservableObject {
         let group = BookGroup(name: name)
         groups.append(group)
         return group
+    }
+
+    /// 编辑书籍信息（D-58，合并 D-57 长按改书名）：书名
+    /// 去空白后非空才保存，作者可空，分组须存在或未分组；
+    /// 任一不合法整笔拒绝不落盘。封面走 set/removeCustomCover。
+    @discardableResult
+    func updateBookInfo(bookID: UUID, title rawTitle: String,
+                        author rawAuthor: String,
+                        groupID: UUID?) -> Bool {
+        guard let title = BookInfoEditLogic.normalizedTitle(rawTitle),
+              groupID == nil
+                || groups.contains(where: { $0.id == groupID }),
+              let i = books.firstIndex(where: { $0.id == bookID })
+        else { return false }
+        books[i].title = title
+        books[i].author = BookInfoEditLogic.normalizedAuthor(rawAuthor)
+        books[i].groupID = groupID
+        saveLibrary()
+        return true
     }
 
     func renameGroup(id: UUID, name rawName: String) throws {

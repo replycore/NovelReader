@@ -16,7 +16,7 @@ import Foundation
 ///   真实样本验证（见 DESIGN D-46 风险），recindex 为规格直读。
 enum MOBIParser {
 
-    static func parse(url: URL, workDir: URL? = nil) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL? = nil, fallbackTitle: String? = nil) throws -> ParsedBook {
         let data = try Data(contentsOf: url)
         let bytes = [UInt8](data)
         let records = try pdbRecords(bytes)
@@ -139,7 +139,7 @@ enum MOBIParser {
         let html = decodeText(htmlBytes, encoding: encoding)
 
         let pdbName = pdbTitle(bytes)
-        let title = exthTitle ?? fullName ?? pdbName ?? BookParser.fallbackTitle(url)
+        let title = exthTitle ?? fullName ?? pdbName ?? (fallbackTitle ?? BookParser.fallbackTitle(url))
         // 内嵌图提取（D-46）：recindex/kindle:embed → 图片记录落盘
         var extractedImages: [Int: String] = [:]
         func extractImage(recordIndex: Int) -> String? {

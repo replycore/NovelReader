@@ -39,7 +39,7 @@ struct SettingsView: View {
                         ForEach(AppearanceMode.allCases) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented)
-                    Text("跟随系统：随 iOS 深色模式自动切换，阅读页自动夜间（可在 Aa 关）。")
+                    Text(store.appearanceMode.detailText)
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 Section("在线听书") {
@@ -167,9 +167,9 @@ struct SettingsView: View {
                 }
             }
             .sheet(isPresented: $showTTS) {
-                TTSView(chapter: nil, onPlayChapter: nil)
+                TTSView(chapter: nil, onPlayChapter: nil).appAppearance()
             }
-            .sheet(isPresented: $showWiFi) { WiFiTransferView() }
+            .sheet(isPresented: $showWiFi) { WiFiTransferView().appAppearance() }
             // 全部听书设置变更同步播放器（第十五波 D-54
             // 审计：旧实现只同步后台播放，在设置页朗读中
             // 改睡眠定时/淡出不重排，要等下次朗读才生效）

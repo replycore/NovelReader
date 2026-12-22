@@ -348,20 +348,20 @@ struct ReaderView: View {
                 }
             }
         }
-        .sheet(isPresented: $showTOC) { tocSheet }
+        .sheet(isPresented: $showTOC) { tocSheet.appAppearance() }
         .sheet(isPresented: $showTTS) {
-            TTSView(chapter: chapter) { playChapter() }
+            TTSView(chapter: chapter) { playChapter() }.appAppearance()
         }
-        .sheet(isPresented: $showSearch) { searchSheet }
+        .sheet(isPresented: $showSearch) { searchSheet.appAppearance() }
         .sheet(isPresented: Binding(
             get: { editingNoteParagraph != nil },
             set: { if !$0 { editingNoteParagraph = nil } })) {
-            noteEditorSheet
+            noteEditorSheet.appAppearance()
         }
         .sheet(isPresented: Binding(
             get: { zoomImageName != nil },
             set: { if !$0 { zoomImageName = nil } })) {
-            if let zoomImageName { zoomSheet(fileName: zoomImageName) }
+            if let zoomImageName { zoomSheet(fileName: zoomImageName).appAppearance() }
         }
     }
 

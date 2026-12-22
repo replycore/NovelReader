@@ -6,27 +6,46 @@ import ZIPFoundation
 /// 解不了的特性抛 unsupportedFeature 写明原因，绝不假装支持。
 /// - Parameter workDir: 该书的沙盒目录（漫画图片页解到 workDir/pages/）
 enum BookParser {
-    static func parse(url: URL, workDir: URL) throws -> ParsedBook {
+    /// fallbackTitle：源文件名（去扩展名）。导入管线把原文件
+    /// 拷贝改名为 original.<ext> 后再解析（D-57），解析器
+    /// 无元数据时必须回落源文件名，不能拿存储文件名 original
+    /// 当书名；nil 时回落 url 本身基名（直接解析源文件路径）。
+    static func parse(url: URL, workDir: URL,
+                      fallbackTitle: String? = nil) throws -> ParsedBook {
         let ext = url.pathExtension.lowercased()
+        let fb = normalizedTitle(fallbackTitle) ?? fallbackTitle(url)
+        var parsed: ParsedBook
         switch ext {
-        case "txt": return try TXTParser.parse(url: url)
-        case "epub": return try EPUBParser.parse(url: url, workDir: workDir)
-        case "fb2": return try FB2Parser.parse(url: url, workDir: workDir)
-        case "html", "htm": return try HTMLParser.parse(url: url)
-        case "pdf": return try PDFParser.parse(url: url)
-        case "cbz": return try CBZParser.parse(url: url, workDir: workDir)
-        case "docx": return try DOCXParser.parse(url: url, workDir: workDir)
-        case "rtf": return try RTFParser.parse(url: url, workDir: workDir)
-        case "mobi", "azw", "azw3", "prc": return try MOBIParser.parse(url: url, workDir: workDir)
-        case "cbt": return try CBTParser.parse(url: url, workDir: workDir)
-        case "cbr", "rar": return try RARParser.parse(url: url, workDir: workDir)
-        case "zip": return try ZIPContainerParser.parseComic(url: url, workDir: workDir)
-        case "umd": return try UMDParser.parse(url: url)
-        case "chm": return try CHMParser.parse(url: url, workDir: workDir)
-        case "djvu": return try DJVUParser.parse(url: url, workDir: workDir)
-        case "doc": return try DOCParser.parse(url: url)
+        case "txt": parsed = try TXTParser.parse(url: url, fallbackTitle: fb)
+        case "epub": parsed = try EPUBParser.parse(url: url, workDir: workDir, fallbackTitle: fb)
+        case "fb2": parsed = try FB2Parser.parse(url: url, workDir: workDir, fallbackTitle: fb)
+        case "html", "htm": parsed = try HTMLParser.parse(url: url, fallbackTitle: fb)
+        case "pdf": parsed = try PDFParser.parse(url: url, fallbackTitle: fb)
+        case "cbz": parsed = try CBZParser.parse(url: url, workDir: workDir, fallbackTitle: fb)
+        case "docx": parsed = try DOCXParser.parse(url: url, workDir: workDir, fallbackTitle: fb)
+        case "rtf": parsed = try RTFParser.parse(url: url, workDir: workDir, fallbackTitle: fb)
+        case "mobi", "azw", "azw3", "prc": parsed = try MOBIParser.parse(url: url, workDir: workDir, fallbackTitle: fb)
+        case "cbt": parsed = try CBTParser.parse(url: url, workDir: workDir, fallbackTitle: fb)
+        case "cbr", "rar": parsed = try RARParser.parse(url: url, workDir: workDir, fallbackTitle: fb)
+        case "zip": parsed = try ZIPContainerParser.parseComic(url: url, workDir: workDir, fallbackTitle: fb)
+        case "umd": parsed = try UMDParser.parse(url: url, fallbackTitle: fb)
+        case "chm": parsed = try CHMParser.parse(url: url, workDir: workDir, fallbackTitle: fb)
+        case "djvu": parsed = try DJVUParser.parse(url: url, workDir: workDir, fallbackTitle: fb)
+        case "doc": parsed = try DOCParser.parse(url: url, fallbackTitle: fb)
         default: throw ParseError.unknownFormat(ext)
         }
+        // 元数据标题为空/纯空白（空 dc:title、空 PDF Title 等）
+        // 一律回落文件名，书架不出现空书名（D-57）
+        parsed.title = normalizedTitle(parsed.title) ?? fb
+        return parsed
+    }
+
+    /// 标题规范化：去首尾空白，空串视为无标题
+    static func normalizedTitle(_ title: String?) -> String? {
+        guard let trimmed = title?.trimmingCharacters(
+            in: .whitespacesAndNewlines), !trimmed.isEmpty
+        else { return nil }
+        return trimmed
     }
 
     static func fallbackTitle(_ url: URL) -> String {
@@ -252,12 +271,12 @@ extension InlineImageExtractor {
 // MARK: - TXT
 
 enum TXTParser {
-    static func parse(url: URL) throws -> ParsedBook {
+    static func parse(url: URL, fallbackTitle: String? = nil) throws -> ParsedBook {
         let data = try Data(contentsOf: url)
         guard let text = decode(data) else { throw ParseError.corrupt("TXT 编码无法识别") }
         let chapters = splitChapters(text)
         guard !chapters.isEmpty else { throw ParseError.emptyContent }
-        return ParsedBook(title: BookParser.fallbackTitle(url), author: "", chapters: chapters)
+        return ParsedBook(title: (fallbackTitle ?? BookParser.fallbackTitle(url)), author: "", chapters: chapters)
     }
 
     /// 编码探测：UTF-8 → GB18030（覆盖 GBK）→ Big5
@@ -281,7 +300,7 @@ enum TXTParser {
 // MARK: - EPUB
 
 enum EPUBParser {
-    static func parse(url: URL, workDir: URL? = nil) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL? = nil, fallbackTitle: String? = nil) throws -> ParsedBook {
         let archive: Archive
         do { archive = try Archive(url: url, accessMode: .read) }
         catch { throw ParseError.corrupt("EPUB 不是有效的 ZIP") }
@@ -325,7 +344,7 @@ enum EPUBParser {
         let opfDir = (opfPath as NSString).deletingLastPathComponent
 
         let title = TextCleaner.firstMatch("<dc:title[^>]*>(.*?)</dc:title>", in: opf)
-            .map(TextCleaner.stripTags) ?? BookParser.fallbackTitle(url)
+            .map(TextCleaner.stripTags) ?? (fallbackTitle ?? BookParser.fallbackTitle(url))
         let author = TextCleaner.firstMatch("<dc:creator[^>]*>(.*?)</dc:creator>", in: opf)
             .map(TextCleaner.stripTags) ?? ""
 
@@ -389,7 +408,7 @@ enum EPUBParser {
 // MARK: - FB2
 
 enum FB2Parser {
-    static func parse(url: URL, workDir: URL? = nil) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL? = nil, fallbackTitle: String? = nil) throws -> ParsedBook {
         let data = try Data(contentsOf: url)
         let delegate = FB2Delegate()
         let parser = XMLParser(data: data)
@@ -419,7 +438,7 @@ enum FB2Parser {
                            imageNames: chapter.imageNames,
                            inlineImages: extracted.inlineImages)
         }
-        return ParsedBook(title: delegate.bookTitle ?? BookParser.fallbackTitle(url),
+        return ParsedBook(title: delegate.bookTitle ?? (fallbackTitle ?? BookParser.fallbackTitle(url)),
                           author: delegate.author, chapters: chapters)
     }
 }
@@ -532,11 +551,11 @@ private final class FB2Delegate: NSObject, XMLParserDelegate {
 // MARK: - HTML
 
 enum HTMLParser {
-    static func parse(url: URL) throws -> ParsedBook {
+    static func parse(url: URL, fallbackTitle: String? = nil) throws -> ParsedBook {
         let data = try Data(contentsOf: url)
         guard let html = TXTParser.decode(data) else { throw ParseError.corrupt("HTML 编码无法识别") }
         let title = TextCleaner.firstMatch("<title[^>]*>(.*?)</title>", in: html)
-            .map(TextCleaner.stripTags) ?? BookParser.fallbackTitle(url)
+            .map(TextCleaner.stripTags) ?? (fallbackTitle ?? BookParser.fallbackTitle(url))
         // 按 h1/h2 切章；无标题则单章
         var parts: [String] = [html]
         if let regex = try? NSRegularExpression(pattern: "<h[12][\\s>]", options: .caseInsensitive) {
@@ -574,11 +593,11 @@ enum HTMLParser {
 // MARK: - PDF（PDFKit）
 
 enum PDFParser {
-    static func parse(url: URL) throws -> ParsedBook {
+    static func parse(url: URL, fallbackTitle: String? = nil) throws -> ParsedBook {
         guard let doc = PDFDocument(url: url) else { throw ParseError.corrupt("PDF 无法打开") }
         if doc.isEncrypted && doc.isLocked { throw ParseError.drmProtected }
         let title = doc.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String
-            ?? BookParser.fallbackTitle(url)
+            ?? (fallbackTitle ?? BookParser.fallbackTitle(url))
         let author = doc.documentAttributes?[PDFDocumentAttribute.authorAttribute] as? String ?? ""
 
         func pageText(_ range: Range<Int>) -> [String] {
@@ -634,7 +653,7 @@ enum PDFParser {
 // MARK: - CBZ（ZIP 图片序）
 
 enum CBZParser {
-    static func parse(url: URL, workDir: URL) throws -> ParsedBook {
+    static func parse(url: URL, workDir: URL, fallbackTitle: String? = nil) throws -> ParsedBook {
         let archive: Archive
         do { archive = try Archive(url: url, accessMode: .read) }
         catch { throw ParseError.corrupt("CBZ 不是有效的 ZIP") }
@@ -662,8 +681,8 @@ enum CBZParser {
             try data.write(to: pagesDir.appendingPathComponent(name))
             names.append(name)
         }
-        let chapter = Chapter(index: 0, title: BookParser.fallbackTitle(url),
+        let chapter = Chapter(index: 0, title: (fallbackTitle ?? BookParser.fallbackTitle(url)),
                               paragraphs: [], imageNames: names)
-        return ParsedBook(title: BookParser.fallbackTitle(url), author: "", chapters: [chapter])
+        return ParsedBook(title: (fallbackTitle ?? BookParser.fallbackTitle(url)), author: "", chapters: [chapter])
     }
 }

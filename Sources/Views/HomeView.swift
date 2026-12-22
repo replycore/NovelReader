@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -31,10 +30,6 @@ struct HomeView: View {
     @State private var ungroupedCollapsed = false
     @State private var showWiFi = false
     @State private var showGroupManager = false
-    @State private var coverTarget: Book?
-    @State private var coverPhotoItem: PhotosPickerItem?
-    @State private var showCoverPhotoPicker = false
-    @State private var showCoverFileImporter = false
     @State private var coverError: String?
     @State private var showGoalAchieved = false
     // 第十三波 D-52：书架批量多选
@@ -45,6 +40,11 @@ struct HomeView: View {
     /// 大 TXT 后台解析不卡 UI
     @State private var importProgressText: String?
     @State private var importTask: Task<Void, Never>?
+    // D-58：书籍信息编辑（长按已导入）+ 导入确认队列
+    @State private var editTarget: Book?
+    @State private var pendingImports: [Book] = []
+    @State private var pendingImportTotal = 0
+    @State private var pendingImportErrors: [String] = []
 
     enum GroupFilter: Hashable {
         case all, ungrouped, group(UUID)
@@ -261,39 +261,34 @@ struct HomeView: View {
                           allowsMultipleSelection: true) { result in
                 handleImport(result)
             }
-            .sheet(isPresented: $showSettings) { SettingsView() }
-            .sheet(isPresented: $showWiFi) { WiFiTransferView() }
-            .sheet(isPresented: $showGroupManager) { GroupManagerView() }
-            .photosPicker(isPresented: $showCoverPhotoPicker,
-                          selection: $coverPhotoItem, matching: .images)
-            .onChange(of: coverPhotoItem) { _, item in
-                guard let item, let target = coverTarget else { return }
-                Task {
-                    if let data = try? await item.loadTransferable(
-                        type: Data.self) {
-                        applyCover(data: data, book: target)
-                    } else {
-                        coverError = "读不到这张图片，请换一张"
-                    }
-                    coverPhotoItem = nil
-                    coverTarget = nil
+            .sheet(isPresented: $showSettings) { SettingsView().appAppearance() }
+            .sheet(isPresented: $showWiFi) { WiFiTransferView().appAppearance() }
+            .sheet(isPresented: $showGroupManager) { GroupManagerView().appAppearance() }
+            .sheet(item: $editTarget) { book in
+                BookInfoEditorView(book: book, isImport: false) { result in
+                    saveEditedBook(book, result: result)
                 }
+                .appAppearance()
             }
-            .fileImporter(isPresented: $showCoverFileImporter,
-                          allowedContentTypes: [.image]) { result in
-                defer { coverTarget = nil }
-                guard let target = coverTarget else { return }
-                switch result {
-                case .success(let url):
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    if let data = try? Data(contentsOf: url) {
-                        applyCover(data: data, book: target)
-                    } else {
-                        coverError = "读不到这张图片，请换一张"
-                    }
-                case .failure(let error):
-                    coverError = error.localizedDescription
+            // 导入确认队列（D-58）：逐本编辑确认，id 切换重建
+            // 编辑页状态；下滑关闭=取消全部待确认
+            .sheet(isPresented: Binding(
+                get: { !pendingImports.isEmpty },
+                set: { if !$0 { cancelPendingImports() } })) {
+                if let book = pendingImports.first {
+                    BookInfoEditorView(
+                        book: book, isImport: true,
+                        queueText: "待确认 \(pendingImportTotal - pendingImports.count + 1) / \(pendingImportTotal) 本",
+                        onSave: { result in
+                            confirmPendingImport(book, result: result)
+                        },
+                        onSkip: { skipPendingImport(book) },
+                        onImportAllRemaining: { result in
+                            importAllPending(book, result: result)
+                        },
+                        onCancelAll: { cancelPendingImports() })
+                    .id(book.id)
+                    .appAppearance()
                 }
             }
     }
@@ -453,12 +448,105 @@ struct HomeView: View {
         }
     }
 
-    private func applyCover(data: Data, book: Book) {
-        do { try store.setCustomCover(bookID: book.id, imageData: data) }
-        catch { coverError = error.localizedDescription }
+    /// 已导入编辑保存（D-58）：信息与封面一并落盘，
+    /// 书架 @Published 即时刷新
+    private func saveEditedBook(_ book: Book,
+                                result: BookInfoEditResult) {
+        guard store.updateBookInfo(bookID: book.id, title: result.title,
+                                   author: result.author,
+                                   groupID: result.groupID) else {
+            coverError = "书名不能为空，信息未保存"
+            return
+        }
+        switch result.cover {
+        case .keep:
+            break
+        case .replace(let data):
+            do {
+                try store.setCustomCover(bookID: book.id, imageData: data)
+            } catch {
+                coverError = error.localizedDescription
+            }
+        case .remove:
+            store.removeCustomCover(bookID: book.id)
+        }
     }
 
-    /// 长按菜单：移入分组 / 换封面 / 恢复默认封面 / 删除
+    private func applying(_ result: BookInfoEditResult,
+                          to book: Book) -> Book {
+        // 编辑页已保证书名非空，兜底回原书不丢导入
+        BookInfoEditLogic.applying(title: result.title,
+                                   author: result.author,
+                                   groupID: result.groupID,
+                                   to: book) ?? book
+    }
+
+    private func confirmPendingImport(_ book: Book,
+                                      result: BookInfoEditResult) {
+        var coverData: Data? = nil
+        if case .replace(let data) = result.cover { coverData = data }
+        do {
+            try store.commitPrepared(applying(result, to: book),
+                                     coverData: coverData)
+        } catch {
+            store.discardPrepared([book])
+            pendingImportErrors.append(
+                "\(book.title)：\(error.localizedDescription)")
+        }
+        pendingImports.removeAll { $0.id == book.id }
+        finishPendingImportsIfDone()
+    }
+
+    private func skipPendingImport(_ book: Book) {
+        store.discardPrepared([book])
+        pendingImports.removeAll { $0.id == book.id }
+        finishPendingImportsIfDone()
+    }
+
+    /// 全部直接导入：当前本用已编辑信息，其余按解析结果
+    /// 直接入架，不再逐本确认
+    private func importAllPending(_ book: Book,
+                                  result: BookInfoEditResult) {
+        let rest = pendingImports.filter { $0.id != book.id }
+        var coverData: Data? = nil
+        if case .replace(let data) = result.cover { coverData = data }
+        do {
+            try store.commitPrepared(applying(result, to: book),
+                                     coverData: coverData)
+        } catch {
+            store.discardPrepared([book])
+            pendingImportErrors.append(
+                "\(book.title)：\(error.localizedDescription)")
+        }
+        for pending in rest {
+            do { try store.commitPrepared(pending) }
+            catch {
+                store.discardPrepared([pending])
+                pendingImportErrors.append(
+                    "\(pending.title)：\(error.localizedDescription)")
+            }
+        }
+        pendingImports = []
+        finishPendingImportsIfDone()
+    }
+
+    private func cancelPendingImports() {
+        guard !pendingImports.isEmpty else { return }
+        store.discardPrepared(pendingImports)
+        pendingImports = []
+        finishPendingImportsIfDone()
+    }
+
+    private func finishPendingImportsIfDone() {
+        guard pendingImports.isEmpty else { return }
+        pendingImportTotal = 0
+        if !pendingImportErrors.isEmpty {
+            importError = pendingImportErrors.joined(separator: "\n")
+            pendingImportErrors = []
+        }
+    }
+
+    /// 长按菜单：移入分组 / 编辑书籍信息（书名作者封面分组，D-58）/ 删除
     @ViewBuilder
     private func bookContextMenu(_ book: Book) -> some View {
         Menu {
@@ -483,23 +571,9 @@ struct HomeView: View {
             Label("移入分组", systemImage: "folder")
         }
         Button {
-            coverTarget = book
-            showCoverPhotoPicker = true
+            editTarget = book
         } label: {
-            Label("从相册换封面", systemImage: "photo")
-        }
-        Button {
-            coverTarget = book
-            showCoverFileImporter = true
-        } label: {
-            Label("从文件换封面", systemImage: "doc")
-        }
-        if book.customCoverFileName != nil {
-            Button {
-                store.removeCustomCover(bookID: book.id)
-            } label: {
-                Label("恢复默认封面", systemImage: "arrow.uturn.backward")
-            }
+            Label("编辑书籍信息", systemImage: "pencil")
         }
         Button {
             isSelecting = true
@@ -836,14 +910,18 @@ struct HomeView: View {
         case .failure(let error):
             importError = error.localizedDescription
         case .success(let urls):
-            guard importProgressText == nil else { return }
+            guard importProgressText == nil,
+                  pendingImports.isEmpty else { return }
             importProgressText = "准备导入…"
             importTask = Task {
-                // 安全作用域在整个异步导入期间持有（D-53）
+                // 安全作用域在整个异步解析期间持有（D-53）
                 let scopedURLs = urls.filter {
                     $0.startAccessingSecurityScopedResource()
                 }
-                let errors = await store.importBooksAsync(from: urls) {
+                // 解析后不直接入架（D-58）：进确认队列逐本
+                // 编辑书名/作者/封面/分组，确认才入架
+                let prepared = await store.prepareBooksAsync(
+                    from: urls) {
                     importProgressText = $0
                 }
                 for url in scopedURLs {
@@ -851,8 +929,12 @@ struct HomeView: View {
                 }
                 importProgressText = nil
                 importTask = nil
-                if !errors.isEmpty {
-                    importError = errors.joined(separator: "\n")
+                pendingImportErrors = prepared.errors
+                if prepared.books.isEmpty {
+                    finishPendingImportsIfDone()
+                } else {
+                    pendingImports = prepared.books
+                    pendingImportTotal = prepared.books.count
                 }
             }
         }
