@@ -313,6 +313,36 @@ struct ReaderSettings: Codable, Equatable {
     var traditional: Bool = false
     var autoScroll: Bool = false
     var autoScrollSpeed: Double = 30 // pt/s
+    // D-71 阅读布局配置（参考布局编辑器分区）：常规/大标题/
+    // 正文加粗/页面双页/小部件，全部真接渲染，旧 JSON 缺省
+    /// 布局配置名（常规区可改，存预设时作默认名）
+    var layoutName: String = "简洁"
+    /// 状态栏常显；关时菜单隐藏后状态栏一并隐藏
+    var statusBarAlwaysVisible: Bool = true
+    /// 大标题：章首大标题显示/对齐/上边距/与正文距/与字数行距
+    var showChapterTitle: Bool = true
+    var titleAlignment: HeaderFooterAlignment = .leading
+    var titleTopMargin: Double = 0
+    var titleBodySpacing: Double = 14
+    var titleParagraphSpacing: Double = 0
+    /// 正文加粗量 0...1（描边加粗，导入字体同样生效，
+    /// 与离散字重叠加；0=不额外加粗）
+    var boldAmount: Double = 0
+    /// 页面排版：单页/双页 + 横屏自动双页与双页线参数
+    var pageLayoutMode: PageLayoutMode = .single
+    var landscapeAutoDoublePage: Bool = true
+    var doublePageLineEnabled: Bool = true
+    var doublePageGap: Double = 35
+    var doublePageLineWidth: Double = 1
+    var doublePageLineHeightRatio: Double = 0.8
+    var doublePageLineOpacity: Double = 0.8
+    /// 小部件（小标题）：字号/位置/偏移/标题内容口径
+    var widgetTitleEnabled: Bool = false
+    var widgetFontSize: Double = 12
+    var widgetTitlePosition: WidgetTitlePosition = .topLeading
+    var widgetOffsetX: Double = 0
+    var widgetOffsetY: Double = 0
+    var widgetTitleContent: WidgetTitleContent = .chapterExceptFirstPage
 
     var theme: ReaderTheme {
         ReaderTheme.all.first { $0.name == themeName } ?? ReaderTheme.all[1]
@@ -340,6 +370,15 @@ struct ReaderSettings: Codable, Equatable {
         case headerAlignment, footerAlignment
         case leftTapAction, rightTapAction, centerTapAction
         case textSelectionEnabled
+        case layoutName, statusBarAlwaysVisible
+        case showChapterTitle, titleAlignment, titleTopMargin
+        case titleBodySpacing, titleParagraphSpacing, boldAmount
+        case pageLayoutMode, landscapeAutoDoublePage
+        case doublePageLineEnabled, doublePageGap
+        case doublePageLineWidth, doublePageLineHeightRatio
+        case doublePageLineOpacity, widgetTitleEnabled
+        case widgetFontSize, widgetTitlePosition
+        case widgetOffsetX, widgetOffsetY, widgetTitleContent
     }
 
     init(from decoder: Decoder) throws {
@@ -385,6 +424,27 @@ struct ReaderSettings: Codable, Equatable {
         rightTapAction = c.decodeTolerant(TapAction.self, forKey: .rightTapAction) ?? d.rightTapAction
         centerTapAction = c.decodeTolerant(TapAction.self, forKey: .centerTapAction) ?? d.centerTapAction
         textSelectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .textSelectionEnabled) ?? d.textSelectionEnabled
+        layoutName = try c.decodeIfPresent(String.self, forKey: .layoutName) ?? d.layoutName
+        statusBarAlwaysVisible = try c.decodeIfPresent(Bool.self, forKey: .statusBarAlwaysVisible) ?? d.statusBarAlwaysVisible
+        showChapterTitle = try c.decodeIfPresent(Bool.self, forKey: .showChapterTitle) ?? d.showChapterTitle
+        titleAlignment = c.decodeTolerant(HeaderFooterAlignment.self, forKey: .titleAlignment) ?? d.titleAlignment
+        titleTopMargin = try c.decodeIfPresent(Double.self, forKey: .titleTopMargin) ?? d.titleTopMargin
+        titleBodySpacing = try c.decodeIfPresent(Double.self, forKey: .titleBodySpacing) ?? d.titleBodySpacing
+        titleParagraphSpacing = try c.decodeIfPresent(Double.self, forKey: .titleParagraphSpacing) ?? d.titleParagraphSpacing
+        boldAmount = try c.decodeIfPresent(Double.self, forKey: .boldAmount) ?? d.boldAmount
+        pageLayoutMode = c.decodeTolerant(PageLayoutMode.self, forKey: .pageLayoutMode) ?? d.pageLayoutMode
+        landscapeAutoDoublePage = try c.decodeIfPresent(Bool.self, forKey: .landscapeAutoDoublePage) ?? d.landscapeAutoDoublePage
+        doublePageLineEnabled = try c.decodeIfPresent(Bool.self, forKey: .doublePageLineEnabled) ?? d.doublePageLineEnabled
+        doublePageGap = try c.decodeIfPresent(Double.self, forKey: .doublePageGap) ?? d.doublePageGap
+        doublePageLineWidth = try c.decodeIfPresent(Double.self, forKey: .doublePageLineWidth) ?? d.doublePageLineWidth
+        doublePageLineHeightRatio = try c.decodeIfPresent(Double.self, forKey: .doublePageLineHeightRatio) ?? d.doublePageLineHeightRatio
+        doublePageLineOpacity = try c.decodeIfPresent(Double.self, forKey: .doublePageLineOpacity) ?? d.doublePageLineOpacity
+        widgetTitleEnabled = try c.decodeIfPresent(Bool.self, forKey: .widgetTitleEnabled) ?? d.widgetTitleEnabled
+        widgetFontSize = try c.decodeIfPresent(Double.self, forKey: .widgetFontSize) ?? d.widgetFontSize
+        widgetTitlePosition = c.decodeTolerant(WidgetTitlePosition.self, forKey: .widgetTitlePosition) ?? d.widgetTitlePosition
+        widgetOffsetX = try c.decodeIfPresent(Double.self, forKey: .widgetOffsetX) ?? d.widgetOffsetX
+        widgetOffsetY = try c.decodeIfPresent(Double.self, forKey: .widgetOffsetY) ?? d.widgetOffsetY
+        widgetTitleContent = c.decodeTolerant(WidgetTitleContent.self, forKey: .widgetTitleContent) ?? d.widgetTitleContent
         // 数值夹取（审计 L4）：备份/手改 JSON 越界值不进渲染
         fontSize = min(max(fontSize, 10), 40)
         letterSpacing = min(max(letterSpacing, -2), 10)
@@ -397,6 +457,17 @@ struct ReaderSettings: Codable, Equatable {
         backgroundImageOpacity = min(max(backgroundImageOpacity, 0), 1)
         tapZoneRatio = min(max(tapZoneRatio, 0.1), 0.45)
         autoScrollSpeed = min(max(autoScrollSpeed, 5), 120)
+        titleTopMargin = min(max(titleTopMargin, 0), 80)
+        titleBodySpacing = min(max(titleBodySpacing, 0), 60)
+        titleParagraphSpacing = min(max(titleParagraphSpacing, 0), 40)
+        boldAmount = min(max(boldAmount, 0), 1)
+        doublePageGap = min(max(doublePageGap, 0), 80)
+        doublePageLineWidth = min(max(doublePageLineWidth, 0), 4)
+        doublePageLineHeightRatio = min(max(doublePageLineHeightRatio, 0), 1)
+        doublePageLineOpacity = min(max(doublePageLineOpacity, 0), 1)
+        widgetFontSize = min(max(widgetFontSize, 8), 24)
+        widgetOffsetX = min(max(widgetOffsetX, -60), 60)
+        widgetOffsetY = min(max(widgetOffsetY, -60), 60)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -441,6 +512,27 @@ struct ReaderSettings: Codable, Equatable {
         try c.encode(rightTapAction, forKey: .rightTapAction)
         try c.encode(centerTapAction, forKey: .centerTapAction)
         try c.encode(textSelectionEnabled, forKey: .textSelectionEnabled)
+        try c.encode(layoutName, forKey: .layoutName)
+        try c.encode(statusBarAlwaysVisible, forKey: .statusBarAlwaysVisible)
+        try c.encode(showChapterTitle, forKey: .showChapterTitle)
+        try c.encode(titleAlignment, forKey: .titleAlignment)
+        try c.encode(titleTopMargin, forKey: .titleTopMargin)
+        try c.encode(titleBodySpacing, forKey: .titleBodySpacing)
+        try c.encode(titleParagraphSpacing, forKey: .titleParagraphSpacing)
+        try c.encode(boldAmount, forKey: .boldAmount)
+        try c.encode(pageLayoutMode, forKey: .pageLayoutMode)
+        try c.encode(landscapeAutoDoublePage, forKey: .landscapeAutoDoublePage)
+        try c.encode(doublePageLineEnabled, forKey: .doublePageLineEnabled)
+        try c.encode(doublePageGap, forKey: .doublePageGap)
+        try c.encode(doublePageLineWidth, forKey: .doublePageLineWidth)
+        try c.encode(doublePageLineHeightRatio, forKey: .doublePageLineHeightRatio)
+        try c.encode(doublePageLineOpacity, forKey: .doublePageLineOpacity)
+        try c.encode(widgetTitleEnabled, forKey: .widgetTitleEnabled)
+        try c.encode(widgetFontSize, forKey: .widgetFontSize)
+        try c.encode(widgetTitlePosition, forKey: .widgetTitlePosition)
+        try c.encode(widgetOffsetX, forKey: .widgetOffsetX)
+        try c.encode(widgetOffsetY, forKey: .widgetOffsetY)
+        try c.encode(widgetTitleContent, forKey: .widgetTitleContent)
     }
 }
 
@@ -476,17 +568,51 @@ enum TTSEngine: String, Codable, Equatable {
     case nrs
 }
 
+/// 收藏音色（D-74）：Azure 音色或导入配置音色统一收藏，
+/// 悬浮球展开面板横滑快捷切换。configID 仅导入引擎有；
+/// display 为收藏时展示名（配置改名不回溯，切换以
+/// engine+configID+voiceName 为准）。
+struct FavoriteVoice: Codable, Equatable, Identifiable {
+    var engine: TTSEngine
+    var configID: String?
+    var voiceName: String
+    var display: String
+    var id: String {
+        "\(engine.rawValue)|\(configID ?? "")|\(voiceName)"
+    }
+}
+
+/// 定时关闭朗读快捷档（D-74 悬浮球面板）：分钟/章数两路，
+/// 与听书页睡眠定时同一设置字段，任一先到先停（D-48）。
+enum SleepTimerPreset {
+    static let minutes = [15, 30, 45, 60]
+    static let chapters = [1, 2, 3, 5]
+    /// 剩余分钟文案：向上取整，<1 分钟显示「不到 1 分钟」
+    static func remainingText(deadline: Date, now: Date) -> String {
+        let seconds = deadline.timeIntervalSince(now)
+        if seconds <= 0 { return "即将停止" }
+        if seconds < 60 { return "不到 1 分钟后停" }
+        return "\(Int(ceil(seconds / 60))) 分钟后停"
+    }
+}
+
 struct TTSSettings: Codable, Equatable {
     /// 当前引擎（D-43），旧 JSON 无此字段默认 Azure
     var engine: TTSEngine = .azure
     /// engine=.nrs 时选中的导入配置 ID（配置本体存沙盒，见 LibraryStore）
     var nrsConfigID: String?
+    /// 导入配置音色选择：配置 ID -> voiceList 音色 name。
+    /// 无记录/不在表内时用配置第一个音色（见 NRSConfig）
+    var nrsVoiceByConfigID: [String: String] = [:]
     var region: String = "eastasia"
     var voice: String = "zh-CN-XiaoxiaoNeural"
     /// 自定义音色名（高级手动输入）；非空时覆盖 voice 作 SSML voice name
     var customVoiceName: String = ""
     var rate: Double = 0    // -50...100 (%)
     var pitch: Double = 0   // -50...50 (%)
+    /// 音量 -50...100 (%)，0=默认；Azure SSML prosody volume，
+    /// 导入配置 @json:volume/空 volume 参数映射此值
+    var volume: Double = 0
     /// Azure 情感风格（第十一波 D-49）：空=默认中性；取值必须在
     /// 该音色 voices/list 的 StyleList 内（UI 按在线表校验提示），
     /// SSML 以 mstts:express-as 注入。导入引擎不适用。
@@ -523,12 +649,76 @@ struct TTSSettings: Codable, Equatable {
     /// 默认关。情感风格只作用旁白（对话音色未必支持同一风格）
     var dialogueVoiceEnabled: Bool = false
     var dialogueVoice: String = "zh-CN-YunxiNeural"
+    /// 启动自动阅读（D-60，srv 明确要求）：冷启动自动打开
+    /// 上次听书/在读书并从记录句朗读；默认开，可在设置关。
+    /// 从后台回前台不重复触发（首页一次性标记）。
+    var autoReadOnLaunch: Bool = true
+    /// 收藏音色（D-74）：听书页音色列表星标收藏，悬浮球
+    /// 面板快捷切换；恢复默认保留（同音色选择口径）
+    var favoriteVoices: [FavoriteVoice] = []
+
+    func isFavoriteVoice(engine: TTSEngine, configID: String?,
+                         voiceName: String) -> Bool {
+        favoriteVoices.contains {
+            $0.engine == engine && $0.configID == configID
+                && $0.voiceName == voiceName
+        }
+    }
+
+    /// 收藏/取消收藏（同 engine+config+音色视为同一项，
+    /// 重复收藏不叠加）；返回操作后是否收藏
+    @discardableResult
+    mutating func toggleFavoriteVoice(_ favorite: FavoriteVoice) -> Bool {
+        if let i = favoriteVoices.firstIndex(where: {
+            $0.engine == favorite.engine
+                && $0.configID == favorite.configID
+                && $0.voiceName == favorite.voiceName
+        }) {
+            favoriteVoices.remove(at: i)
+            return false
+        }
+        favoriteVoices.append(favorite)
+        return true
+    }
+
+    /// 收藏项是否为当前生效音色（面板高亮口径）
+    func isCurrentFavorite(_ favorite: FavoriteVoice) -> Bool {
+        switch favorite.engine {
+        case .azure:
+            return engine == .azure
+                && effectiveVoice == favorite.voiceName
+        case .nrs:
+            guard engine == .nrs,
+                  nrsConfigID == favorite.configID else { return false }
+            // 未显式选过音色时 effective 为配置第一个，
+            // 设置层无从得知，这里只认显式选择
+            return nrsVoiceByConfigID[favorite.configID ?? ""]
+                == favorite.voiceName
+        }
+    }
+
+    /// 应用收藏音色：切引擎+音色（导入配置切到其配置并
+    /// 选该音色）；Azure 清自定义名与不兼容情感风格由
+    /// 调用方/听书页校验兜底，这里只切音色本体
+    mutating func applyFavoriteVoice(_ favorite: FavoriteVoice) {
+        engine = favorite.engine
+        switch favorite.engine {
+        case .azure:
+            voice = favorite.voiceName
+            customVoiceName = ""
+        case .nrs:
+            nrsConfigID = favorite.configID
+            if let configID = favorite.configID {
+                nrsVoiceByConfigID[configID] = favorite.voiceName
+            }
+        }
+    }
 
     /// 恢复默认（D-41）：语速/音调/停顿/缓存/睡眠/后台回默认；
     /// 区域、音色与引擎选择保留（密钥不在本结构、过滤规则独立，均不动）
     mutating func resetToDefaultsKeepingVoice() {
         let d = TTSSettings()
-        rate = d.rate; pitch = d.pitch; pauses = d.pauses
+        rate = d.rate; pitch = d.pitch; volume = d.volume; pauses = d.pauses
         azureStyle = d.azureStyle; azureStyleDegree = d.azureStyleDegree
         backgroundPlayback = d.backgroundPlayback
         sleepMinutes = d.sleepMinutes
@@ -540,7 +730,23 @@ struct TTSSettings: Codable, Equatable {
         prosody = d.prosody
         continuousChapter = d.continuousChapter
         dialogueVoiceEnabled = d.dialogueVoiceEnabled
+        autoReadOnLaunch = d.autoReadOnLaunch
         // dialogueVoice 选择保留（同旁白音色）
+    }
+
+    /// 导入配置通用占位变量：@json:/{{}} 占位映射到这里。
+    /// rate/pitch/volume 用带符号百分比（+10%/-5%/+0%），
+    /// 与 Azure SSML prosody 同口径、edge 系转发服务通用。
+    func nrsAppVariables(voiceName: String?) -> [String: String] {
+        func signedPercent(_ value: Double) -> String {
+            let v = Int(value.rounded())
+            return v >= 0 ? "+\(v)%" : "\(v)%"
+        }
+        var variables = ["rate": signedPercent(rate),
+                         "pitch": signedPercent(pitch),
+                         "volume": signedPercent(volume)]
+        if let voiceName { variables["voiceName"] = voiceName }
+        return variables
     }
 
     var effectiveVoice: String {
@@ -579,17 +785,19 @@ struct TTSSettings: Codable, Equatable {
 
     init() {}
     private enum CodingKeys: String, CodingKey {
-        case engine, nrsConfigID, region, voice, customVoiceName, rate, pitch, pauses
+        case engine, nrsConfigID, nrsVoiceByConfigID, region, voice, customVoiceName, rate, pitch, volume, pauses
         case azureStyle, azureStyleDegree
         case backgroundPlayback, sleepMinutes, sleepChapters, sleepFadeEnabled, preCacheChars, audioCacheDays, audioCacheMaxMB, prosody
         case continuousChapter
-        case dialogueVoiceEnabled, dialogueVoice
+        case dialogueVoiceEnabled, dialogueVoice, autoReadOnLaunch, favoriteVoices
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = TTSSettings()
         engine = c.decodeTolerant(TTSEngine.self, forKey: .engine) ?? d.engine
         nrsConfigID = try c.decodeIfPresent(String.self, forKey: .nrsConfigID)
+        nrsVoiceByConfigID = c.decodeTolerant(
+            [String: String].self, forKey: .nrsVoiceByConfigID) ?? [:]
         // 区域白名单（审计 B H-1）：备份/手改注入的非法 region
         // 回默认，密钥绝不发往非微软主机
         let decodedRegion = c.decodeTolerant(String.self, forKey: .region)
@@ -600,6 +808,7 @@ struct TTSSettings: Codable, Equatable {
         customVoiceName = try c.decodeIfPresent(String.self, forKey: .customVoiceName) ?? ""
         rate = min(max(try c.decodeIfPresent(Double.self, forKey: .rate) ?? d.rate, -50), 100)
         pitch = min(max(try c.decodeIfPresent(Double.self, forKey: .pitch) ?? d.pitch, -50), 50)
+        volume = min(max(c.decodeTolerant(Double.self, forKey: .volume) ?? d.volume, -50), 100)
         azureStyle = try c.decodeIfPresent(String.self, forKey: .azureStyle) ?? ""
         azureStyleDegree = min(max(try c.decodeIfPresent(Double.self, forKey: .azureStyleDegree) ?? 1, 0.01), 2)
         pauses = try c.decodeIfPresent(PauseSettings.self, forKey: .pauses) ?? d.pauses
@@ -625,16 +834,24 @@ struct TTSSettings: Codable, Equatable {
             ?? d.dialogueVoiceEnabled
         dialogueVoice = try c.decodeIfPresent(String.self, forKey: .dialogueVoice)
             ?? d.dialogueVoice
+        // 旧 JSON 无此字段取默认开（D-60）；类型不符容错回默认
+        autoReadOnLaunch = c.decodeTolerant(
+            Bool.self, forKey: .autoReadOnLaunch) ?? d.autoReadOnLaunch
+        // 旧 JSON 无收藏字段取空；类型不符容错回空不丢其余设置
+        favoriteVoices = c.decodeTolerant(
+            [FavoriteVoice].self, forKey: .favoriteVoices) ?? []
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(engine, forKey: .engine)
         try c.encodeIfPresent(nrsConfigID, forKey: .nrsConfigID)
+        try c.encode(nrsVoiceByConfigID, forKey: .nrsVoiceByConfigID)
         try c.encode(region, forKey: .region)
         try c.encode(voice, forKey: .voice)
         try c.encode(customVoiceName, forKey: .customVoiceName)
         try c.encode(rate, forKey: .rate)
         try c.encode(pitch, forKey: .pitch)
+        try c.encode(volume, forKey: .volume)
         try c.encode(azureStyle, forKey: .azureStyle)
         try c.encode(azureStyleDegree, forKey: .azureStyleDegree)
         try c.encode(pauses, forKey: .pauses)
@@ -649,6 +866,8 @@ struct TTSSettings: Codable, Equatable {
         try c.encode(continuousChapter, forKey: .continuousChapter)
         try c.encode(dialogueVoiceEnabled, forKey: .dialogueVoiceEnabled)
         try c.encode(dialogueVoice, forKey: .dialogueVoice)
+        try c.encode(autoReadOnLaunch, forKey: .autoReadOnLaunch)
+        try c.encode(favoriteVoices, forKey: .favoriteVoices)
     }
 }
 

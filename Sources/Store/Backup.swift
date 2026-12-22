@@ -109,6 +109,7 @@ enum BackupLogic {
         var copy = settings
         copy.engine = .azure
         copy.nrsConfigID = nil
+        copy.nrsVoiceByConfigID = [:]
         if !TTSSettings.regions.contains(copy.region) {
             copy.region = TTSSettings().region
         }

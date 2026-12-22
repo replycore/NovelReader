@@ -28,6 +28,20 @@ struct TTSView: View {
     @State private var audioCacheStats = TTSAudioCache.stats()
     @State private var showResetConfirm = false
     @State private var showNRSImporter = false
+    @State private var showNRSPaste = false
+    /// UI 配置编辑器（D-63）：新建 config=nil，编辑传已有
+    @State private var editorTarget: EditorTarget?
+    @State private var showNRSLink = false
+    @State private var nrsLinkDraft = ""
+    @State private var importingLink = false
+
+    struct EditorTarget: Identifiable {
+        var id = UUID()
+        var config: NRSConfig?
+    }
+    @State private var showNRSExporter = false
+    @State private var nrsExportDocument: BackupFileDocument?
+    @State private var nrsPasteDraft = ""
     @State private var nrsMessage: String?
     /// 加密 .itts 待输口令：数据只留内存，口令用完即清不落盘（D-44）
     @State private var pendingITTS: (data: Data, fileName: String)?
@@ -88,6 +102,23 @@ struct TTSView: View {
             .fileImporter(isPresented: $showNRSImporter,
                           allowedContentTypes: Self.nrsImportTypes) { result in
                 importNRSFile(result)
+            }
+            .sheet(isPresented: $showNRSPaste) {
+                nrsPasteSheet.appAppearance()
+            }
+            .sheet(item: $editorTarget) { target in
+                NRSConfigEditorView(config: target.config).appAppearance()
+            }
+            .sheet(isPresented: $showNRSLink) {
+                nrsLinkSheet.appAppearance()
+            }
+            .fileExporter(isPresented: $showNRSExporter,
+                          document: nrsExportDocument,
+                          contentType: .json,
+                          defaultFilename: "听书配置.json") { result in
+                if case .failure(let error) = result {
+                    nrsMessage = "导出失败：\(error.localizedDescription)"
+                }
             }
             .alert("听书配置", isPresented: Binding(
                 get: { nrsMessage != nil },
@@ -260,6 +291,11 @@ struct TTSView: View {
                     store.ttsSettings.engine = .nrs
                     store.ttsSettings.nrsConfigID = config.id
                 }
+                .swipeActions(edge: .leading) {
+                    Button("编辑") {
+                        editorTarget = EditorTarget(config: config)
+                    }
+                }
                 .swipeActions(edge: .trailing) {
                     Button("删除", role: .destructive) {
                         store.deleteNRSConfig(id: config.id)
@@ -271,9 +307,82 @@ struct TTSView: View {
             } label: {
                 Label("导入听书配置（.nrs/.itts）", systemImage: "square.and.arrow.down")
             }
+            Button {
+                showNRSPaste = true
+            } label: {
+                Label("粘贴配置 JSON 导入", systemImage: "doc.on.clipboard")
+            }
+            Button {
+                editorTarget = EditorTarget(config: nil)
+            } label: {
+                Label("新建配置（UI）", systemImage: "slider.horizontal.3")
+            }
+            Button {
+                showNRSLink = true
+            } label: {
+                Label("从导入链接添加", systemImage: "link")
+            }
+            Text("已有配置左滑可编辑。导入链接支持爱阅记 iReadNote://、阅读 legado:// 一键导入链接与配置直链（如 tts.yfi.moe 生成的链接）。")
+                .font(.caption2).foregroundStyle(.secondary)
             Text("兼容爱阅记在线语音库配置（.nrs JSON / .itts 加密包，加密包导入时输口令）：导入后点选为当前引擎，过滤/停顿/提前缓存照常生效；语速音调由配置自身参数决定。")
                 .font(.caption2).foregroundStyle(.secondary)
+            if store.ttsSettings.engine == .nrs,
+               let config = store.selectedNRSConfig,
+               !config.voiceList.isEmpty {
+                // 导入配置音色列表（D-74）：点选+星标收藏，
+                // 收藏后悬浮球面板可快捷切换
+                ForEach(config.voiceList) { voice in
+                    HStack(spacing: 6) {
+                        Button {
+                            store.ttsSettings
+                                .nrsVoiceByConfigID[config.id] = voice.name
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(voice.display)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                if config.effectiveVoiceName(
+                                    selected: store.ttsSettings
+                                        .nrsVoiceByConfigID[config.id])
+                                    == voice.name {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        favoriteStar(FavoriteVoice(
+                            engine: .nrs, configID: config.id,
+                            voiceName: voice.name,
+                            display: voice.display))
+                    }
+                }
+            }
             if store.ttsSettings.engine == .nrs {
+                // 通用占位映射：配置带 @json:/{{}} 占位或空
+                // rate/pitch/volume 时吃这里的设置；固定值不吃
+                sliderRow("语速", value: $store.ttsSettings.rate,
+                          range: -50...100, unit: "%")
+                sliderRow("音调", value: $store.ttsSettings.pitch,
+                          range: -50...50, unit: "%")
+                sliderRow("音量", value: $store.ttsSettings.volume,
+                          range: -50...100, unit: "%")
+                if let config = store.selectedNRSConfig {
+                    Button {
+                        do {
+                            nrsExportDocument = BackupFileDocument(
+                                data: try config.exportData())
+                            showNRSExporter = true
+                        } catch {
+                            nrsMessage = "导出失败：\(error.localizedDescription)"
+                        }
+                    } label: {
+                        Label("导出当前配置（自有格式 JSON）",
+                              systemImage: "square.and.arrow.up")
+                    }
+                    Text("导出为 NovelReader 自有格式，可再导入本应用；配置含访问凭据时导出文件同样含凭据，请勿外发。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
                 HStack {
                     Button {
                         previewVoice()
@@ -291,6 +400,21 @@ struct TTSView: View {
                 }
             }
         }
+    }
+
+    /// 星标收藏按钮（D-74）：收藏/取消收藏音色
+    private func favoriteStar(_ favorite: FavoriteVoice) -> some View {
+        let favored = store.ttsSettings.isFavoriteVoice(
+            engine: favorite.engine, configID: favorite.configID,
+            voiceName: favorite.voiceName)
+        return Button {
+            store.ttsSettings.toggleFavoriteVoice(favorite)
+        } label: {
+            Image(systemName: favored ? "star.fill" : "star")
+                .foregroundStyle(favored ? Color.orange : Color.secondary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(favored ? "取消收藏音色" : "收藏音色")
     }
 
     private func engineRow(title: String, subtitle: String, selected: Bool,
@@ -311,7 +435,12 @@ struct TTSView: View {
     }
 
     private func configSubtitle(_ config: NRSConfig) -> String {
-        var parts = ["\(config.handles.count) 步请求"]
+        var parts: [String] = []
+        if let group = config.group { parts.append(group) }
+        parts.append("\(config.handles.count) 步请求")
+        if !config.voiceList.isEmpty {
+            parts.append("\(config.voiceList.count) 个音色")
+        }
         if let host = config.handles.first.flatMap({ URL(string: $0.url)?.host }) {
             parts.append(host)
         }
@@ -369,13 +498,132 @@ struct TTSView: View {
         }
     }
 
+    /// 粘贴 JSON 导入（与文件导入同管线）：整段配置 JSON
+    /// 粘进来即可，含 token 的配置只存本机沙盒不外发。
+    private var nrsPasteSheet: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("把爱阅记听书配置的完整 JSON 粘贴到下面，导入后在引擎列表点选。配置含访问凭据时只保存在本机。")
+                    .font(.caption).foregroundStyle(.secondary)
+                TextEditor(text: $nrsPasteDraft)
+                    .font(.caption.monospaced())
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .overlay(RoundedRectangle(cornerRadius: 8)
+                        .stroke(.quaternary))
+            }
+            .padding()
+            .navigationTitle("粘贴配置 JSON")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showNRSPaste = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("导入") { importPastedNRS() }
+                        .disabled(nrsPasteDraft.trimmingCharacters(
+                            in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.large])
+    }
+
+    private var nrsLinkSheet: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("粘贴一键导入链接或配置直链，抓取配置后自动导入（爱阅记/阅读/自有格式均可）。链接含凭据时只保存在本机。")
+                    .font(.caption).foregroundStyle(.secondary)
+                TextField("iReadNote://… 或 legado://… 或 https://…",
+                          text: $nrsLinkDraft, axis: .vertical)
+                    .lineLimit(2...4)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .textFieldStyle(.roundedBorder)
+                if importingLink {
+                    Label("抓取配置中…", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding()
+            .navigationTitle("从导入链接添加")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showNRSLink = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("导入") { importFromLink(nrsLinkDraft) }
+                        .disabled(importingLink
+                            || nrsLinkDraft.trimmingCharacters(
+                                in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    /// 导入链接抓取（D-63）：解析出配置直链后下载 JSON
+    /// 走同一导入管线；SSRF/大小/超时防护见 NRSImportLink.fetch。
+    private func importFromLink(_ text: String) {
+        guard let url = NRSImportLink.resolve(text) else {
+            nrsMessage = "导入失败：不是可识别的导入链接（支持 iReadNote://、legado:// 与 https 配置直链）"
+            showNRSLink = false
+            return
+        }
+        importingLink = true
+        Task {
+            defer { importingLink = false }
+            do {
+                // 无 cookie/重定向校验/流式限大小（审计 D-64）
+                let data = try await NRSImportLink.fetch(url)
+                try performImport(data: data, fileName: "导入链接",
+                                  password: nil)
+                nrsLinkDraft = ""
+                showNRSLink = false
+            } catch {
+                showNRSLink = false
+                nrsMessage = "导入失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func importPastedNRS() {
+        let text = nrsPasteDraft.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        // 粘贴的也可能是导入链接（D-63）
+        if NRSImportLink.resolve(text) != nil {
+            showNRSPaste = false
+            nrsPasteDraft = ""
+            importFromLink(text)
+            return
+        }
+        do {
+            try performImport(data: Data(text.utf8),
+                              fileName: "粘贴导入", password: nil)
+            nrsPasteDraft = ""
+            showNRSPaste = false
+        } catch {
+            // 失败保留粘贴内容可改，错误走统一提示
+            showNRSPaste = false
+            nrsMessage = "导入失败：\(error.localizedDescription)"
+        }
+    }
+
     private func performImport(data: Data, fileName: String,
                                password: String?) throws {
+        // 同 ID 覆盖不静默（审计 D-64）：提示被覆盖的已有配置
+        let existingIDs = Set(store.nrsConfigs.map(\.id))
         let imported = try store.importNRSConfigs(
             data: data, sourceFileName: fileName, password: password)
+        let overwritten = imported.filter { existingIDs.contains($0.id) }
         nrsMessage = "已导入 \(imported.count) 个听书配置："
             + imported.map(\.name).joined(separator: "、")
             + "。点选即可设为当前引擎。"
+            + (overwritten.isEmpty ? ""
+               : "其中同 ID 已覆盖原有配置："
+                 + overwritten.map(\.name).joined(separator: "、") + "。")
     }
 
     // MARK: - Azure 配置
@@ -445,6 +693,7 @@ struct TTSView: View {
                 }
             }
             sliderRow("音调", value: $store.ttsSettings.pitch, range: -50...50, unit: "%")
+            sliderRow("音量", value: $store.ttsSettings.volume, range: -50...100, unit: "%")
             azureStyleRows
         }
     }
@@ -1012,6 +1261,7 @@ struct VoicePickerView: View {
                 }
                 Section {
                     ForEach(filtered) { voice in
+                      HStack(spacing: 6) {
                         Button {
                             switch target {
                             case .narration:
@@ -1042,6 +1292,32 @@ struct VoicePickerView: View {
                                 }
                             }
                         }
+                        .buttonStyle(.plain)
+                        // 星标收藏（D-74）：仅旁白音色收藏，
+                        // 悬浮球面板切换的是朗读主音色
+                        if target == .narration {
+                            let fav = FavoriteVoice(
+                                engine: .azure, configID: nil,
+                                voiceName: voice.shortName,
+                                display: voice.name)
+                            let favored = store.ttsSettings
+                                .isFavoriteVoice(
+                                    engine: .azure, configID: nil,
+                                    voiceName: voice.shortName)
+                            Button {
+                                store.ttsSettings
+                                    .toggleFavoriteVoice(fav)
+                            } label: {
+                                Image(systemName: favored
+                                      ? "star.fill" : "star")
+                                    .foregroundStyle(favored
+                                        ? Color.orange : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(favored
+                                ? "取消收藏音色" : "收藏音色")
+                        }
+                      }
                     }
                 }
             }

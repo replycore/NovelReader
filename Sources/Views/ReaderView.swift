@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import ImageIO
 
 /// 阅读页：左右点按翻页、中央点按显隐菜单、目录跳章、进度条、
 /// Aa 悬浮面板（D-38，不挡正文、改设置实时可见）与朗读面板。
@@ -27,6 +28,10 @@ struct ReaderView: View {
     @State private var showBars = true
     @State private var showTOC = false
     @State private var showAa = false
+    /// Aa 草稿（D-71）：打开面板建草稿，改动实时预览，
+    /// 保存才写 store，取消丢弃恢复原样
+    @State private var aaDraftState: ReaderSettingsDraft?
+    @State private var aaEnabledDraft = false
     @State private var showTTS = false
     @State private var showPageImage = false
     @State private var viewWidth: CGFloat = 390
@@ -37,9 +42,6 @@ struct ReaderView: View {
     // 仅动画期间为 1（新页盖旧页），动画毕归零；绝不递增累积，
     // 否则正文层级终将压过菜单栏截走点击（D-37）
     @State private var pageToken = 0
-    // 菜单栏实测高度：正文以等高占位内缩，栏本体在独立层（D-37）
-    @State private var topBarHeight: CGFloat = 56
-    @State private var bottomBarHeight: CGFloat = 96
     // Aa 悬浮面板（D-38）：viewHeight 算默认 45% 高，aaPanelHeight
     // 为用户拖拽后的高度（0=未拖过，用默认），拖拽中记起始高
     @State private var viewHeight: CGFloat = 800
@@ -71,6 +73,22 @@ struct ReaderView: View {
     @State private var readingAccumulator = ReadingTimeAccumulator()
     // 第十波 D-48：划线笔记编辑、按章睡眠剩余章数
     @State private var editingNoteParagraph: Int?
+    /// 正文替换/读音/词典（D-72）：弹窗种类与字段
+    @State private var ruleSheetKind: RuleSheetKind?
+    @State private var ruleSource = ""
+    @State private var ruleReplacement = ""
+    @State private var rulePinyin = ""
+    @State private var ruleHomophone = ""
+    @State private var ruleScope: TextRuleScope = .book
+    /// 按段过滤（D-73）编辑字段与被编辑规则 ID
+    @State private var skipPrefix = ""
+    @State private var skipSuffix = ""
+    @State private var skipIsRegex = false
+    @State private var skipHideInReading = false
+    @State private var editingSkipRuleID: UUID?
+    @State private var showRuleManager = false
+    @State private var dictionaryTerm: String?
+    @State private var dictionaryMissTerm: String?
     @State private var noteDraftText = ""
     @State private var noteDraftColor: HighlightColor = .yellow
     @State private var sleepChaptersRemaining: Int?
@@ -79,6 +97,15 @@ struct ReaderView: View {
     @State private var ballOffset = CGSize.zero
     @State private var ballDragOffset = CGSize.zero
     @State private var ballExpanded = false
+    /// 悬浮球常显（D-61 srv 更正）：朗读过一次后阅读页内
+    /// 永久显示（听书历史有本书即算朗读过，跨会话），展开
+    /// 面板可手动关闭——关闭只对本次阅读有效，下次开始
+    /// 朗读自动再出现。不单独持久化关闭状态。
+    @State private var ballDismissed = false
+    @State private var ballEverListened = false
+    /// 冷启动自动开书定位的待播句位（D-61）：不自动朗读，
+    /// 点悬浮球/朗读钮从此句开始；手动翻章后作废回章首。
+    @State private var pendingResumeSentence: Int?
     // 第十三波 D-52：页眉页脚时钟刷新、听书历史、章节预加载
     @State private var clockTick = Date()
     /// 本视图正在朗读的章（听书历史记录归属；试听/别书不记）
@@ -100,18 +127,36 @@ struct ReaderView: View {
     @State private var searchUsedQuery = ""
     /// 首页听书历史一键续播入口（打开即跳章并从记录句朗读）
     var resumeEntry: ListeningHistoryEntry?
+    /// 冷启动自动开书入口（D-60/D-61）：只定位不自动朗读
+    var isAutoReadLaunch = false
     @State private var didResume = false
     /// 章节后台加载中（D-53 大书打开不卡）
     @State private var isLoadingChapters = false
 
-    init(book: Book, resumeEntry: ListeningHistoryEntry? = nil) {
+    enum RuleSheetKind: Identifiable {
+        case replace, pronounce, dictionary, filter
+        var id: Int { hashValue }
+    }
+
+    init(book: Book, resumeEntry: ListeningHistoryEntry? = nil,
+         isAutoReadLaunch: Bool = false) {
         self.book = book
         self.resumeEntry = resumeEntry
+        self.isAutoReadLaunch = isAutoReadLaunch
         _chapterIndex = State(initialValue: resumeEntry?.chapterIndex
                               ?? book.currentChapter)
     }
 
-    private var settings: ReaderSettings { store.effectiveSettings(bookID: book.id) }
+    private var settings: ReaderSettings {
+        aaDraftState?.draft ?? store.effectiveSettings(bookID: book.id)
+    }
+    private var isLandscape: Bool { viewWidth > viewHeight }
+    private var doublePageActive: Bool {
+        ReaderPageLayoutPolicy.isDoublePage(
+            mode: settings.pageLayoutMode,
+            landscapeAutoDouble: settings.landscapeAutoDoublePage,
+            isLandscape: isLandscape)
+    }
     /// 渲染用设置（D-41 自动夜间）：颜色类一律读它，其余读 settings
     private var displaySettings: ReaderSettings {
         settings.displaySettings(colorScheme: colorScheme)
@@ -120,50 +165,63 @@ struct ReaderView: View {
         chapters.indices.contains(chapterIndex) ? chapters[chapterIndex] : nil
     }
 
-    var body: some View {
+    /// 页眉/页脚常驻占位高（D-65）：开启即占位，与菜单显隐
+    /// 无关，正文首末行永不被页眉页脚压住，菜单切换不重排
+    private var headerReserve: CGFloat { settings.headerEnabled ? 26 : 0 }
+    private var footerReserve: CGFloat { settings.footerEnabled ? 26 : 0 }
+
+    /// 单页层（D-65）：不透明主题底 + 背景图 + 正文一体，
+    /// 翻页动画中新页整层盖住旧页，不再两页文字透叠成乱码
+    private var pageLayer: some View {
         ZStack {
-            displaySettings.effectiveBackground.ignoresSafeArea()
+            displaySettings.effectiveBackground
             backgroundImageLayer
             content
+        }
+        .clipped()
+    }
+
+    var body: some View {
+        // 背景只作 .background（D-65）：旧版 ignoresSafeArea
+        // 背景作 ZStack 子层把整栈撑满全屏，顶栏/页眉被顶进
+        // 状态栏与灵动岛区；改 background 后各层回到安全区内
+        ZStack {
+            pageLayer
                 .id(pageIdentity)
                 .transition(pageTransition)
-                // 固定层级（D-37，D-38 加 Aa 面板）：正文 0、动画中
-                // 新页 1、页眉页脚与菜单栏 2、亮度遮罩 3（不截点击）、
-                // Aa 悬浮面板 4。菜单栏是正文的兄弟层而非其
-                // safeAreaInset 子树，翻页 transition 的新旧正文副本
-                // 都不可能盖住它，点击永远先到按钮。
+                // 固定层级（D-37）：正文 0、动画中新页 1、
+                // 页眉页脚与菜单栏 2、亮度遮罩 3、Aa 面板 4
                 .zIndex(Double(pageToken))
-                // 正文以菜单栏等高占位内缩：显示时首行/末行不被遮，
-                // 隐藏时恢复全屏（D-35 占位语义，D-37 改占位实现）。
-                // Aa 面板打开时菜单栏隐藏、占位撤掉，正文全屏铺在
-                // 面板后，面板外文字可见可滚动（D-38）
+                // 覆盖/淡入动画期整页栅格化（D-68）：只动 transform/
+                // opacity，不逐帧重绘整章文本
+                .drawingGroup(opaque: isPageAnimating)
+                // 页眉页脚常驻占位（D-65）；菜单栏纯 overlay
+                // 浮在正文上，显隐不改变正文布局，不闪不重排
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if showBars, !showAa { Color.clear.frame(height: topBarHeight) }
+                    Color.clear.frame(height: headerReserve)
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if showBars, !showAa { Color.clear.frame(height: bottomBarHeight) }
+                    Color.clear.frame(height: footerReserve)
                 }
-                .animation(.easeInOut(duration: 0.2), value: showBars)
             headerFooterLayer
                 .zIndex(2)
-            if showBars, !showAa {
+            widgetTitleLayer
+                .zIndex(2)
+            if (showBars || ttsPlayer.isActive), !showAa {
                 VStack(spacing: 0) {
-                    topBar
-                        .background(GeometryReader { geo in
-                            Color.clear
-                                .onAppear { topBarHeight = geo.size.height }
-                                .onChange(of: geo.size.height) { _, h in topBarHeight = h }
-                        })
+                    if showBars { topBar }
+                    // 缓存条贴顶栏下（D-61），不透明底（D-65）
+                    if ttsPlayer.isActive {
+                        // 菜单隐藏时页眉照常显示（D-67）：缓存条
+                        // 下移页眉占位高，不再压页眉文字
+                        cacheProgressBar
+                            .padding(.top, showBars ? 0 : headerReserve)
+                    }
                     Spacer()
-                    bottomBar
-                        .background(GeometryReader { geo in
-                            Color.clear
-                                .onAppear { bottomBarHeight = geo.size.height }
-                                .onChange(of: geo.size.height) { _, h in bottomBarHeight = h }
-                        })
+                    if showBars { bottomBar }
                 }
                 .zIndex(2)
-                .animation(.easeInOut(duration: 0.2), value: showBars)
+                .transition(.opacity)
             }
             if settings.brightness < 1 {
                 // 亮度用黑色遮罩实现，不改系统亮度（D-26）。
@@ -178,20 +236,50 @@ struct ReaderView: View {
                     .zIndex(4)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            // 合成缓存进度小条（第十一波）：朗读时顶部细条，不挡正文
-            if ttsPlayer.isActive {
-                cacheProgressBar.zIndex(5)
-            }
-            // 朗读悬浮球（第十一波）：朗读时显示，可拖贴边，点按展开
-            if ttsPlayer.isActive {
+            // 朗读悬浮球（D-61）：朗读过后常显，手动关闭本次
+            // 阅读不再显示，下次朗读再出现
+            // Aa 面板打开时悬浮球让位（D-67）：球 z6 在面板
+            // z4 之上会盖住面板右下控件并截点击
+            if ballVisible, !showAa {
                 ttsFloatingBall.zIndex(6)
             }
         }
+        .background {
+            ZStack {
+                displaySettings.effectiveBackground
+                backgroundImageLayer
+            }
+            .ignoresSafeArea()
+        }
+        .animation(.easeInOut(duration: 0.2), value: showBars)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: showAa)
+        .onChange(of: curlKey) { _, _ in refreshCurlPages() }
+        .onChange(of: showAa) { _, open in
+            if open { ballExpanded = false }
+        }
+        // 旋转后重新夹取悬浮球偏移（D-67）：竖屏拖到顶部的
+        // 偏移在横屏会把球带出屏外且无从拖回
+        .onChange(of: viewWidth) { _, w in
+            ballOffset = ReaderLayoutPolicy.clampedBallOffset(
+                ballOffset, viewWidth: w, viewHeight: viewHeight)
+        }
+        .onChange(of: viewHeight) { _, h in
+            ballOffset = ReaderLayoutPolicy.clampedBallOffset(
+                ballOffset, viewWidth: viewWidth, viewHeight: h)
+        }
         .background(GeometryReader { geo in
-            Color.clear.onAppear { viewHeight = geo.size.height }
-                .onChange(of: geo.size.height) { _, h in viewHeight = h }
+            // 宽高都在 body 层量（D-69 审计）：此前 viewWidth
+            // 只在文本/图片页量，卷页模式旋转后宽度停在旧值，
+            // 分页按错宽测高、横屏页不满/裁字
+            Color.clear.onAppear {
+                viewHeight = geo.size.height
+                viewWidth = geo.size.width
+            }
+            .onChange(of: geo.size.height) { _, h in viewHeight = h }
+            .onChange(of: geo.size.width) { _, w in viewWidth = w }
         })
+        .statusBarHidden(!settings.statusBarAlwaysVisible
+                         && !showBars && !showAa)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
@@ -277,11 +365,33 @@ struct ReaderView: View {
         // 听书历史记录（D-52）：本视图朗读中句下标变化即记，
         // 试听与别书播放不记
         .onChange(of: ttsPlayer.currentSentenceIndex) { _, sentence in
+            // 卷页朗读跟随（D-68）：高亮段不在当前页时锚点跟过去，
+            // pageCurl 同步跳页（无动画，不打断卷页手势外状态）
+            if useCurl, listeningChapterIndex == chapterIndex,
+               currentPlanParagraphIndices.indices.contains(sentence) {
+                let para = currentPlanParagraphIndices[sentence]
+                // 已在当前页（含同段后续切块页）不跳，避免
+                // 长段第 2 块页被每句拉回第 1 块（D-69）
+                if para >= 0,
+                   !curlPages.indices.contains(currentCurlPage)
+                    || !PagePaginator.pageContains(
+                        curlPages[currentCurlPage],
+                        chapter: chapterIndex, paragraph: para) {
+                    anchorParagraph = para
+                    curlAnchorPara = para
+                    curlAnchorChunk = 0
+                }
+            }
             recordListeningHistory(sentenceIndex: sentence)
             checkChapterPreload()
         }
         // 朗读中改按章睡眠立即生效（D-54 审计）：remaining
         // 以当前章为第一章重新计数，淡出最后一章标记同步
+        .onChange(of: store.pronunciationRules) { _, rules in
+            ttsPlayer.updatePronunciationRules(
+                TextRuleEngine.applicablePronunciations(
+                    rules, bookID: book.id))
+        }
         .onChange(of: store.ttsSettings.sleepChapters) { _, chapters in
             guard listeningChapterIndex != nil,
                   ttsPlayer.isActive,
@@ -308,7 +418,11 @@ struct ReaderView: View {
         .onChange(of: chapterIndex) { _, newValue in
             visibleParagraphs = []
             anchorParagraph = pendingAnchor ?? 0
+            curlAnchorPara = pendingCurlPara ?? anchorParagraph
+            curlAnchorChunk = pendingCurlChunk ?? 0
             pendingAnchor = nil
+            pendingCurlPara = nil
+            pendingCurlChunk = nil
             readingAccumulator.interact(at: Date())
             store.updateProgress(bookID: book.id, chapter: newValue)
             sliderValue = chapters.count > 1 ? Double(newValue) / Double(chapters.count - 1) : 0
@@ -358,6 +472,26 @@ struct ReaderView: View {
             set: { if !$0 { editingNoteParagraph = nil } })) {
             noteEditorSheet.appAppearance()
         }
+        .sheet(item: $ruleSheetKind) { kind in
+            ruleEditorSheet(kind).appAppearance()
+        }
+        .sheet(isPresented: $showRuleManager) {
+            ruleManagerSheet.appAppearance()
+        }
+        .sheet(isPresented: Binding(
+            get: { dictionaryTerm != nil },
+            set: { if !$0 { dictionaryTerm = nil } })) {
+            if let dictionaryTerm {
+                DictionaryView(term: dictionaryTerm)
+            }
+        }
+        .alert("词典无词条", isPresented: Binding(
+            get: { dictionaryMissTerm != nil },
+            set: { if !$0 { dictionaryMissTerm = nil } })) {
+            Button("好", role: .cancel) { dictionaryMissTerm = nil }
+        } message: {
+            Text("系统词典里没有「\(dictionaryMissTerm ?? "")」的释义。")
+        }
         .sheet(isPresented: Binding(
             get: { zoomImageName != nil },
             set: { if !$0 { zoomImageName = nil } })) {
@@ -367,6 +501,7 @@ struct ReaderView: View {
 
     /// 章节就绪后（首次后台加载或重进页面）：统计/续播/预加载
     private func afterChaptersLoaded() {
+            refreshCurlPages()
             updateCharacterStats()
             // 听书历史一键续播（D-52）：跳到记录章、从记录句开始
             if let resumeEntry, !didResume,
@@ -394,7 +529,16 @@ struct ReaderView: View {
                         anchorParagraph = paragraph
                     }
                 }
-                playChapter(fromSentence: resumeEntry.sentenceIndex)
+                if isAutoReadLaunch {
+                    // 冷启动只开书定位不自动朗读（D-61 srv
+                    // 更正）：待播句位留给悬浮球/朗读钮，
+                    // 悬浮球因听书历史常显
+                    pendingResumeSentence = resumeEntry.sentenceIndex
+                    ballEverListened = true
+                } else if !chapters[resumeEntry.chapterIndex]
+                    .paragraphs.isEmpty {
+                    playChapter(fromSentence: resumeEntry.sentenceIndex)
+                }
             }
             checkChapterPreload()
     }
@@ -404,17 +548,24 @@ struct ReaderView: View {
     /// 页身份：换章/步进换页时变化触发 transition；自动滚动时只认章节，
     /// 避免每步重建 ScrollView。朗读高亮/进度不进身份，不受影响。
     private var pageIdentity: String {
-        settings.autoScroll
+        if useCurl { return "curl" }
+        return settings.autoScroll
             ? "ch\(chapterIndex)-img\(showPageImage)"
             : "ch\(chapterIndex)-p\(anchorParagraph)-img\(showPageImage)"
     }
 
     private var pageTransition: AnyTransition {
+        if useCurl { return .identity }
         switch settings.pageAnimation {
         case .none:
             return .identity
         case .fade:
-            return .opacity
+            // 先淡出旧页再淡入新页（D-65）：交叉淡入会两页
+            // 文字同时半透明叠显
+            return .asymmetric(
+                insertion: .opacity.animation(
+                    .easeIn(duration: 0.18).delay(0.17)),
+                removal: .opacity.animation(.easeOut(duration: 0.17)))
         case .cover:
             // 新页从右滑入盖住旧页；上一页反向从左滑入
             return .asymmetric(
@@ -453,6 +604,390 @@ struct ReaderView: View {
         }
     }
 
+    // MARK: - 真仿真卷页（D-68）
+
+    @State private var curlPages: [CurlPage] = []
+    @State private var curlVersion = ""
+    /// 卷页锚点身份（段+切块，段 -1=标题项，D-69）：
+    /// anchorParagraph 只记段，长段切块/标题独占页时
+    /// 派生当前页会回跳，身份单独记首项
+    @State private var curlAnchorPara = 0
+    @State private var curlAnchorChunk = 0
+    /// 卷过章界时目标页首项身份（段可为 -1 标题项+切块），
+    /// chapterIndex 变更时消费（与 pendingAnchor 同生命周期）
+    @State private var pendingCurlPara: Int?
+    @State private var pendingCurlChunk: Int?
+    /// 按章分页缓存（D-69）：跨章界只补新章一章，
+    /// 不再三章全量重测高；排版签名变化整表失效
+    @State private var curlChapterCache: [Int: [CurlPage]] = [:]
+    @State private var curlLayoutSignature = ""
+    /// 卷页内嵌图高度上限（与分页装箱同一值，防高图溢出裁切）
+    @State private var curlImageMaxHeight: CGFloat = 300
+
+    /// 仿真模式走系统 pageCurl 真卷页（跟手卷角+背面透字）；
+    /// 滚动模式/图片章仍走原渲染。取舍：卷页按屏切页，
+    /// 段落长按菜单保留，选词与自动滚动在卷页下不生效。
+    private var useCurl: Bool {
+        settings.pageAnimation == .curl
+            && settings.pageTurnMode != .scroll
+            && !(chapter?.isImageChapter == true
+                 && (chapter?.paragraphs.isEmpty == true || showPageImage))
+            && !curlPages.isEmpty
+    }
+
+    private var curlKey: String {
+        "\(chapterIndex)|\(chapters.count)|\(Int(viewWidth))x\(Int(viewHeight))"
+            + "|\(settings.fontSize)|\(settings.font.rawValue)|\(settings.fontWeight)"
+            + "|\(settings.lineSpacing)|\(settings.paragraphSpacing)"
+            + "|\(settings.horizontalMargin)|\(settings.verticalMargin)"
+            + "|\(settings.firstLineIndent)|\(settings.letterSpacing)"
+            + "|\(settings.traditional)|\(settings.paragraphBlankLine)"
+            + "|\(settings.alignment.rawValue)"
+            + "|\(fontDownloads.states.count)"
+            + "|\(headerReserve)|\(footerReserve)|\(settings.pageAnimation)"
+            // 主题进 key 只为清卷页 VC 缓存（背面透字不旧色），
+            // 分页缓存签名不含主题，不触发重测高（D-69）
+            + "|\(displaySettings.themeName)|\(colorScheme)"
+            + "|\(settings.useCustomColors)"
+            + "|\(settings.backgroundImageName ?? "")"
+            + "|\(settings.showChapterTitle)|\(settings.titleAlignment)"
+            + "|\(settings.titleTopMargin)|\(settings.titleBodySpacing)"
+            + "|\(settings.boldAmount)|\(doublePageActive)"
+            + "|\(settings.doublePageGap)"
+            + "|\(ParagraphSkipEngine.fingerprint(rules: store.paragraphSkipRules, bookID: book.id))"
+    }
+
+    /// 分页排版签名：只含影响测高的量
+    private var curlLayoutKey: String {
+        "\(Int(viewWidth))x\(Int(viewHeight))"
+            + "|\(settings.fontSize)|\(settings.font.rawValue)|\(settings.fontWeight)"
+            + "|\(settings.customFontName ?? "")"
+            + "|\(settings.lineSpacing)|\(settings.paragraphSpacing)"
+            + "|\(settings.horizontalMargin)|\(settings.verticalMargin)"
+            + "|\(settings.firstLineIndent)|\(settings.letterSpacing)"
+            + "|\(settings.traditional)|\(settings.paragraphBlankLine)"
+            + "|\(settings.alignment.rawValue)"
+            // 可下载字体下载完成 states 变化：回退字体测高作废
+            + "|\(fontDownloads.states.count)"
+            + "|\(headerReserve)|\(footerReserve)"
+            + "|\(settings.showChapterTitle)"
+            + "|\(settings.titleTopMargin)|\(settings.titleBodySpacing)"
+            + "|\(settings.boldAmount)|\(doublePageActive)"
+            + "|\(settings.doublePageGap)"
+            // 替换/过滤规则改显示文本与隐藏段，分页缓存
+            // 须失效（D-73 顺带补替换指纹）
+            + "|\(TextRuleEngine.fingerprint(replacements: store.replacementRules, pronunciations: [], bookID: book.id))"
+            + "|\(ParagraphSkipEngine.fingerprint(rules: store.paragraphSkipRules, bookID: book.id))"
+    }
+
+    private var currentCurlPage: Int {
+        PagePaginator.pageIndex(in: curlPages, chapter: chapterIndex,
+                                paragraph: curlAnchorPara,
+                                chunk: curlAnchorChunk) ?? 0
+    }
+
+    /// 当前章±相邻章预分页：卷过章界无缝。按章缓存（D-69）：
+    /// 跨章界只测高新进窗口的一章，排版签名变化整表失效；
+    /// 主题变化只进 curlVersion 清 VC 缓存，不重测高
+    private func refreshCurlPages() {
+        guard settings.pageAnimation == .curl,
+              settings.pageTurnMode != .scroll,
+              !chapters.isEmpty, viewWidth > 100, viewHeight > 100 else {
+            curlPages = []
+            return
+        }
+        if curlLayoutSignature != curlLayoutKey {
+            curlLayoutSignature = curlLayoutKey
+            curlChapterCache = [:]
+        }
+        let pageHeight = max(viewHeight - headerReserve - footerReserve
+                             - settings.verticalMargin * 2, 200)
+        let textWidth = doublePageActive
+            ? CGFloat(ReaderPageLayoutPolicy.columnWidth(
+                viewWidth: Double(viewWidth),
+                horizontalMargin: settings.horizontalMargin,
+                gap: settings.doublePageGap))
+            : max(viewWidth - settings.horizontalMargin * 2, 100)
+        let spacing = settings.paragraphSpacing
+            + (settings.paragraphBlankLine ? settings.fontSize : 0)
+        let lineHeight = settings.fontSize + settings.lineSpacing
+        // 安全边距防裁字（D-69）：装箱只用可用高
+        let usableHeight = PagePaginator.usableHeight(
+            pageHeight: Double(pageHeight),
+            lineHeight: Double(lineHeight))
+        curlImageMaxHeight = pageHeight * 0.5
+        let maxChars = max(Int(textWidth / max(settings.fontSize, 1)
+                               * CGFloat(usableHeight)
+                               / max(lineHeight, 1) * 0.9), 50)
+        let window = max(0, chapterIndex - 1)
+            ... min(chapters.count - 1, chapterIndex + 1)
+        var pages: [CurlPage] = []
+        for ci in window {
+            if let cached = curlChapterCache[ci] {
+                pages.append(contentsOf: cached)
+            } else {
+                let chapterPages = paginateChapter(
+                    ci, textWidth: textWidth,
+                    usableHeight: doublePageActive
+                        ? usableHeight * 2 : usableHeight,
+                    spacing: Double(spacing), maxChars: maxChars)
+                curlChapterCache[ci] = chapterPages
+                pages.append(contentsOf: chapterPages)
+            }
+        }
+        // 缓存有界：只留窗口三章
+        curlChapterCache = curlChapterCache.filter {
+            window.contains($0.key) }
+        ensureCurlImages(window: window)
+        curlPages = pages
+        curlVersion = curlKey
+    }
+
+    /// 单章分页：标题/图片真测高（D-69），长段切块带序号
+    private func paginateChapter(_ ci: Int, textWidth: CGFloat,
+                                 usableHeight: Double,
+                                 spacing: Double,
+                                 maxChars: Int) -> [CurlPage] {
+        let ch = chapters[ci]
+        var items: [CurlPageItem] = []
+        var heights: [Double] = []
+        if settings.showChapterTitle {
+            items.append(CurlPageItem(
+                chapterIndex: ci, paragraphIndex: -1,
+                text: display(ch.title), isChapterTitle: true))
+            heights.append(Double(measureTitleHeight(
+                display(ch.title), width: textWidth))
+                + settings.titleTopMargin + settings.titleBodySpacing)
+        }
+        let hideSet = skipInfo(ch).hide
+        for (pi, paragraph) in ch.paragraphs.enumerated() {
+            for image in inlineImages(ch, before: pi) {
+                items.append(CurlPageItem(
+                    chapterIndex: ci, paragraphIndex: pi, text: "",
+                    imageFileName: image.fileName))
+                heights.append(measureImageHeight(
+                    image, textWidth: textWidth))
+            }
+            // 阅读隐藏段不进卷页（D-73）
+            if hideSet.contains(pi) { continue }
+            for (chunkIndex, chunk) in PagePaginator.splitLongText(
+                display(paragraph), maxChars: maxChars).enumerated() {
+                items.append(CurlPageItem(
+                    chapterIndex: ci, paragraphIndex: pi, text: chunk,
+                    chunkIndex: chunkIndex))
+                heights.append(Double(measureHeight(
+                    chunk, width: textWidth,
+                    indent: chunkIndex == 0)))
+            }
+        }
+        return PagePaginator.pack(heights: heights,
+                                  pageHeight: usableHeight,
+                                  spacing: spacing).map {
+            CurlPage(chapterIndex: ci, items: Array(items[$0]))
+        }
+    }
+
+    /// 标题测高：与渲染 .title3.bold() 同字体同宽 boundingRect，
+    /// 长标题多行不再按固定倍数低估溢出（D-69）
+    private func measureTitleHeight(_ text: String,
+                                    width: CGFloat) -> CGFloat {
+        let base = UIFont.preferredFont(forTextStyle: .title3)
+        let font = base.fontDescriptor.withSymbolicTraits(.traitBold)
+            .map { UIFont(descriptor: $0, size: 0) } ?? base
+        let rect = (text as NSString).boundingRect(
+            with: CGSize(width: width,
+                         height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font], context: nil)
+        return ceil(rect.height) + 2
+    }
+
+    /// 图片测高：像素宽高比（预热图或 ImageIO 只读尺寸，
+    /// 不全解码），EXIF 方向 5–8 宽高互换；未知回退估值
+    private func measureImageHeight(_ image: InlineImage,
+                                    textWidth: CGFloat) -> Double {
+        var pixelWidth = 0.0
+        var pixelHeight = 0.0
+        if let cached = preloadedImages[image.fileName] {
+            pixelWidth = Double(cached.size.width * cached.scale)
+            pixelHeight = Double(cached.size.height * cached.scale)
+        } else if let source = CGImageSourceCreateWithURL(
+                      inlineImageURL(image) as CFURL, nil),
+                  let props = CGImageSourceCopyPropertiesAtIndex(
+                      source, 0, nil) as? [CFString: Any],
+                  let w = props[kCGImagePropertyPixelWidth] as? NSNumber,
+                  let h = props[kCGImagePropertyPixelHeight] as? NSNumber {
+            pixelWidth = w.doubleValue
+            pixelHeight = h.doubleValue
+            let orientation = (props[kCGImagePropertyOrientation]
+                as? NSNumber)?.intValue ?? 1
+            if (5...8).contains(orientation) {
+                swap(&pixelWidth, &pixelHeight)
+            }
+        }
+        return PagePaginator.imageHeight(
+            pixelWidth: pixelWidth, pixelHeight: pixelHeight,
+            textWidth: Double(textWidth),
+            maxHeight: Double(curlImageMaxHeight))
+    }
+
+    /// 卷页窗口内嵌图预热（D-69 图片缓存）：±1 章图限尺寸
+    /// 解码进 preloadedImages，渲染/高亮刷新不再同步全解码；
+    /// 缓存有界只留窗口图（与 D-52 预加载同口径）
+    private func ensureCurlImages(window: ClosedRange<Int>) {
+        var keepNames: Set<String> = []
+        for ci in window {
+            for image in chapters[ci].inlineImages {
+                keepNames.insert(image.fileName)
+                if preloadedImages[image.fileName] == nil,
+                   let decoded = LibraryStore.downsampledImage(
+                       at: inlineImageURL(image), maxDimension: 1200) {
+                    preloadedImages[image.fileName] = decoded
+                }
+            }
+        }
+        if preloadedImages.count > keepNames.count {
+            preloadedImages = preloadedImages.filter {
+                keepNames.contains($0.key) }
+        }
+    }
+
+    /// 测高与 paragraphText 渲染同口径（对齐/缩进/字距）；
+    /// 长段后续切块不缩进（段中续排，D-69）
+    private func measureHeight(_ text: String, width: CGFloat,
+                               indent: Bool = true) -> CGFloat {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = settings.lineSpacing
+        style.alignment = settings.alignment == .justified
+            ? .justified : .left
+        style.firstLineHeadIndent = indent
+            ? CGFloat(settings.firstLineIndent)
+                * CGFloat(settings.fontSize) : 0
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: uiFont(), .paragraphStyle: style]
+        if settings.letterSpacing != 0 { attrs[.kern] = settings.letterSpacing }
+        let rect = (text as NSString).boundingRect(
+            with: CGSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: attrs, context: nil)
+        return ceil(rect.height) + 2
+    }
+
+    private func curlItemsColumn(_ items: [CurlPageItem]) -> some View {
+        // 跳过朗读段淡化（D-73）；隐藏段分页时已剔除
+        let skipSet: Set<Int> = items.first.flatMap {
+            chapters.indices.contains($0.chapterIndex)
+                ? skipInfo(chapters[$0.chapterIndex]).skip : nil
+        } ?? []
+        return VStack(alignment: .leading,
+               spacing: settings.paragraphSpacing
+                   + (settings.paragraphBlankLine ? settings.fontSize : 0)) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                if item.isChapterTitle {
+                    Text(item.text).font(.title3.bold())
+                        .foregroundStyle(displaySettings.effectiveText)
+                        .multilineTextAlignment(titleTextAlignment)
+                        .frame(maxWidth: .infinity,
+                               alignment: titleFrameAlignment)
+                        .padding(.top, settings.titleTopMargin)
+                        .padding(.bottom, settings.titleBodySpacing)
+                } else if let name = item.imageFileName,
+                          chapters.indices.contains(item.chapterIndex),
+                          let image = chapters[item.chapterIndex]
+                              .inlineImages.first(where: {
+                                  $0.fileName == name }) {
+                    inlineImageView(image,
+                                    maxHeight: curlImageMaxHeight)
+                } else {
+                    paragraphText(item.text, index: item.paragraphIndex,
+                                  chapter: item.chapterIndex,
+                                  indent: item.chunkIndex == 0,
+                                  alreadyDisplayed: true)
+                        .opacity(skipSet.contains(item.paragraphIndex)
+                                 ? 0.35 : 1)
+                        .contextMenu {
+                            paragraphMenu(index: item.paragraphIndex)
+                        }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .topLeading)
+    }
+
+    private func curlPageView(_ page: CurlPage, back: Bool) -> some View {
+        ZStack {
+            displaySettings.effectiveBackground
+            backgroundImageLayer
+            Group {
+                if doublePageActive {
+                    // 双页卷页（D-71）：一页内容按字数对半
+                    // 分左右两栏，分页容量已按两栏测高
+                    let left = ReaderPageLayoutPolicy.leftColumnCount(
+                        paragraphLengths: page.items.map {
+                            max($0.text.count, 1) })
+                    HStack(alignment: .top,
+                           spacing: settings.doublePageGap) {
+                        curlItemsColumn(Array(page.items.prefix(left)))
+                        curlItemsColumn(Array(page.items.dropFirst(left)))
+                    }
+                    .overlay { doublePageDivider }
+                } else {
+                    curlItemsColumn(page.items)
+                }
+            }
+            .padding(.horizontal, settings.horizontalMargin)
+            .padding(.vertical, settings.verticalMargin)
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: .topLeading)
+            // 背面透字：镜像 + 低透明（对照 omnibus 0.14 机制）
+            .scaleEffect(x: back ? -1 : 1, y: 1)
+            .opacity(back ? 0.14 : 1)
+        }
+        .clipped()
+    }
+
+    private var curlContent: some View {
+        PageCurlReader(
+            pages: curlPages, version: curlVersion,
+            currentPage: currentCurlPage,
+            makePageView: { i in
+                AnyView(curlPageView(curlPages[i], back: false))
+            },
+            makeBackView: { i in
+                AnyView(curlPageView(curlPages[i], back: true))
+            },
+            onPageChanged: { i in
+                guard curlPages.indices.contains(i) else { return }
+                readingAccumulator.interact(at: Date())
+                let page = curlPages[i]
+                // 锚点记页首项身份（段+切块，标题页段 -1）：
+                // 重分页/主题刷新后派生当前页不回跳（D-69）
+                if page.chapterIndex != chapterIndex {
+                    pendingAnchor = max(page.firstParagraph, 0)
+                    pendingCurlPara = page.items.first?.paragraphIndex
+                    pendingCurlChunk = page.items.first?.chunkIndex
+                    chapterIndex = page.chapterIndex
+                } else {
+                    if page.firstParagraph >= 0 {
+                        anchorParagraph = page.firstParagraph
+                    }
+                    curlAnchorPara = page.items.first?.paragraphIndex
+                        ?? curlAnchorPara
+                    curlAnchorChunk = page.items.first?.chunkIndex ?? 0
+                }
+            },
+            onCenterTap: {
+                if showAa { closeAaPanel() }
+                else {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showBars.toggle()
+                    }
+                }
+            })
+    }
+
     // MARK: - 正文
 
     @ViewBuilder
@@ -460,6 +995,8 @@ struct ReaderView: View {
         if let chapter {
             if chapter.isImageChapter, chapter.paragraphs.isEmpty || showPageImage {
                 imageContent(chapter)
+            } else if useCurl {
+                curlContent
             } else {
                 textContent(chapter)
             }
@@ -468,55 +1005,153 @@ struct ReaderView: View {
         }
     }
 
+    /// 大标题块（D-71）：显示开关/对齐/上边距/正文距/
+    /// 段间距（与字数行距）真接渲染
+    @ViewBuilder
+    private func chapterTitleBlock(_ chapter: Chapter) -> some View {
+        if settings.showChapterTitle {
+            VStack(alignment: titleStackAlignment, spacing: 0) {
+                Text(display(chapter.title))
+                    .font(.title3.bold())
+                    .foregroundStyle(displaySettings.effectiveText)
+                    .multilineTextAlignment(titleTextAlignment)
+                    .frame(maxWidth: .infinity,
+                           alignment: titleFrameAlignment)
+                // 本章字数/预计时长（D-55）
+                Text(ChapterReadingEstimate.text(
+                    characters: chapter.paragraphs.reduce(0) {
+                        $0 + $1.count },
+                    readCharacters: book.readCharacters,
+                    readingSeconds: book.readingSeconds))
+                    .font(.caption2)
+                    .foregroundStyle(displaySettings.theme.secondary)
+                    .frame(maxWidth: .infinity,
+                           alignment: titleFrameAlignment)
+                    .padding(.top, settings.titleParagraphSpacing)
+            }
+            .padding(.top, settings.titleTopMargin)
+            .padding(.bottom, settings.titleBodySpacing)
+        }
+    }
+
+    private var titleStackAlignment: HorizontalAlignment {
+        switch settings.titleAlignment {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
+    }
+    private var titleTextAlignment: TextAlignment {
+        switch settings.titleAlignment {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
+    }
+    private var titleFrameAlignment: Alignment {
+        switch settings.titleAlignment {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
+    }
+
+    /// 单栏段落列（双页时左右各一栏，左栏含大标题先读）
+    private func paragraphColumn(_ chapter: Chapter,
+                                 range: Range<Int>,
+                                 showTitle: Bool) -> some View {
+        LazyVStack(alignment: .leading,
+                   spacing: settings.paragraphSpacing
+                       + (settings.paragraphBlankLine
+                          ? settings.fontSize : 0)) {
+            if showTitle { chapterTitleBlock(chapter) }
+            let skip = skipInfo(chapter)
+            ForEach(Array(range), id: \.self) { index in
+                ForEach(inlineImages(chapter, before: index),
+                        id: \.fileName) { image in
+                    inlineImageView(image)
+                }
+                if skip.hide.contains(index) {
+                    // 阅读隐藏（D-73）：留零高锚点，跳段/
+                    // 书签定位不丢
+                    Color.clear.frame(height: 0).id(index)
+                } else {
+                paragraphText(chapter.paragraphs[index], index: index)
+                    .id(index)
+                    // 跳过朗读段淡化+标记（D-73），不隐藏
+                    // 时一眼可见哪段不读
+                    .opacity(skip.skip.contains(index) ? 0.35 : 1)
+                    .overlay(alignment: .topLeading) {
+                        if skip.skip.contains(index) {
+                            Text("跳过朗读")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(.quaternary,
+                                            in: Capsule())
+                        }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if store.note(
+                            bookID: book.id,
+                            chapterIndex: chapterIndex,
+                            paragraphIndex: index)?
+                            .isFavorite == true {
+                            Image(systemName: "star.fill")
+                                .font(.caption2)
+                                .foregroundStyle(Color.orange)
+                                .padding(.top, 2)
+                        }
+                    }
+                    .contextMenu {
+                        if !settings.textSelectionEnabled {
+                            paragraphMenu(index: index)
+                        }
+                    }
+                    .onAppear { visibleParagraphs.insert(index) }
+                    .onDisappear { visibleParagraphs.remove(index) }
+                }
+            }
+            if range.upperBound == chapter.paragraphs.count {
+                ForEach(inlineImages(chapter,
+                                     before: chapter.paragraphs.count),
+                        id: \.fileName) { image in
+                    inlineImageView(image)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
     private func textContent(_ chapter: Chapter) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: settings.paragraphSpacing + (settings.paragraphBlankLine ? settings.fontSize : 0)) {
-                    Text(display(chapter.title))
-                        .font(.title3.bold())
-                        .foregroundStyle(displaySettings.effectiveText)
-                    // 本章字数/预计时长（D-55）：速度按本书
-                    // 实际阅读推算，无样本 400 字/分
-                    Text(ChapterReadingEstimate.text(
-                        characters: chapter.paragraphs.reduce(0) {
-                            $0 + $1.count },
-                        readCharacters: book.readCharacters,
-                        readingSeconds: book.readingSeconds))
-                        .font(.caption2)
-                        .foregroundStyle(displaySettings.theme.secondary)
-                        .padding(.bottom, 6)
-                    ForEach(Array(chapter.paragraphs.enumerated()), id: \.offset) { index, paragraph in
-                        ForEach(inlineImages(chapter, before: index),
-                                id: \.fileName) { image in
-                            inlineImageView(image)
+                Group {
+                    if doublePageActive {
+                        // 双页两栏（D-71）：按字数对半分栏，
+                        // 页间距+双页线按设置
+                        let left = ReaderPageLayoutPolicy
+                            .leftColumnCount(
+                                paragraphLengths: chapter.paragraphs
+                                    .map(\.count))
+                        HStack(alignment: .top,
+                               spacing: settings.doublePageGap) {
+                            paragraphColumn(chapter,
+                                            range: 0..<left,
+                                            showTitle: true)
+                            paragraphColumn(
+                                chapter,
+                                range: left..<chapter.paragraphs.count,
+                                showTitle: false)
                         }
-                        paragraphText(paragraph, index: index)
-                            .id(index)
-                            // 收藏入口只有长按菜单（D-54 更正：
-                            // 双击收藏已去掉，单点翻页即时无延迟）
-                            .overlay(alignment: .topTrailing) {
-                                if store.note(
-                                    bookID: book.id,
-                                    chapterIndex: chapterIndex,
-                                    paragraphIndex: index)?
-                                    .isFavorite == true {
-                                    Image(systemName: "star.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(
-                                            Color.orange)
-                                        .padding(.top, 2)
-                                }
-                            }
-                            .contextMenu { paragraphMenu(index: index) }
-                            .onAppear { visibleParagraphs.insert(index) }
-                            .onDisappear { visibleParagraphs.remove(index) }
+                        .overlay { doublePageDivider }
+                    } else {
+                        paragraphColumn(
+                            chapter,
+                            range: 0..<chapter.paragraphs.count,
+                            showTitle: true)
                     }
-                    ForEach(inlineImages(chapter, before: chapter.paragraphs.count),
-                            id: \.fileName) { image in
-                        inlineImageView(image)
-                    }
-                    chapterNavButtons
-                        .padding(.top, 24)
                 }
                 .padding(.horizontal, settings.horizontalMargin)
                 .padding(.vertical, settings.verticalMargin)
@@ -549,7 +1184,50 @@ struct ReaderView: View {
            let image = UIImage(contentsOfFile: store.backgroundImageURL(name: name).path) {
             Image(uiImage: image).resizable().scaledToFill()
                 .opacity(settings.backgroundImageOpacity)
-                .ignoresSafeArea().allowsHitTesting(false)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// 小部件小标题（D-71）：六方位+偏移，菜单隐藏或
+    /// Aa 打开时显示（改设置当场可见），不截点击
+    @ViewBuilder
+    private var widgetTitleLayer: some View {
+        if settings.widgetTitleEnabled, !showBars || showAa,
+           let text = WidgetTitlePolicy.text(
+               content: settings.widgetTitleContent,
+               bookTitle: display(book.title),
+               chapterTitle: display(chapter?.title ?? ""),
+               isFirstPage: effectiveAnchor == 0
+                   && curlAnchorPara <= 0) {
+            Text(text)
+                .font(.system(size: settings.widgetFontSize))
+                .foregroundStyle(displaySettings.theme.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, settings.horizontalMargin)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: settings.widgetTitlePosition.alignment)
+                .offset(x: settings.widgetOffsetX,
+                        y: settings.widgetOffsetY)
+                .padding(.bottom, showAa
+                         && settings.widgetTitlePosition.isTop == false
+                         ? aaPanelHeightResolved + 16 : 0)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// 双页线（D-71）：居中竖线，宽/高比/深浅按设置
+    @ViewBuilder
+    private var doublePageDivider: some View {
+        if doublePageActive, settings.doublePageLineEnabled {
+            Rectangle()
+                .fill(displaySettings.effectiveText
+                    .opacity(settings.doublePageLineOpacity))
+                .frame(width: max(settings.doublePageLineWidth, 0.5),
+                       height: viewHeight
+                           * settings.doublePageLineHeightRatio)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
         }
     }
 
@@ -571,7 +1249,13 @@ struct ReaderView: View {
                 HStack(spacing: 6) {
                     if settings.footerAlignment != .leading { Spacer() }
                     footerProgress
-                    Text(headerFooterText(settings.footerContent))
+                    // D-66 去重：内容=进度且样式含百分比时
+                    // 只显示一个百分比，不再并排重复
+                    if FooterProgressDedup.showsContentText(
+                        content: settings.footerContent,
+                        style: settings.progressStyle) {
+                        Text(headerFooterText(settings.footerContent))
+                    }
                     if settings.footerAlignment != .trailing { Spacer() }
                 }
                 .font(.caption2).foregroundStyle(displaySettings.theme.secondary)
@@ -586,7 +1270,7 @@ struct ReaderView: View {
     private var footerProgress: some View {
         switch settings.progressStyle {
         case .percent:
-            Text("\(Int(progressFraction * 100))%").monospacedDigit()
+            Text(progressPercentText).monospacedDigit()
         case .bar:
             ProgressView(value: progressFraction).frame(width: 90)
         case .ring:
@@ -602,7 +1286,7 @@ struct ReaderView: View {
         case .percentAndBar:
             HStack(spacing: 4) {
                 ProgressView(value: progressFraction).frame(width: 70)
-                Text("\(Int(progressFraction * 100))%").monospacedDigit()
+                Text(progressPercentText).monospacedDigit()
             }
         case .none:
             EmptyView()
@@ -610,7 +1294,13 @@ struct ReaderView: View {
     }
 
     private var progressFraction: Double {
-        chapters.count > 1 ? Double(chapterIndex) / Double(chapters.count - 1) : 0
+        ReaderProgress.fraction(chapterIndex: chapterIndex,
+                                chapterCount: chapters.count,
+                                anchor: effectiveAnchor,
+                                paragraphCount: chapter?.paragraphs.count ?? 0)
+    }
+    private var progressPercentText: String {
+        ReaderProgress.percentText(progressFraction)
     }
 
     /// 页眉/页脚任一开启且内容含时间/电量才需要时钟刷新
@@ -631,7 +1321,7 @@ struct ReaderView: View {
         case .time:
             let f = DateFormatter(); f.dateFormat = "HH:mm"
             return f.string(from: clockTick)
-        case .progress: return "\(Int(progressFraction * 100))%"
+        case .progress: return progressPercentText
         case .battery:
             return batteryText
         case .bookAndChapter:
@@ -681,17 +1371,24 @@ struct ReaderView: View {
         }
         .foregroundStyle(displaySettings.effectiveText)
         .padding(.horizontal, 12).padding(.vertical, 5)
-        .background(displaySettings.effectiveBackground.opacity(0.88))
+        .background(displaySettings.effectiveBackground)
         .overlay(alignment: .bottom) {
             Rectangle().fill(barDivider).frame(height: 0.5)
         }
-        .frame(maxHeight: .infinity, alignment: .top)
         .allowsHitTesting(false)
     }
 
-    /// 悬浮球：进度环=本章句进度，图标=播放/暂停；拖动跟手、
-    /// 松手贴最近左右边；点按展开小面板（暂停/上下句/停止/语速）。
-    /// 与朗读面板共存：面板管配置，悬浮球管播放控制。
+    /// 悬浮球（D-74 srv 定）：点球=开始/暂停朗读，长按展开
+    /// 小面板（上下句/停止/语速/收藏音色/定时关闭），拖动
+    /// 跟手、松手贴最近左右边，三手势不冲突（拖动最小
+    /// 距离 8pt，长按 0.45s，点按不被长按吞）。
+    private var ballVisible: Bool {
+        !ballDismissed && (ttsPlayer.isActive || ballEverListened
+            || store.listeningHistory.contains {
+                $0.bookID == book.id
+            })
+    }
+
     private var ttsFloatingBall: some View {
         let total = max(ttsPlayer.sentences.count, 1)
         let fraction = Double(max(ttsPlayer.currentSentenceIndex + 1, 0))
@@ -707,34 +1404,39 @@ struct ReaderView: View {
                             style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .padding(2)
-                Image(systemName: ttsPlayer.state == .paused
-                      ? "play.fill" : "pause.fill")
+                Image(systemName: ttsPlayer.isActive
+                      && ttsPlayer.state != .paused
+                      ? "pause.fill" : "play.fill")
                     .font(.headline)
                     .foregroundStyle(displaySettings.effectiveText)
             }
             .frame(width: 52, height: 52)
             .contentShape(Circle())
-            .onTapGesture {
+            .onTapGesture { toggleBallPlayback() }
+            .onLongPressGesture(minimumDuration: 0.45) {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
                     ballExpanded.toggle()
                 }
             }
-            .gesture(DragGesture(minimumDistance: 8)
+            .simultaneousGesture(DragGesture(minimumDistance: 8)
                 .onChanged { ballDragOffset = $0.translation }
                 .onEnded { value in
                     // 松手贴边：横向吸附到最近一侧（默认位在右下，
                     // 偏移下限 -(屏宽-球径-边距)），纵向夹在屏内
                     let maxLeft = -(viewWidth - 52 - 32)
                     let proposedX = ballOffset.width + value.translation.width
-                    ballOffset.width = proposedX < maxLeft / 2 ? maxLeft : 0
-                    ballOffset.height = min(max(
-                        ballOffset.height + value.translation.height,
-                        -(viewHeight - 220)), 0)
+                    ballOffset = ReaderLayoutPolicy.clampedBallOffset(
+                        CGSize(width: proposedX < maxLeft / 2 ? maxLeft : 0,
+                               height: ballOffset.height
+                                   + value.translation.height),
+                        viewWidth: viewWidth, viewHeight: viewHeight)
                     ballDragOffset = .zero
                 })
-            .accessibilityLabel("朗读控制")
+            .accessibilityLabel("朗读悬浮球：点按开始或暂停，长按展开控制面板")
         }
-        .padding(.trailing, 16).padding(.bottom, 110)
+        .padding(.trailing, 16)
+        .padding(.bottom, ReaderLayoutPolicy.ballBottomPadding(
+            viewHeight: viewHeight, expanded: ballExpanded))
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .bottomTrailing)
         .offset(x: ballOffset.width + ballDragOffset.width,
@@ -742,6 +1444,9 @@ struct ReaderView: View {
     }
 
     private var ballPanel: some View {
+        // 面板加收藏音色/定时后变高（D-74）：横屏可滚动，
+        // 高度封顶不顶出屏（ballPanelHeight 同步估算）
+        ScrollView(showsIndicators: false) {
         VStack(spacing: 10) {
             Text("第 \(max(ttsPlayer.currentSentenceIndex + 1, 1))/\(ttsPlayer.sentences.count) 句 · 已缓存 \(ttsPlayer.cacheProgress.cachedSentences)/\(ttsPlayer.cacheProgress.plannedSentences) 句")
                 .font(.caption2).monospacedDigit()
@@ -749,12 +1454,13 @@ struct ReaderView: View {
                 ballButton("上一句", icon: "backward.fill") {
                     ttsPlayer.jumpToSentence(ttsPlayer.currentSentenceIndex - 1)
                 }
-                ballButton(ttsPlayer.state == .paused ? "继续" : "暂停",
-                           icon: ttsPlayer.state == .paused
-                               ? "play.fill" : "pause.fill") {
-                    if ttsPlayer.state == .paused {
-                        ttsPlayer.resume()
-                    } else { ttsPlayer.pause() }
+                ballButton(ttsPlayer.isActive
+                           && ttsPlayer.state != .paused
+                           ? "暂停" : "朗读",
+                           icon: ttsPlayer.isActive
+                               && ttsPlayer.state != .paused
+                               ? "pause.fill" : "play.fill") {
+                    toggleBallPlayback()
                 }
                 ballButton("下一句", icon: "forward.fill") {
                     ttsPlayer.jumpToSentence(ttsPlayer.currentSentenceIndex + 1)
@@ -762,6 +1468,12 @@ struct ReaderView: View {
                 ballButton("停止", icon: "stop.fill") {
                     ballExpanded = false
                     stopPlayback()
+                }
+                ballButton("关闭", icon: "xmark") {
+                    // 手动关闭悬浮球：本次阅读不再显示，
+                    // 下次开始朗读自动再出现（D-61）
+                    ballExpanded = false
+                    ballDismissed = true
                 }
             }
             HStack(spacing: 10) {
@@ -786,9 +1498,13 @@ struct ReaderView: View {
                             in: Capsule())
                 }
             }
+            ballFavoriteVoices
+            ballSleepTimer
         }
-        .foregroundStyle(displaySettings.effectiveText)
         .padding(12)
+        }
+        .frame(maxHeight: max(220, viewHeight - 170))
+        .foregroundStyle(displaySettings.effectiveText)
         .background(displaySettings.effectiveBackground.opacity(0.95),
                     in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16)
@@ -805,6 +1521,150 @@ struct ReaderView: View {
             }
         }
         .buttonStyle(.plain)
+    }
+
+    /// 点球/面板朗读钮共用（D-74）：未朗读从待播句开始，
+    /// 暂停中继续，朗读中暂停
+    private func toggleBallPlayback() {
+        if !ttsPlayer.isActive {
+            // 冷启动定位后点球从待播句开始（D-61）
+            playChapter(fromSentence: pendingResumeSentence ?? 0)
+            pendingResumeSentence = nil
+        } else if ttsPlayer.state == .paused {
+            ttsPlayer.resume()
+        } else { ttsPlayer.pause() }
+    }
+
+    /// 收藏音色横滑（D-74）：点选即时切换，朗读中后续句
+    /// 按新音色合成（updateSettings 指纹失效旧缓存）；
+    /// 导入配置已被删除的收藏项点选时明确提示不静默失败
+    @State private var ballVoiceHint: String?
+    private var ballFavoriteVoices: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("收藏音色").font(.caption2)
+            if store.ttsSettings.favoriteVoices.isEmpty {
+                Text("在听书页音色列表点星标收藏后，这里可快捷切换")
+                    .font(.caption2).opacity(0.7)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(store.ttsSettings.favoriteVoices) { fav in
+                            Button(fav.display) {
+                                applyFavoriteVoice(fav)
+                            }
+                            .font(.caption2).lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                store.ttsSettings.isCurrentFavorite(fav)
+                                    ? displaySettings.effectiveText
+                                        .opacity(0.18) : Color.clear,
+                                in: Capsule())
+                            .overlay(Capsule().stroke(
+                                barDivider, lineWidth: 0.5))
+                        }
+                    }
+                }
+                .frame(maxWidth: 300)
+            }
+            if let ballVoiceHint {
+                Text(ballVoiceHint).font(.caption2)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .frame(maxWidth: 300, alignment: .leading)
+    }
+
+    private func applyFavoriteVoice(_ favorite: FavoriteVoice) {
+        if favorite.engine == .nrs,
+           !store.nrsConfigs.contains(where: {
+               $0.id == favorite.configID
+           }) {
+            ballVoiceHint = "收藏的导入配置已删除，请在听书页重新收藏"
+            return
+        }
+        ballVoiceHint = nil
+        store.ttsSettings.applyFavoriteVoice(favorite)
+        ttsPlayer.updateSettings(store.ttsSettings,
+                                 nrsConfig: store.selectedNRSConfig)
+    }
+
+    /// 定时关闭朗读（D-74）：分钟/章数快捷档与听书页同一
+    /// 设置，显示剩余，取消清两路。分钟档朗读中立即重排
+    /// （updateSettings），未朗读时下次开始生效；章数档
+    /// 经 ReaderView onChange 以当前章重新计数（D-54）
+    private var ballSleepTimer: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("定时关闭").font(.caption2)
+                TimelineView(.periodic(from: .now, by: 20)) { context in
+                    Text(sleepRemainingText(now: context.date))
+                        .font(.caption2).opacity(0.7)
+                        .monospacedDigit()
+                }
+                Spacer()
+                if store.ttsSettings.sleepMinutes > 0
+                    || store.ttsSettings.sleepChapters > 0 {
+                    Button("取消") { setSleepTimer(minutes: 0, chapters: 0) }
+                        .font(.caption2)
+                }
+            }
+            HStack(spacing: 6) {
+                ForEach(SleepTimerPreset.minutes, id: \.self) { m in
+                    sleepChip("\(m) 分钟",
+                              selected: store.ttsSettings.sleepMinutes == m) {
+                        setSleepTimer(minutes: m,
+                                      chapters: store.ttsSettings.sleepChapters)
+                    }
+                }
+            }
+            HStack(spacing: 6) {
+                ForEach(SleepTimerPreset.chapters, id: \.self) { c in
+                    sleepChip("\(c) 章",
+                              selected: store.ttsSettings.sleepChapters == c) {
+                        setSleepTimer(
+                            minutes: store.ttsSettings.sleepMinutes,
+                            chapters: c)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: 300, alignment: .leading)
+    }
+
+    private func sleepChip(_ title: String, selected: Bool,
+                           action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(.caption2)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(selected
+                        ? displaySettings.effectiveText.opacity(0.18)
+                        : Color.clear, in: Capsule())
+            .overlay(Capsule().stroke(barDivider, lineWidth: 0.5))
+    }
+
+    private func sleepRemainingText(now: Date) -> String {
+        var parts: [String] = []
+        if let deadline = ttsPlayer.sleepDeadline {
+            parts.append(SleepTimerPreset.remainingText(
+                deadline: deadline, now: now))
+        } else if store.ttsSettings.sleepMinutes > 0 {
+            parts.append("\(store.ttsSettings.sleepMinutes) 分钟（开始朗读后计时）")
+        }
+        if let remaining = sleepChaptersRemaining, ttsPlayer.isActive {
+            parts.append("还剩 \(remaining) 章")
+        } else if store.ttsSettings.sleepChapters > 0 {
+            parts.append("\(store.ttsSettings.sleepChapters) 章")
+        }
+        return parts.isEmpty ? "未设定" : parts.joined(separator: " · ")
+    }
+
+    private func setSleepTimer(minutes: Int, chapters: Int) {
+        store.ttsSettings.sleepMinutes = minutes
+        store.ttsSettings.sleepChapters = chapters
+        // 分钟档朗读中立即重排/取消（播放器 updateSettings）
+        ttsPlayer.updateSettings(store.ttsSettings,
+                                 nrsConfig: store.selectedNRSConfig)
     }
 
     private func setRate(_ rate: Double) {
@@ -836,15 +1696,25 @@ struct ReaderView: View {
         .simultaneousGesture(SpatialTapGesture().onEnded { value in
             handleTap(x: value.location.x)
         })
+        // 图片页与文本页同手势（D-67）：滑动换章此前只挂
+        // 文本页，图片章在滑动模式下无法换章
+        .simultaneousGesture(DragGesture(minimumDistance: 60).onEnded { value in
+            handleSwipe(translation: value.translation)
+        })
         .background(GeometryReader { geo in
             Color.clear.onAppear { viewWidth = geo.size.width }
+                // 旋转后点按区按新宽算（D-67，文本页已有）
+                .onChange(of: geo.size.width) { _, w in viewWidth = w }
         })
     }
 
     /// 段落渲染：NSAttributedString 承载字重/字距/首行缩进/两端对齐，
     /// 当前朗读句高亮（按句文本匹配）
-    private func paragraphText(_ paragraph: String, index: Int) -> some View {
-        let displayText = display(paragraph)
+    private func paragraphText(_ paragraph: String, index: Int,
+                               chapter: Int? = nil,
+                               indent: Bool = true,
+                               alreadyDisplayed: Bool = false) -> some View {
+        let displayText = alreadyDisplayed ? paragraph : display(paragraph)
         let attributed = NSMutableAttributedString(string: displayText)
         let full = NSRange(location: 0, length: attributed.length)
         attributed.addAttribute(.font, value: uiFont(), range: full)
@@ -853,10 +1723,21 @@ struct ReaderView: View {
         if settings.letterSpacing != 0 {
             attributed.addAttribute(.kern, value: settings.letterSpacing, range: full)
         }
+        // 加粗量（D-71）：负描边宽加粗字形，导入字体同样生效
+        if settings.boldAmount > 0 {
+            attributed.addAttribute(
+                .strokeWidth, value: -settings.boldAmount * 2.5,
+                range: full)
+            attributed.addAttribute(
+                .strokeColor,
+                value: UIColor(displaySettings.effectiveText),
+                range: full)
+        }
         let style = NSMutableParagraphStyle()
         style.lineSpacing = settings.lineSpacing
         style.alignment = settings.alignment == .justified ? .justified : .left
-        style.firstLineHeadIndent = CGFloat(settings.firstLineIndent) * CGFloat(settings.fontSize)
+        style.firstLineHeadIndent = indent
+            ? CGFloat(settings.firstLineIndent) * CGFloat(settings.fontSize) : 0
         attributed.addAttribute(.paragraphStyle, value: style, range: full)
         if ttsPlayer.isActive,
            ttsPlayer.sentences.indices.contains(ttsPlayer.currentSentenceIndex) {
@@ -870,7 +1751,8 @@ struct ReaderView: View {
         }
         // 划线底色（第十波）：整段按划线颜色淡底，朗读/搜索高亮
         // 在其后叠加覆盖对应范围
-        if let note = store.note(bookID: book.id, chapterIndex: chapterIndex,
+        if let note = store.note(bookID: book.id,
+                                 chapterIndex: chapter ?? chapterIndex,
                                  paragraphIndex: index),
            note.hasHighlight {
             attributed.addAttribute(
@@ -895,14 +1777,22 @@ struct ReaderView: View {
                     : displayText.index(after: range.lowerBound)
             }
         }
-        let text = Text(AttributedString(attributed))
-            .frame(maxWidth: .infinity, alignment: .leading)
-        // 长按选词开关（第十一波）；关时与划线长按菜单不冲突
+        // 长按选字（D-72）：开选词时用 UITextView 真选区，
+        // 菜单带替换/读音/词典；卷页（alreadyDisplayed）
+        // 与关选词时走普通文本+段落长按菜单
         return Group {
-            if settings.textSelectionEnabled {
-                text.textSelection(.enabled)
+            if settings.textSelectionEnabled, !alreadyDisplayed {
+                SelectableParagraphView(
+                    attributedText: attributed,
+                    onAction: { action, selected in
+                        handleSelectionAction(action, selected: selected,
+                                              paragraphIndex: index)
+                    })
+                    .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                text.textSelection(.disabled)
+                Text(AttributedString(attributed))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.disabled)
             }
         }
     }
@@ -920,19 +1810,40 @@ struct ReaderView: View {
     }
 
     private func display(_ text: String) -> String {
-        ChineseConverter.convert(text, traditional: settings.traditional)
+        // 正文替换（D-72）在简繁转换后应用，规则原文与
+        // 屏幕所见一致；阅读与卷页分页同口径
+        TextRuleEngine.applyReplacements(
+            ChineseConverter.convert(text,
+                                     traditional: settings.traditional),
+            rules: store.replacementRules, bookID: book.id)
     }
 
-    private var chapterNavButtons: some View {
-        HStack {
-            Button("上一章") { goChapter(chapterIndex - 1) }
-                .disabled(chapterIndex <= 0)
-            Spacer()
-            Button("下一章") { goChapter(chapterIndex + 1) }
-                .disabled(chapterIndex >= chapters.count - 1)
+    /// 朗读句计划用替换后章节（D-72）：标题/段落先替换
+    /// 再过滤切句，指纹吃替换后文本，规则改动自动失效
+    private func replacedChapter(_ chapter: Chapter) -> Chapter {
+        var copy = chapter
+        copy.title = TextRuleEngine.applyReplacements(
+            chapter.title, rules: store.replacementRules,
+            bookID: book.id)
+        copy.paragraphs = chapter.paragraphs.map {
+            TextRuleEngine.applyReplacements(
+                $0, rules: store.replacementRules, bookID: book.id)
         }
-        .font(.subheadline)
-        .foregroundStyle(displaySettings.effectiveText)
+        return copy
+    }
+
+    /// 按段跳过判定（D-73）：按显示文本（简繁+替换后）
+    /// 匹配，阅读标记/隐藏与朗读句计划消费同一集合，
+    /// 两处口径一致不打架
+    private func skipInfo(_ chapter: Chapter)
+        -> (skip: Set<Int>, hide: Set<Int>) {
+        // 无适用规则直接空集，不逐段算显示文本
+        guard store.paragraphSkipRules.contains(
+            where: { $0.applies(to: book.id) })
+        else { return ([], []) }
+        return ParagraphSkipEngine.skippedIndices(
+            paragraphs: chapter.paragraphs.map { display($0) },
+            rules: store.paragraphSkipRules, bookID: book.id)
     }
 
     // MARK: - 菜单条
@@ -1007,7 +1918,7 @@ struct ReaderView: View {
                     .foregroundStyle(barSecondary)
                 // 底部菜单百分比常显，与页脚进度样式解耦
                 // （第十三波 D-52：页脚关时样式开关不摆死开关）
-                Text("\(Int(progressFraction * 100))%")
+                Text(progressPercentText)
                     .font(.caption).monospacedDigit()
                     .foregroundStyle(barSecondary)
             }
@@ -1021,18 +1932,18 @@ struct ReaderView: View {
                           icon: ttsPlayer.isActive || continuousTask != nil ? "stop.fill" : "play.fill") {
                     if ttsPlayer.isActive || continuousTask != nil {
                         stopPlayback()
-                    } else { playChapter() }
+                    } else {
+                        playChapter(
+                            fromSentence: pendingResumeSentence ?? 0)
+                        pendingResumeSentence = nil
+                    }
                 }
                 Spacer()
                 barButton("下一章", icon: "chevron.right") { goChapter(chapterIndex + 1) }
                     .disabled(chapterIndex >= chapters.count - 1)
                 Spacer()
                 // 只留文字 Aa，不再叠 textformat.size 图标（D-35）
-                barButton("Aa", icon: nil) {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                        showAa = true
-                    }
-                }
+                barButton("Aa", icon: nil) { openAaPanel() }
                     .accessibilityLabel("阅读设置")
             }
         }
@@ -1077,7 +1988,15 @@ struct ReaderView: View {
         VStack(spacing: 0) {
             aaPanelHeader
             Divider().overlay(barDivider)
-            AaView(book: book)
+            AaView(book: book,
+                   draft: Binding(
+                       get: { aaDraftState?.draft ?? settings },
+                       set: { aaDraftState?.draft = $0 }),
+                   original: aaDraftState?.original ?? settings,
+                   perBookEnabled: aaEnabledDraft,
+                   onTogglePerBook: { toggleAaPerBook($0) },
+                   onSave: { saveAaPanel() },
+                   onCancel: { closeAaPanel() })
                 // 表单行/文字按面板底色明暗取色（D-41）：自动夜间
                 // 纯黑面板配深色表单，浅主题配浅色表单，不混搭
                 .environment(\.colorScheme,
@@ -1145,10 +2064,44 @@ struct ReaderView: View {
             })
     }
 
-    private func closeAaPanel() {
+    private func openAaPanel() {
+        aaDraftState = ReaderSettingsDraft(
+            original: store.effectiveSettings(bookID: book.id))
+        aaEnabledDraft = store.settingsResolver.isEnabled(bookID: book.id)
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            showAa = true
+        }
+    }
+
+    /// 保存生效（D-71）：先定独立开关口径再写草稿，
+    /// 关独立时草稿已切回全局口径，不把本书设置写进全局
+    private func saveAaPanel() {
+        if let draft = aaDraftState?.savedSettings {
+            store.settingsResolver.setEnabled(aaEnabledDraft,
+                                             bookID: book.id)
+            store.setSettings(draft, bookID: book.id)
+        }
+        aaDraftState = nil
         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
             showAa = false
         }
+    }
+
+    /// 取消/关闭（D-71）：丢弃草稿，正文恢复打开前原样
+    private func closeAaPanel() {
+        aaDraftState = nil
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            showAa = false
+        }
+    }
+
+    private func toggleAaPerBook(_ enabled: Bool) {
+        aaEnabledDraft = enabled
+        let base = enabled
+            ? (store.settingsResolver.perBook[book.id.uuidString]
+               ?? store.settingsResolver.global)
+            : store.settingsResolver.global
+        aaDraftState?.draft = base
     }
 
     private var tocSheet: some View {
@@ -1355,13 +2308,16 @@ struct ReaderView: View {
     }
 
     @ViewBuilder
-    private func inlineImageView(_ image: InlineImage) -> some View {
-        // 预加载过的内嵌图直接用（D-52），未预热才现场解码
+    private func inlineImageView(_ image: InlineImage,
+                                 maxHeight: CGFloat? = nil) -> some View {
+        // 预加载过的内嵌图直接用（D-52/D-69），未预热限尺寸
+        // 解码不全量载入（大图同步全解码卡翻页/高亮刷新）
         if let uiImage = preloadedImages[image.fileName]
-            ?? UIImage(contentsOfFile: inlineImageURL(image).path) {
+            ?? LibraryStore.downsampledImage(
+                at: inlineImageURL(image), maxDimension: 1200) {
             Image(uiImage: uiImage)
                 .resizable().scaledToFit()
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: maxHeight)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .onTapGesture { zoomImageName = image.fileName }
                 .accessibilityLabel("内嵌图片，点按放大")
@@ -1454,6 +2410,20 @@ struct ReaderView: View {
 
     /// 翻页：段落步进约一屏（8 段）；到界换章
     private func pageStep(_ direction: Int) {
+        if useCurl {
+            let target = currentCurlPage + direction
+            guard curlPages.indices.contains(target) else {
+                goChapter(chapterIndex + direction); return
+            }
+            let page = curlPages[target]
+            if page.chapterIndex != chapterIndex {
+                pendingAnchor = max(page.firstParagraph, 0)
+                chapterIndex = page.chapterIndex
+            } else {
+                anchorParagraph = max(page.firstParagraph, 0)
+            }
+            return
+        }
         turnPage(direction: direction) {
             guard let chapter, !chapter.paragraphs.isEmpty, !showPageImage else {
                 goChapter(chapterIndex + direction)
@@ -1473,6 +2443,7 @@ struct ReaderView: View {
 
     private func goChapter(_ index: Int) {
         guard chapters.indices.contains(index) else { return }
+        pendingResumeSentence = nil
         chapterIndex = index
     }
 
@@ -1545,14 +2516,16 @@ struct ReaderView: View {
     private func preloadChapter(_ index: Int) {
         guard chapters.indices.contains(index),
               !preloadInFlight.contains(index) else { return }
-        let target = chapters[index]
+        let target = replacedChapter(chapters[index])
         let settingsSnapshot = store.ttsSettings
         let rulesSnapshot = store.filterRules
+        let skippedSnapshot = skipInfo(chapters[index]).skip
         // 已有计划指纹仍匹配才跳过；设置/规则变了重新预热
         if let existing = preloadedPlans[index],
            existing.fingerprint == ChapterSentencePlanner.fingerprint(
                chapter: target, settings: settingsSnapshot,
-               rules: rulesSnapshot) {
+               rules: rulesSnapshot,
+               skippedParagraphs: skippedSnapshot) {
             return
         }
         let bookDir = store.bookDir(book)
@@ -1565,7 +2538,8 @@ struct ReaderView: View {
             let plan = await Task.detached(priority: .utility) {
                 ChapterSentencePlanner.plan(
                     chapter: target, settings: settingsSnapshot,
-                    rules: rulesSnapshot)
+                    rules: rulesSnapshot,
+                    skippedParagraphs: skippedSnapshot)
             }.value
             // 令牌校验（D-54 审计）：取消后同章已重开
             // 新预加载时，旧任务不写计划、不删新记账
@@ -1615,6 +2589,8 @@ struct ReaderView: View {
                              isAutoContinue: Bool = false,
                              fromSentence: Int = 0) {
         guard let chapter, !chapter.paragraphs.isEmpty else { return }
+        ballEverListened = true
+        ballDismissed = false
         sleepChaptersRemaining = remaining
             ?? SleepChapterPolicy.initialRemaining(
                 sleepChapters: store.ttsSettings.sleepChapters)
@@ -1654,17 +2630,20 @@ struct ReaderView: View {
         }
         // 句计划：预加载计划指纹匹配直接消费（切章不卡），
         // 否则现场构造（同一 ChapterSentencePlanner，D-52）
+        let planChapter = replacedChapter(chapter)
+        let skipped = skipInfo(chapter).skip
         let fingerprint = ChapterSentencePlanner.fingerprint(
-            chapter: chapter, settings: store.ttsSettings,
-            rules: store.filterRules)
+            chapter: planChapter, settings: store.ttsSettings,
+            rules: store.filterRules, skippedParagraphs: skipped)
         let plan: ChapterSentencePlan
         if let preloaded = preloadedPlans[chapterIndex],
            preloaded.fingerprint == fingerprint {
             plan = preloaded
         } else {
             plan = ChapterSentencePlanner.plan(
-                chapter: chapter, settings: store.ttsSettings,
-                rules: store.filterRules)
+                chapter: planChapter, settings: store.ttsSettings,
+                rules: store.filterRules,
+                skippedParagraphs: skipped)
         }
         listeningChapterIndex = chapterIndex
         currentPlanParagraphIndices = plan.paragraphIndices
@@ -1676,6 +2655,9 @@ struct ReaderView: View {
                        pauseOverrides: plan.pauseOverrides,
                        dialogueFlags: plan.dialogueFlags,
                        nrsConfig: store.selectedNRSConfig,
+                       pronunciationRules: TextRuleEngine
+                           .applicablePronunciations(
+                               store.pronunciationRules, bookID: book.id),
                        resetSleepTimer: !isAutoContinue,
                        isFinalSleepChapter:
                            sleepChaptersRemaining == 1)
@@ -1709,6 +2691,38 @@ extension ReaderView {
     /// 长按段落菜单（第十波）：划线选色/写笔记/取消划线
     @ViewBuilder
     fileprivate func paragraphMenu(index: Int) -> some View {
+        // 正文替换/读音/词典（D-72）：段落长按入口，
+        // 选字菜单同功能带选中文本直达
+        Button {
+            ruleSource = ""; ruleReplacement = ""
+            ruleScope = .book; ruleSheetKind = .replace
+        } label: { Label("替换…", systemImage: "arrow.triangle.2.circlepath") }
+        Button {
+            ruleSource = ""; rulePinyin = ""; ruleHomophone = ""
+            ruleScope = .book; ruleSheetKind = .pronounce
+        } label: { Label("读音校正…", systemImage: "speaker.wave.2") }
+        Button {
+            ruleSource = ""; ruleSheetKind = .dictionary
+        } label: { Label("查词典…", systemImage: "character.book.closed") }
+        Button {
+            // 按段过滤（D-73）：段首预填段前字句，
+            // 如章末「作者有话要说」整段跳过合成
+            let head = chapter.map {
+                String(display($0.paragraphs[index])
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines).prefix(20))
+            } ?? ""
+            skipPrefix = head; skipSuffix = ""
+            skipIsRegex = false; skipHideInReading = false
+            editingSkipRuleID = nil
+            ruleScope = .book; ruleSheetKind = .filter
+        } label: {
+            Label("按段过滤…",
+                  systemImage: "line.3.horizontal.decrease.circle")
+        }
+        Button {
+            showRuleManager = true
+        } label: { Label("替换/读音/过滤规则…", systemImage: "list.bullet") }
         let existing = store.note(bookID: book.id,
                                   chapterIndex: chapterIndex,
                                   paragraphIndex: index)
@@ -1932,6 +2946,28 @@ struct MarkdownFileDocument: FileDocument {
     }
 }
 
+/// 全书进度（D-65）：章进度 + 章内段进度合成，千章书
+/// 前几章也不再长时间显示 0% 后跳 1%；百分比保留一位
+/// 小数（>=10% 取整），纯逻辑可单测
+enum ReaderProgress {
+    static func fraction(chapterIndex: Int, chapterCount: Int,
+                         anchor: Int, paragraphCount: Int) -> Double {
+        guard chapterCount > 0 else { return 0 }
+        let within = paragraphCount > 0
+            ? min(max(Double(anchor) / Double(paragraphCount), 0), 1) : 0
+        let raw = (Double(min(max(chapterIndex, 0), chapterCount - 1))
+                   + within) / Double(chapterCount)
+        return min(max(raw, 0), 1)
+    }
+    static func percentText(_ fraction: Double) -> String {
+        let pct = min(max(fraction, 0), 1) * 100
+        if pct >= 10 || pct == 0 {
+            return "\(Int(pct.rounded()))%"
+        }
+        return String(format: "%.1f%%", pct)
+    }
+}
+
 /// 仿真卷曲近似：绕页边缘 rotation3D + 阴影（非真纸张物理，D-31）
 struct PageCurlModifier: ViewModifier {
     var angle: Double
@@ -1941,9 +2977,7 @@ struct PageCurlModifier: ViewModifier {
         content
             .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0),
                               anchor: anchor, perspective: 0.4)
-            .shadow(color: .black.opacity(angle == 0 ? 0 : 0.35),
-                    radius: 12, x: angle > 0 ? -6 : 6, y: 0)
-            .opacity(angle == 0 ? 1 : 0.92)
+            .opacity(1) // 不透明（D-65）：半透明会透出旧页文字
     }
 }
 
@@ -1995,6 +3029,377 @@ private struct ZoomableImageView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+extension ReaderView {
+    /// 选字菜单动作（D-72）：选中文本直达弹窗/词典
+    fileprivate func handleSelectionAction(
+        _ action: ParagraphSelectionAction, selected: String,
+        paragraphIndex: Int) {
+        switch action {
+        case .replace:
+            ruleSource = selected; ruleReplacement = ""
+            ruleScope = .book; ruleSheetKind = .replace
+        case .pronounce:
+            ruleSource = selected; rulePinyin = ""; ruleHomophone = ""
+            ruleScope = .book; ruleSheetKind = .pronounce
+        case .dictionary:
+            lookupDictionary(selected)
+        case .note:
+            let existing = store.note(bookID: book.id,
+                                      chapterIndex: chapterIndex,
+                                      paragraphIndex: paragraphIndex)
+            noteDraftColor = existing?.color ?? .yellow
+            noteDraftText = existing?.note ?? ""
+            editingNoteParagraph = paragraphIndex
+        case .filter:
+            // 选中文本预填段前字句（D-73），段后可再补
+            skipPrefix = selected; skipSuffix = ""
+            skipIsRegex = false; skipHideInReading = false
+            editingSkipRuleID = nil
+            ruleScope = .book; ruleSheetKind = .filter
+        case .favorite:
+            if let chapter {
+                store.toggleFavoriteNote(bookID: book.id,
+                                         chapter: chapter,
+                                         paragraphIndex: paragraphIndex)
+            }
+        }
+    }
+
+    fileprivate func lookupDictionary(_ term: String) {
+        let word = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !word.isEmpty else { return }
+        if UIReferenceLibraryViewController
+            .dictionaryHasDefinition(forTerm: word) {
+            dictionaryTerm = word
+        } else {
+            dictionaryMissTerm = word
+        }
+    }
+
+    @ViewBuilder
+    fileprivate func ruleEditorSheet(_ kind: RuleSheetKind) -> some View {
+        NavigationStack {
+            Form {
+                switch kind {
+                case .replace:
+                    Section("正文替换") {
+                        TextField("原文", text: $ruleSource)
+                        TextField("替换为", text: $ruleReplacement)
+                        Picker("作用域", selection: $ruleScope) {
+                            ForEach(TextRuleScope.allCases) {
+                                Text($0.rawValue).tag($0)
+                            }
+                        }
+                        Text("阅读显示与朗读都生效；与听书关键词过滤不同，这是正文替换。全文=所有书。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                case .pronounce:
+                    Section("多音字读音校正") {
+                        TextField("字/词", text: $ruleSource)
+                        TextField("拼音（带声调，如 chong2）",
+                                  text: $rulePinyin)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        TextField("同音字（导入引擎用，可空）",
+                                  text: $ruleHomophone)
+                        Picker("作用域", selection: $ruleScope) {
+                            ForEach(TextRuleScope.allCases) {
+                                Text($0.rawValue).tag($0)
+                            }
+                        }
+                        Text("Azure 按拼音 phoneme 发音；导入引擎无注音能力，有同音字换同音字、否则以拼音文本合成（可能逐字母读）。显示文本不变。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        if !rulePinyin.isEmpty,
+                           TextRuleEngine.normalizedPinyin(rulePinyin) == nil {
+                            Text("拼音格式不对：只用字母、声调数字与空格，如 zhong4、chong2 fu4。")
+                                .font(.caption2).foregroundStyle(.red)
+                        }
+                    }
+                case .filter:
+                    Section("按段跳过合成") {
+                        TextField("段前字句（段落开头，可空）",
+                                  text: $skipPrefix)
+                        TextField("段后字句（段落结尾，可空）",
+                                  text: $skipSuffix)
+                        Toggle("正则匹配", isOn: $skipIsRegex)
+                        Toggle("阅读时隐藏该段",
+                               isOn: $skipHideInReading)
+                        Picker("作用域", selection: $ruleScope) {
+                            ForEach(TextRuleScope.allCases) {
+                                Text($0.rawValue).tag($0)
+                            }
+                        }
+                        Text("段前/段后可单填或同填（同填须都符合），符合的整段跳过朗读合成；默认阅读淡化标记，开「隐藏」才不显示。与关键词过滤（句内处理）、正文替换（改文本）不同。全文=所有书。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        if skipIsRegex, !draftSkipRule.isValid,
+                           !(skipPrefix.isEmpty && skipSuffix.isEmpty) {
+                            Text("正则写错了，检查括号与转义。")
+                                .font(.caption2).foregroundStyle(.red)
+                        }
+                        // 试匹配预览：当前章命中段数
+                        if let chapter {
+                            let hits = ParagraphSkipEngine.trialCount(
+                                paragraphs: chapter.paragraphs.map {
+                                    display($0) },
+                                rule: draftSkipRule)
+                            Text("本章试匹配：命中 \(hits) 段（共 \(chapter.paragraphs.count) 段）")
+                                .font(.caption2)
+                                .foregroundStyle(hits > 0
+                                    ? .primary : .secondary)
+                        }
+                    }
+                case .dictionary:
+                    Section("查词典") {
+                        TextField("词语", text: $ruleSource)
+                        Text("用系统词典查询，无词条会明确提示。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle(kind == .replace ? "替换"
+                             : kind == .pronounce ? "读音校正"
+                             : kind == .filter ? "按段过滤" : "词典")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { ruleSheetKind = nil }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(kind == .dictionary ? "查询" : "保存") {
+                        saveRule(kind)
+                    }
+                    .disabled(!ruleInputValid(kind))
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    fileprivate func ruleInputValid(_ kind: RuleSheetKind) -> Bool {
+        let source = ruleSource
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        switch kind {
+        case .replace, .dictionary:
+            return !source.isEmpty
+        case .pronounce:
+            return !source.isEmpty
+                && TextRuleEngine.normalizedPinyin(rulePinyin) != nil
+        case .filter:
+            return draftSkipRule.isValid
+        }
+    }
+
+    /// 过滤编辑草稿（试匹配/校验/保存共用）
+    fileprivate var draftSkipRule: ParagraphSkipRule {
+        ParagraphSkipRule(
+            prefix: skipPrefix.trimmingCharacters(
+                in: .whitespacesAndNewlines),
+            suffix: skipSuffix.trimmingCharacters(
+                in: .whitespacesAndNewlines),
+            isRegex: skipIsRegex, scope: ruleScope,
+            bookID: ruleScope == .book ? book.id : nil,
+            hideInReading: skipHideInReading)
+    }
+
+    fileprivate func saveRule(_ kind: RuleSheetKind) {
+        let source = ruleSource
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        switch kind {
+        case .replace:
+            store.replacementRules.append(TextReplacementRule(
+                source: source, replacement: ruleReplacement,
+                scope: ruleScope,
+                bookID: ruleScope == .book ? book.id : nil))
+            preloadedPlans = [:]
+            refreshCurlPages()
+        case .pronounce:
+            store.pronunciationRules.append(PronunciationRule(
+                word: source,
+                pinyin: TextRuleEngine.normalizedPinyin(rulePinyin)
+                    ?? rulePinyin,
+                homophone: ruleHomophone
+                    .trimmingCharacters(in: .whitespaces),
+                scope: ruleScope,
+                bookID: ruleScope == .book ? book.id : nil))
+        case .filter:
+            var rule = draftSkipRule
+            if let editingSkipRuleID,
+               let i = store.paragraphSkipRules.firstIndex(
+                   where: { $0.id == editingSkipRuleID }) {
+                // 编辑保留原 ID 与启停状态
+                rule.id = editingSkipRuleID
+                rule.enabled = store.paragraphSkipRules[i].enabled
+                store.paragraphSkipRules[i] = rule
+            } else {
+                store.paragraphSkipRules.append(rule)
+            }
+            editingSkipRuleID = nil
+            preloadedPlans = [:]
+            curlChapterCache = [:]
+            refreshCurlPages()
+        case .dictionary:
+            ruleSheetKind = nil
+            // 先关弹窗再查，避免词典 sheet 与弹窗叠加串开
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                lookupDictionary(source)
+            }
+            return
+        }
+        ruleSheetKind = nil
+    }
+
+    /// 规则管理（D-72）：启停/删除，本书与全文分开标
+    fileprivate var ruleManagerSheet: some View {
+        NavigationStack {
+            List {
+                Section("正文替换") {
+                    if store.replacementRules.isEmpty {
+                        Text("暂无。长按选字选「替换」添加。")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(store.replacementRules) { rule in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(rule.source) → \(rule.replacement)")
+                                Text(rule.scope == .allBooks
+                                     ? "全文（所有书）"
+                                     : rule.bookID == book.id
+                                         ? "本书" : "其它书")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { rule.enabled },
+                                set: { on in
+                                    if let i = store.replacementRules
+                                        .firstIndex(where: {
+                                            $0.id == rule.id }) {
+                                        store.replacementRules[i]
+                                            .enabled = on
+                                    }
+                                    preloadedPlans = [:]
+                                    refreshCurlPages()
+                                }))
+                                .labelsHidden()
+                        }
+                    }
+                    .onDelete { offsets in
+                        store.replacementRules
+                            .remove(atOffsets: offsets)
+                        preloadedPlans = [:]
+                        refreshCurlPages()
+                    }
+                }
+                Section("多音字读音") {
+                    if store.pronunciationRules.isEmpty {
+                        Text("暂无。长按选字选「读音」添加。")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(store.pronunciationRules) { rule in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(rule.word) · \(rule.pinyin)"
+                                     + (rule.homophone.isEmpty
+                                        ? "" : " · 同音 \(rule.homophone)"))
+                                Text(rule.scope == .allBooks
+                                     ? "全文（所有书）"
+                                     : rule.bookID == book.id
+                                         ? "本书" : "其它书")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { rule.enabled },
+                                set: { on in
+                                    if let i = store.pronunciationRules
+                                        .firstIndex(where: {
+                                            $0.id == rule.id }) {
+                                        store.pronunciationRules[i]
+                                            .enabled = on
+                                    }
+                                }))
+                                .labelsHidden()
+                        }
+                    }
+                    .onDelete { offsets in
+                        store.pronunciationRules
+                            .remove(atOffsets: offsets)
+                    }
+                }
+                Section("按段跳过合成") {
+                    if store.paragraphSkipRules.isEmpty {
+                        Text("暂无。长按选字选「过滤」或长按段落选「按段过滤」添加。")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(store.paragraphSkipRules) { rule in
+                        HStack {
+                            Button {
+                                // 先关管理页再开编辑，避免
+                                // 双 sheet 串开（D-59）
+                                skipPrefix = rule.prefix
+                                skipSuffix = rule.suffix
+                                skipIsRegex = rule.isRegex
+                                skipHideInReading = rule.hideInReading
+                                ruleScope = rule.scope
+                                editingSkipRuleID = rule.id
+                                showRuleManager = false
+                                DispatchQueue.main.asyncAfter(
+                                    deadline: .now() + 0.35) {
+                                    ruleSheetKind = .filter
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(rule.summary)
+                                        .foregroundStyle(.primary)
+                                    Text((rule.scope == .allBooks
+                                         ? "全文（所有书）"
+                                         : rule.bookID == book.id
+                                             ? "本书" : "其它书")
+                                         + (rule.hideInReading
+                                            ? " · 阅读隐藏" : ""))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { rule.enabled },
+                                set: { on in
+                                    if let i = store.paragraphSkipRules
+                                        .firstIndex(where: {
+                                            $0.id == rule.id }) {
+                                        store.paragraphSkipRules[i]
+                                            .enabled = on
+                                    }
+                                    preloadedPlans = [:]
+                                    curlChapterCache = [:]
+                                    refreshCurlPages()
+                                }))
+                                .labelsHidden()
+                        }
+                    }
+                    .onDelete { offsets in
+                        store.paragraphSkipRules
+                            .remove(atOffsets: offsets)
+                        preloadedPlans = [:]
+                        curlChapterCache = [:]
+                        refreshCurlPages()
+                    }
+                }
+            }
+            .navigationTitle("替换/读音/过滤规则")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showRuleManager = false }
                 }
             }
         }

@@ -1,6 +1,4 @@
-import PhotosUI
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// 封面编辑动作（D-58）：保持原样 / 换新图 / 恢复默认色块。
 enum CoverEditAction {
@@ -40,14 +38,29 @@ struct BookInfoEditorView: View {
     @State private var author: String
     @State private var groupID: UUID?
     @State private var coverAction: CoverEditAction = .keep
-    @State private var photoItem: PhotosPickerItem?
-    @State private var showPhotoPicker = false
-    @State private var showFileImporter = false
-    @State private var showCoverSearch = false
+    /// 封面四路呈现（相册/文件/搜图/裁剪）单 sheet 枚举
+    /// （D-59）：旧实现 photosPicker+fileImporter+双 sheet
+    /// 四个呈现修饰叠同一视图，真机实证任一按钮都先弹
+    /// 相册、关掉后排队的搜图自动弹出。改单 sheet(item:)
+    /// 后三路各开各的，取消不串开。
+    @State private var activeCoverSheet: CoverSheet?
     /// 待裁剪原图（相册/文件/网络三路选图后先进裁剪调整）
     @State private var cropSourceData: Data?
-    @State private var showCrop = false
+    /// 选图 sheet 关闭后接续弹裁剪（onDismiss 触发）
+    @State private var pendingCrop = false
     @State private var errorMessage: String?
+
+    enum CoverSheet: Identifiable {
+        case photo, file, search, crop
+        var id: String {
+            switch self {
+            case .photo: return "photo"
+            case .file: return "file"
+            case .search: return "search"
+            case .crop: return "crop"
+            }
+        }
+    }
 
     init(book: Book, isImport: Bool, queueText: String? = nil,
          onSave: @escaping (BookInfoEditResult) -> Void,
@@ -98,19 +111,19 @@ struct BookInfoEditorView: View {
                     HStack(alignment: .top, spacing: 16) {
                         coverPreview
                         VStack(alignment: .leading, spacing: 10) {
-                            Button { showPhotoPicker = true } label: {
+                            Button { activeCoverSheet = .photo } label: {
                                 Label("从相册换封面", systemImage: "photo")
                             }
-                            Button { showFileImporter = true } label: {
+                            Button { activeCoverSheet = .file } label: {
                                 Label("从文件换封面", systemImage: "doc")
                             }
-                            Button { showCoverSearch = true } label: {
+                            Button { activeCoverSheet = .search } label: {
                                 Label("网络搜索封面",
                                       systemImage: "magnifyingglass")
                             }
                             if case .replace = coverAction,
                                cropSourceData != nil {
-                                Button { showCrop = true } label: {
+                                Button { activeCoverSheet = .crop } label: {
                                     Label("调整裁剪",
                                           systemImage: "crop")
                                 }
@@ -197,55 +210,37 @@ struct BookInfoEditorView: View {
                     .disabled(!canSave)
                 }
             }
-            .photosPicker(isPresented: $showPhotoPicker,
-                          selection: $photoItem, matching: .images)
-            .onChange(of: photoItem) { _, item in
-                guard let item else { return }
-                Task {
-                    if let data = try? await item.loadTransferable(
-                        type: Data.self) {
-                        applyCoverData(data)
-                    } else {
-                        errorMessage = "读不到这张图片，请换一张"
-                    }
-                    photoItem = nil
+            .sheet(item: $activeCoverSheet, onDismiss: {
+                if pendingCrop {
+                    pendingCrop = false
+                    activeCoverSheet = .crop
                 }
-            }
-            .fileImporter(isPresented: $showFileImporter,
-                          allowedContentTypes: [.image]) { result in
-                switch result {
-                case .success(let url):
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer {
-                        if scoped {
-                            url.stopAccessingSecurityScopedResource()
-                        }
+            }) { sheet in
+                switch sheet {
+                case .photo:
+                    PhotoPickerSheet { data in
+                        handlePickedCover(data)
                     }
-                    if let data = try? Data(contentsOf: url) {
-                        applyCoverData(data)
-                    } else {
-                        errorMessage = "读不到这张图片，请换一张"
+                case .file:
+                    DocumentPickerSheet { data in
+                        handlePickedCover(data)
                     }
-                case .failure(let error):
-                    errorMessage = error.localizedDescription
-                }
-            }
-            .sheet(isPresented: $showCoverSearch) {
-                CoverSearchView(
-                    initialQuery: [title, author]
-                        .filter { !$0.isEmpty }
-                        .joined(separator: " ")) { data in
-                    applyCoverData(data)
-                }
-                .appAppearance()
-            }
-            .sheet(isPresented: $showCrop) {
-                if let cropSourceData,
-                   let image = UIImage(data: cropSourceData) {
-                    CoverCropView(image: image) { cropped in
-                        coverAction = .replace(cropped)
+                case .search:
+                    CoverSearchView(
+                        initialQuery: [title, author]
+                            .filter { !$0.isEmpty }
+                            .joined(separator: " ")) { data in
+                        handlePickedCover(data)
                     }
                     .appAppearance()
+                case .crop:
+                    if let cropSourceData,
+                       let image = UIImage(data: cropSourceData) {
+                        CoverCropView(image: image) { cropped in
+                            coverAction = .replace(cropped)
+                        }
+                        .appAppearance()
+                    }
                 }
             }
             .alert("封面", isPresented: Binding(
@@ -293,18 +288,21 @@ struct BookInfoEditorView: View {
         }
     }
 
-    /// 三路选图统一入口：校验可读后进裁剪调整，
-    /// 裁剪确认才成为待保存封面；取消裁剪保留原封面。
-    private func applyCoverData(_ data: Data) {
+    /// 三路选图统一入口：校验可读后关当前 sheet，
+    /// onDismiss 接续弹裁剪；取消选图（data 为 nil）只关
+    /// sheet 不串开其它路；取消裁剪保留原封面。
+    private func handlePickedCover(_ data: Data?) {
+        guard let data else {
+            activeCoverSheet = nil
+            return
+        }
         guard UIImage(data: data) != nil else {
+            activeCoverSheet = nil
             errorMessage = "这不是可读的图片，请换一张"
             return
         }
         cropSourceData = data
-        // 选图 sheet（相册/搜图）关闭动画后再弹裁剪，
-        // 同帧连弹会被系统吞掉
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            showCrop = true
-        }
+        pendingCrop = true
+        activeCoverSheet = nil
     }
 }

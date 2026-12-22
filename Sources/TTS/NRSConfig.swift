@@ -60,6 +60,17 @@ struct NRSHandle: Codable, Equatable {
     var parser: [String: String]
     var headers: [String: String]
     var useCookies: Bool?
+    /// 原始请求体模板（SSML 等，D-63）：爱阅记 customFormatParams
+    /// 与阅读 body 转换而来；非空时 POST 体用它不走 params 编码
+    var bodyTemplate: String? = nil
+}
+
+/// 配置自带音色表一项（voiceList）：name 是发给服务端的
+/// 音色标识，display 是展示名（缺省同 name）。
+struct NRSVoice: Codable, Equatable, Identifiable {
+    var name: String
+    var display: String
+    var id: String { name }
 }
 
 struct NRSConfig: Codable, Equatable, Identifiable {
@@ -69,6 +80,201 @@ struct NRSConfig: Codable, Equatable, Identifiable {
     var headers: [String: String]  // 顶层 httpConfigs.headers
     var handles: [NRSHandle]
     var sourceFileName: String?    // 导入来源文件名（展示用）
+    /// ttsConfigGroup 分组名（展示用，可空）
+    var group: String?
+    /// voiceList 音色表（可空）；params 里 "@json:voiceName"
+    /// 占位替换为用户在该配置下选的音色，默认第一个
+    var voiceList: [NRSVoice] = []
+
+    init(id: String, name: String, loginUrl: String?,
+         headers: [String: String], handles: [NRSHandle],
+         sourceFileName: String?, group: String? = nil,
+         voiceList: [NRSVoice] = []) {
+        self.id = id; self.name = name; self.loginUrl = loginUrl
+        self.headers = headers; self.handles = handles
+        self.sourceFileName = sourceFileName
+        self.group = group; self.voiceList = voiceList
+    }
+
+    // 自有格式（D-62）：内部存储与导出统一 NovelReader 格式
+    // {format:"NovelReaderTTS", version:1, id, name, group,
+    //  loginUrl, headers, voices:[{name,display}],
+    //  steps:[{method,url,params,headers,response,processType,
+    //          useCookies}], source}
+    // 占位 {{text}}/{{voice}}/{{rate}}/{{pitch}}/{{volume}}。
+    // 解码兼容旧版落盘格式（handles/voiceList 键）不丢配置；
+    // 爱阅记 JxdAdvCustomTTS 由解析器转换进来（见 parser）。
+    private enum CodingKeys: String, CodingKey {
+        case format, version, id, name, group, loginUrl, headers
+        case voices, steps, source
+        // 旧版落盘键（仅解码）
+        case handles, voiceList, sourceFileName
+    }
+    private struct StepDTO: Codable {
+        var method: String
+        var url: String
+        var params: [String: NRSValue]
+        var headers: [String: String]
+        var response: [String: String]
+        var processType: Int?
+        var useCookies: Bool?
+        var body: String?
+        // 手写自有格式可省略 params/headers/response/method（审计 D-64）
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            method = try c.decodeIfPresent(String.self, forKey: .method) ?? "GET"
+            url = try c.decode(String.self, forKey: .url)
+            params = try c.decodeIfPresent([String: NRSValue].self, forKey: .params) ?? [:]
+            headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
+            response = try c.decodeIfPresent([String: String].self, forKey: .response) ?? [:]
+            processType = try c.decodeIfPresent(Int.self, forKey: .processType)
+            useCookies = try c.decodeIfPresent(Bool.self, forKey: .useCookies)
+            body = try c.decodeIfPresent(String.self, forKey: .body)
+        }
+        init(method: String, url: String, params: [String: NRSValue],
+             headers: [String: String], response: [String: String],
+             processType: Int?, useCookies: Bool?, body: String?) {
+            self.method = method; self.url = url; self.params = params
+            self.headers = headers; self.response = response
+            self.processType = processType; self.useCookies = useCookies
+            self.body = body
+        }
+        private enum CodingKeys: String, CodingKey {
+            case method, url, params, headers, response
+            case processType, useCookies, body
+        }
+    }
+    /// 占位转自有语法（导出/存储表达）：%@ 与 @json: 映射
+    static func ownPlaceholderSyntax(_ value: String) -> String {
+        var result = value
+            .replacingOccurrences(of: "%@content&", with: "{{text}}")
+            .replacingOccurrences(of: "%@voiceName&", with: "{{voice}}")
+            .replacingOccurrences(of: "{{speakText}}", with: "{{text}}")
+            .replacingOccurrences(of: "%@", with: "{{text}}")
+        for (key, own) in [("voiceName", "voice"), ("rate", "rate"),
+                           ("pitch", "pitch"), ("volume", "volume")] {
+            result = result.replacingOccurrences(
+                of: "@json:\(key)", with: "{{\(own)}}")
+        }
+        return result
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let version = try c.decodeIfPresent(Int.self, forKey: .version),
+           version > 1 {
+            throw DecodingError.dataCorruptedError(
+                forKey: .version, in: c,
+                debugDescription: "自有格式 version=\(version) 高于本应用支持的 1，请升级应用")
+        }
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        group = try c.decodeIfPresent(String.self, forKey: .group)
+        loginUrl = try c.decodeIfPresent(String.self, forKey: .loginUrl)
+        headers = try c.decodeIfPresent([String: String].self,
+                                        forKey: .headers) ?? [:]
+        sourceFileName = try c.decodeIfPresent(String.self, forKey: .source)
+            ?? c.decodeIfPresent(String.self, forKey: .sourceFileName)
+        if let steps = try c.decodeIfPresent([StepDTO].self,
+                                             forKey: .steps) {
+            handles = steps.map {
+                NRSHandle(isGET: $0.method.uppercased() != "POST",
+                          processType: $0.processType, url: $0.url,
+                          params: $0.params, parser: $0.response,
+                          headers: $0.headers, useCookies: $0.useCookies,
+                          bodyTemplate: $0.body)
+            }
+            voiceList = try c.decodeIfPresent([NRSVoice].self,
+                                              forKey: .voices) ?? []
+        } else {
+            handles = try c.decode([NRSHandle].self, forKey: .handles)
+            voiceList = try c.decodeIfPresent([NRSVoice].self,
+                                              forKey: .voiceList) ?? []
+        }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode("NovelReaderTTS", forKey: .format)
+        try c.encode(1, forKey: .version)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(group, forKey: .group)
+        try c.encodeIfPresent(loginUrl, forKey: .loginUrl)
+        try c.encode(headers.mapValues(Self.ownPlaceholderSyntax),
+                     forKey: .headers)
+        try c.encode(voiceList, forKey: .voices)
+        try c.encode(handles.map { handle in
+            StepDTO(
+                method: handle.isGET ? "GET" : "POST",
+                url: Self.ownPlaceholderSyntax(handle.url),
+                params: handle.params.mapValues { value in
+                    if case .string(let text) = value {
+                        return .string(Self.ownPlaceholderSyntax(text))
+                    }
+                    return value
+                },
+                headers: handle.headers
+                    .mapValues(Self.ownPlaceholderSyntax),
+                response: handle.parser,
+                processType: handle.processType,
+                useCookies: handle.useCookies,
+                body: handle.bodyTemplate.map(Self.ownPlaceholderSyntax))
+        }, forKey: .steps)
+        try c.encodeIfPresent(sourceFileName, forKey: .source)
+    }
+
+    /// 导出自有格式 JSON（可再导入本应用；含配置凭据时
+    /// 导出文件即含凭据，UI 导出前明示）。
+    func exportData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(self)
+    }
+
+    /// 本配置实际吃哪些 App 听书设置（通用占位口径）：
+    /// params/url/headers 里出现 @json:<key>、{{<own>}} 占位，
+    /// 或 rate/pitch/volume/voiceName 参数为空串（爱阅记语义：
+    /// 空=用 App 设置填充）。固定非空值不吃 App 设置。
+    /// 缓存指纹只带用到的设置，改无关滑杆不误清缓存。
+    var appSettingKeysUsed: Set<String> {
+        let ownToKey = ["voice": "voiceName", "rate": "rate",
+                        "pitch": "pitch", "volume": "volume"]
+        var used = Set<String>()
+        func scan(_ value: String) {
+            for (own, key) in ownToKey {
+                if value.contains("@json:\(key)")
+                    || value.contains("{{\(own)}}") {
+                    used.insert(key)
+                }
+            }
+        }
+        for handle in handles {
+            scan(handle.url)
+            if let body = handle.bodyTemplate {
+                scan(body)
+                if body.contains("speakSpeed") { used.insert("rate") }
+                if body.contains("%@voiceName&") { used.insert("voiceName") }
+            }
+            for value in handle.headers.values { scan(value) }
+            for (key, value) in handle.params {
+                if case .string(let text) = value {
+                    scan(text)
+                    if text.contains("speakSpeed") { used.insert("rate") }
+                    if text.isEmpty, ownToKey.values.contains(key) {
+                        used.insert(key)
+                    }
+                }
+            }
+        }
+        for value in headers.values { scan(value) }
+        return used
+    }
+
+    func effectiveVoiceName(selected: String?) -> String? {
+        if let selected, voiceList.contains(where: { $0.name == selected }) {
+            return selected
+        }
+        return voiceList.first?.name
+    }
 
     /// 配置指纹：进音频缓存键，配置内容变了不串旧音。
     /// 第十三波 D-52 收窄：只含真正参与合成请求的字段
@@ -127,6 +333,65 @@ enum NRSConfigParser {
         } catch {
             throw NRSParseError.notJSON("JSON 解析失败（\(error.localizedDescription)）")
         }
+        // 混合数组（自有/爱阅记/阅读混排）：逐项递归解析再合并，
+        // 不因首项形态误判整批（审计 D-64）；同 ID 重复明确报错
+        if let array = object as? [Any], array.count > 1 {
+            var merged: [NRSConfig] = []
+            for (index, element) in array.enumerated() {
+                guard element is [String: Any] else {
+                    throw NRSParseError.invalidField(
+                        "数组第 \(index + 1) 项不是配置对象")
+                }
+                let elementData = try JSONSerialization.data(
+                    withJSONObject: element)
+                merged += try parse(data: elementData,
+                                    sourceFileName: sourceFileName)
+            }
+            var seen = Set<String>()
+            for config in merged where !seen.insert(config.id).inserted {
+                throw NRSParseError.invalidField(
+                    "同一文件内配置 ID 重复：\(config.id)（「\(config.name)」），已中止导入防静默覆盖")
+            }
+            return merged
+        }
+        // 自有格式（导出再导入）：顶层 format 标记或数组首项标记
+        let isOwnFormat: Bool = {
+            if let dict = object as? [String: Any] {
+                return dict["format"] as? String == "NovelReaderTTS"
+            }
+            if let array = object as? [Any],
+               let first = array.first as? [String: Any] {
+                return first["format"] as? String == "NovelReaderTTS"
+            }
+            return false
+        }()
+        if isOwnFormat {
+            let configs: [NRSConfig]
+            do {
+                if object is [Any] {
+                    configs = try JSONDecoder().decode(
+                        [NRSConfig].self, from: bytes)
+                } else {
+                    configs = [try JSONDecoder().decode(
+                        NRSConfig.self, from: bytes)]
+                }
+            } catch {
+                throw NRSParseError.invalidField(
+                    "自有格式配置解码失败（\(error.localizedDescription)）")
+            }
+            for config in configs {
+                guard !config.handles.isEmpty,
+                      config.handles.allSatisfy({ !$0.url.isEmpty })
+                else {
+                    throw NRSParseError.missingField(
+                        "steps（配置「\(config.name)」无有效请求步）")
+                }
+            }
+            return configs
+        }
+        // 阅读（legado）格式（D-63，tts.yfi.moe 实测）：{name,url,id}
+        // 或其数组，url 可带 ,{method,body,headers} 后缀（Azure）
+        if let legado = try parseLegadoConfigs(object) { return legado }
         let dicts = try collectConfigDicts(object)
         guard !dicts.isEmpty else {
             throw NRSParseError.missingField("ttsHandles（顶层及包装键里都没找到听书配置）")
@@ -179,8 +444,14 @@ enum NRSConfigParser {
         guard let rawHandles = dict["ttsHandles"] as? [Any], !rawHandles.isEmpty else {
             throw NRSParseError.missingField("ttsHandles（第 \(index + 1) 个配置）")
         }
-        let handles = try rawHandles.enumerated().map { handleIndex, raw in
+        var handles = try rawHandles.enumerated().map { handleIndex, raw in
             try parseHandle(raw, configIndex: index, handleIndex: handleIndex)
+        }
+        // 顶层 httpConfigs.useCookies 作各步缺省（审计 D-64 防丢字段）
+        if let topCookies = ((dict["httpConfigs"] as? [String: Any])?["useCookies"] as? NSNumber)?.boolValue {
+            for i in handles.indices where handles[i].useCookies == nil {
+                handles[i].useCookies = topCookies
+            }
         }
         let name = (dict["_TTSName"] as? String)
             ?? (dict["name"] as? String)
@@ -194,7 +465,10 @@ enum NRSConfigParser {
             id: id, name: name,
             loginUrl: dict["loginUrl"] as? String,
             headers: stringDict((dict["httpConfigs"] as? [String: Any])?["headers"]),
-            handles: handles, sourceFileName: sourceFileName)
+            handles: handles, sourceFileName: sourceFileName,
+            group: (dict["ttsConfigGroup"] as? String)
+                .flatMap { $0.isEmpty ? nil : $0 },
+            voiceList: parseVoiceList(dict["voiceList"]))
     }
 
     private static func parseHandle(_ raw: Any, configIndex: Int,
@@ -216,8 +490,37 @@ enum NRSConfigParser {
             throw NRSParseError.invalidField("\(whereabouts) forGetMethod 不是 0/1")
         }
         var params: [String: NRSValue] = [:]
+        var bodyTemplate: String?
+        let customFormat = (dict["httpConfigs"] as? [String: Any])?["customFormatParams"] as? String
         if let rawParams = dict["params"] as? [String: Any] {
             for (key, value) in rawParams {
+                if let array = value as? [Any] {
+                    // 爱阅记 Azure 形态（tts.yfi.moe 实测）：
+                    // params.text=["@dyn:正则规则", SSML模板]，
+                    // customFormatParams=params[text] 表示整段
+                    // 作为原始请求体。@dyn 规则无法执行，取模板
+                    // 作 bodyTemplate，文本 XML 转义（见执行器）。
+                    // 审计 D-64：只有 customFormatParams 指向的
+                    // 键（或无声明时的 text）才作请求体，其余
+                    // 数组参数明确报错不静默吞/覆盖。
+                    let isBodyKey = customFormat.map {
+                        $0 == "params[\(key)]" || $0 == key
+                    } ?? (key == "text")
+                    guard isBodyKey else {
+                        throw NRSParseError.invalidField(
+                            "\(whereabouts) params.\(key) 是数组且未被 customFormatParams 声明为请求体，暂不支持")
+                    }
+                    guard bodyTemplate == nil else {
+                        throw NRSParseError.invalidField(
+                            "\(whereabouts) 有多个数组请求体参数，暂不支持")
+                    }
+                    guard let template = array.last as? String else {
+                        throw NRSParseError.invalidField(
+                            "\(whereabouts) params.\(key) 数组末项不是模板字符串")
+                    }
+                    bodyTemplate = template
+                    continue
+                }
                 guard let parsed = NRSValue(jsonObject: value) else {
                     throw NRSParseError.invalidField(
                         "\(whereabouts) params.\(key) 不是字符串/数字/布尔")
@@ -233,7 +536,130 @@ enum NRSConfigParser {
             url: url, params: params,
             parser: stringDict(dict["parser"]),
             headers: stringDict(httpConfigs?["headers"]),
-            useCookies: (httpConfigs?["useCookies"] as? NSNumber)?.boolValue)
+            useCookies: (httpConfigs?["useCookies"] as? NSNumber)?.boolValue,
+            bodyTemplate: bodyTemplate)
+    }
+
+    /// voiceList：[{name, display}]，容忍纯字符串项与
+    /// display 缺失；name 空/重复项丢弃，顺序保留。
+    private static func parseVoiceList(_ raw: Any?) -> [NRSVoice] {
+        guard let array = raw as? [Any] else { return [] }
+        var seen = Set<String>()
+        var voices: [NRSVoice] = []
+        for item in array {
+            let name: String?
+            var display: String?
+            if let dict = item as? [String: Any] {
+                name = dict["name"] as? String
+                display = dict["display"] as? String
+            } else {
+                name = item as? String
+            }
+            guard let name, !name.isEmpty, seen.insert(name).inserted
+            else { continue }
+            voices.append(NRSVoice(
+                name: name,
+                display: (display?.isEmpty == false) ? display! : name))
+        }
+        return voices
+    }
+
+
+    /// 阅读（legado）听书配置转自有模型（D-63）：单对象/数组，
+    /// {name,url,id?,header?(JSON字符串)}；url 两种形态：
+    /// 1) GET 合成地址，query 含 {{encodeURIComponent(speakText)}}
+    ///    /{{String(speakText).replace…}} 文本模板与
+    ///    {{speakSpeed/10}} 语速模板（Read Aloud）；
+    /// 2) 地址后跟 ,{method:"POST",body:SSML,headers:{…}}
+    ///    （Azure，body 含 {{speakText}}）。
+    /// 非阅读形态返回 nil 交回爱阅记解析。
+    static func parseLegadoConfigs(_ object: Any) throws -> [NRSConfig]? {
+        let dicts: [[String: Any]]
+        if let dict = object as? [String: Any] { dicts = [dict] }
+        else if let array = object as? [Any] {
+            dicts = array.compactMap { $0 as? [String: Any] }
+            guard dicts.count == array.count, !dicts.isEmpty else { return nil }
+        } else { return nil }
+        guard dicts.allSatisfy({ $0["ttsHandles"] == nil
+            && $0["name"] is String && $0["url"] is String }) else {
+            return nil
+        }
+        return try dicts.enumerated().map { index, dict in
+            let name = dict["name"] as? String ?? "听书配置 \(index + 1)"
+            let rawURL = dict["url"] as? String ?? ""
+            var headers: [String: String] = [:]
+            if let headerJSON = dict["header"] as? String,
+               let data = headerJSON.data(using: .utf8),
+               let parsed = try? JSONSerialization.jsonObject(with: data) {
+                headers = stringDict(parsed)
+            } else if dict["header"] != nil {
+                headers = stringDict(dict["header"])
+            }
+            // 阅读 contentType 是期望响应类型，落 Accept 头不丢（D-64）
+            if let contentType = dict["contentType"] as? String,
+               !contentType.isEmpty,
+               !headers.keys.contains(where: { $0.lowercased() == "accept" }) {
+                headers["Accept"] = contentType
+            }
+            var isGET = true
+            var url = rawURL
+            var params: [String: NRSValue] = [:]
+            var bodyTemplate: String?
+            // url,{"method":…} 后缀：第一个 ",{" 处切分
+            if let cut = rawURL.range(of: ",{"),
+               let suffixData = String(rawURL[cut.lowerBound...]
+                   .dropFirst()).data(using: .utf8),
+               let suffix = try? JSONSerialization.jsonObject(
+                   with: suffixData) as? [String: Any] {
+                url = String(rawURL[..<cut.lowerBound])
+                isGET = (suffix["method"] as? String)?.uppercased() != "POST"
+                bodyTemplate = suffix["body"] as? String
+                for (k, v) in stringDict(suffix["headers"]) {
+                    headers[k] = v
+                }
+            } else if let components = URLComponents(string: rawURL),
+                      let query = components.queryItems, !query.isEmpty {
+                // GET query 拆 params，模板转自有占位
+                var base = components
+                base.queryItems = nil
+                url = base.url?.absoluteString ?? rawURL
+                for item in query {
+                    params[item.name] = .string(
+                        legadoTemplate(item.value ?? ""))
+                }
+            }
+            let id = (dict["id"] as? NSNumber).map { "legado-\($0.stringValue)" }
+                ?? (dict["id"] as? String).flatMap { $0.isEmpty ? nil : "legado-\($0)" }
+                ?? "legado-" + SHA256.hash(
+                    data: Data("\(name)|\(rawURL)".utf8))
+                    .prefix(8).map { String(format: "%02x", $0) }.joined()
+            return NRSConfig(
+                id: id, name: name, loginUrl: dict["loginUrl"] as? String,
+                headers: [:],
+                handles: [NRSHandle(
+                    isGET: isGET, processType: 1, url: url,
+                    params: params, parser: ["playData": "ResponseData"],
+                    headers: headers, useCookies: nil,
+                    bodyTemplate: bodyTemplate)],
+                sourceFileName: "阅读格式导入")
+        }
+    }
+
+    /// 阅读模板转自有占位：文本两式→{{text}}；
+    /// {{speakSpeed/10}} 保留 token 执行时换算倍率。
+    static func legadoTemplate(_ value: String) -> String {
+        var result = value
+        result = result.replacingOccurrences(
+            of: #"\{\{encodeURIComponent\(speakText\)\}\}"#,
+            with: "{{text}}", options: .regularExpression)
+        result = result.replacingOccurrences(
+            of: #"\{\{String\(speakText\)[^}]*\}\}"#,
+            with: "{{text}}", options: .regularExpression)
+        result = result.replacingOccurrences(
+            of: "{{speakText}}", with: "{{text}}")
+        // {{speakSpeed/10}} 保留原 token，执行时换算倍率
+        // （审计 D-64：转 {{rate}} 会把倍率 1.0 发成 +0%）
+        return result
     }
 
     private static func stringDict(_ raw: Any?) -> [String: String] {
@@ -295,15 +721,63 @@ enum NRSExecuteError: LocalizedError, Equatable {
 /// 按 ttsHandles 顺序执行：%@ 替换过滤后句文本，前步 parser 字段
 /// 供后步引用（{字段} / $字段 / 整值等于字段名 三种写法都替换）。
 enum NRSExecutor {
+    /// App 设置占位键（与 parser 字段引用区分：{rate}/$rate/
+    /// 整值 "rate" 是固定值字面量，不当字段引用替换，D-64）
+    private static let appVariableKeys: Set<String> =
+        ["voiceName", "rate", "pitch", "volume"]
+
+    /// 单遍占位替换（审计 D-64）：只扫模板本身，插入的句文本/
+    /// 变量值不再被二次扫描——正文含 {{voice}}/@json:rate/
+    /// {字段} 字面量不会被误替换。未知 @json: 占位清掉。
     static func substitute(_ value: String, text: String,
                            variables: [String: String]) -> String {
-        var result = value.replacingOccurrences(of: "%@", with: text)
-        for (name, variable) in variables {
-            if result == name { return variable }
-            result = result
-                .replacingOccurrences(of: "{\(name)}", with: variable)
-                .replacingOccurrences(of: "$\(name)", with: variable)
+        // 整值等于 parser 字段名（后步引用前步字段）
+        if !appVariableKeys.contains(value), let variable = variables[value] {
+            return variable
         }
+        let ownToKey = ["voice": "voiceName", "rate": "rate",
+                        "pitch": "pitch", "volume": "volume"]
+        let ratePercent = Double((variables["rate"] ?? "+0%")
+            .filter { $0.isNumber || $0 == "-" || $0 == "." }) ?? 0
+        let pattern = #"\{\{speakSpeed[^}]*\}\}|\{\{(text|voice|rate|pitch|volume)\}\}|@json:[A-Za-z0-9_]+|%@|\{[A-Za-z0-9_]+\}|\$[A-Za-z0-9_]+"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+            return value
+        }
+        let ns = value as NSString
+        var result = ""
+        var cursor = 0
+        for match in regex.matches(
+            in: value, range: NSRange(location: 0, length: ns.length)) {
+            result += ns.substring(
+                with: NSRange(location: cursor,
+                              length: match.range.location - cursor))
+            let token = ns.substring(with: match.range)
+            switch token {
+            case "{{text}}", "%@":
+                result += text
+            case "{{voice}}", "{{rate}}", "{{pitch}}", "{{volume}}":
+                let own = String(token.dropFirst(2).dropLast(2))
+                result += variables[ownToKey[own] ?? own] ?? ""
+            default:
+                if token.hasPrefix("{{speakSpeed") {
+                    result += String(format: "%.2f", 1 + ratePercent / 100)
+                } else if token.hasPrefix("@json:") {
+                    result += variables[String(token.dropFirst(6))] ?? ""
+                } else if token.hasPrefix("{") {
+                    let name = String(token.dropFirst().dropLast())
+                    result += appVariableKeys.contains(name)
+                        ? token : (variables[name] ?? token)
+                } else if token.hasPrefix("$") {
+                    let name = String(token.dropFirst())
+                    result += appVariableKeys.contains(name)
+                        ? token : (variables[name] ?? token)
+                } else {
+                    result += token
+                }
+            }
+            cursor = match.range.location + match.range.length
+        }
+        result += ns.substring(from: cursor)
         return result
     }
 
@@ -322,12 +796,9 @@ enum NRSExecutor {
         // 需百分号编码，故替换时用编码后的文本
         let encodedText = text.addingPercentEncoding(
             withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+"))) ?? text
-        var urlString = handle.url.replacingOccurrences(of: "%@", with: encodedText)
-        for (name, variable) in variables {
-            urlString = urlString
-                .replacingOccurrences(of: "{\(name)}", with: variable)
-                .replacingOccurrences(of: "$\(name)", with: variable)
-        }
+        // 单遍替换（D-64）：编码后文本不被二次扫描
+        let urlString = substitute(handle.url, text: encodedText,
+                                   variables: variables)
         guard var components = URLComponents(string: urlString),
               components.scheme == "http" || components.scheme == "https",
               components.host != nil else {
@@ -338,6 +809,13 @@ enum NRSExecutor {
             .sorted { $0.key < $1.key }
             .map { key, value in
                 if case .string(let s) = value {
+                    // 空串的 rate/pitch/volume/voiceName 按爱阅记
+                    // 语义用 App 设置填充；其余空串原样发送不省略
+                    if s.isEmpty, let fill = variables[key],
+                       ["rate", "pitch", "volume", "voiceName"]
+                        .contains(key) {
+                        return (key, .string(fill))
+                    }
                     return (key, .string(substitute(s, text: text, variables: variables)))
                 }
                 return (key, value)
@@ -361,6 +839,19 @@ enum NRSExecutor {
             }
             request = URLRequest(url: url)
             request.httpMethod = "POST"
+            if let template = handle.bodyTemplate {
+                // 原始体模板（SSML）：文本 XML 转义，音色/语速占位替换
+                request.httpBody = Data(Self.substituteBody(
+                    template, text: text, variables: variables).utf8)
+                for (key, value) in headers {
+                    request.setValue(value, forHTTPHeaderField: key)
+                }
+                if request.value(forHTTPHeaderField: "User-Agent") == nil {
+                    request.setValue("NovelReader",
+                                     forHTTPHeaderField: "User-Agent")
+                }
+                return request
+            }
             let contentType = headers.first {
                 $0.key.lowercased() == "content-type"
             }?.value.lowercased() ?? ""
@@ -385,6 +876,25 @@ enum NRSExecutor {
             request.setValue("NovelReader", forHTTPHeaderField: "User-Agent")
         }
         return request
+    }
+
+    /// 原始体模板替换：%@content&/{{text}}/{{speakText}} 为
+    /// XML 转义后句文本，%@voiceName&/{{voice}} 为选定音色，
+    /// {{speakSpeed/10}} 语速模板按 App 语速百分比换算倍率。
+    static func substituteBody(_ template: String, text: String,
+                               variables: [String: String]) -> String {
+        let escaped = text
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+        // 先把爱阅记/阅读专用 token 归一为自有占位，再单遍
+        // 替换（D-64：转义后正文不被二次扫描）
+        let normalized = template
+            .replacingOccurrences(of: "%@content&", with: "{{text}}")
+            .replacingOccurrences(of: "{{speakText}}", with: "{{text}}")
+            .replacingOccurrences(of: "%@voiceName&", with: "{{voice}}")
+        return substitute(normalized, text: escaped, variables: variables)
     }
 
     private static func formEncode(_ value: String) -> String {
@@ -492,8 +1002,10 @@ enum NRSExecutor {
     }
 
     /// 执行整条配置取一句音频。失败抛带步号的明确错误，不静默。
-    static func synthesize(config: NRSConfig, text: String) async throws -> Data {
-        var variables: [String: String] = [:]
+    static func synthesize(config: NRSConfig, text: String,
+                           appVariables: [String: String] = [:])
+        async throws -> Data {
+        var variables = appVariables
         // 任一步 useCookies=false 则整条用无 cookie 会话
         // 任一步 useCookies=false 则整条用无 cookie 会话；
         // 允许 cookie 时用 shared 保登录态跨句（第十一波超时
@@ -567,8 +1079,12 @@ enum NRSExecutor {
                 // 带上配置 headers（authorization 等），去掉 Content-Type
                 var headers = config.headers
                 for (key, value) in handle.headers { headers[key] = value }
+                // 审计 D-64：响应给的音频链接若是异主机，不带
+                // 配置凭据头（authorization 等）防外泄
+                let sameHost = audioURL.host != nil
+                    && audioURL.host == URL(string: handle.url)?.host
                 for (key, value) in headers
-                where key.lowercased() != "content-type" {
+                where key.lowercased() != "content-type" && sameHost {
                     audioRequest.setValue(
                         substitute(value, text: text, variables: variables),
                         forHTTPHeaderField: key)
@@ -594,5 +1110,329 @@ enum NRSExecutor {
             }
         }
         throw NRSExecuteError.emptyAudio(step: config.handles.count)
+    }
+}
+
+// MARK: - UI 编辑器草稿（D-63）
+
+/// 配置编辑草稿：UI 表单与自有模型之间的纯逻辑层。
+/// 编辑已有配置时保留 loginUrl/顶层 headers/processType/
+/// useCookies/来源，保存不丢字段；params 值统一按字符串编辑
+/// （数字/布尔转字符串，服务端 GET/form 语义不变）。
+struct NRSConfigDraft: Equatable {
+    struct KV: Equatable, Identifiable {
+        var id = UUID()
+        var key: String = ""
+        var value: String = ""
+    }
+    struct Step: Equatable, Identifiable {
+        var id = UUID()
+        var isGET = true
+        var url = ""
+        var params: [KV] = [KV(key: "text", value: "{{text}}")]
+        var headers: [KV] = []
+        var playData = "ResponseData"
+        var bodyTemplate = ""
+        var processType: Int? = 1
+        var useCookies: Bool?
+        /// 非 playData parser 字段随步走（审计 D-64：删/加步
+        /// 不再按下标错位挂到别的步）
+        var extraParser: [String: String] = [:]
+    }
+    var id: String?            // nil=新建
+    /// 新建草稿的稳定 ID（审计 D-64：试听与保存同 ID，
+    /// 不每次 build 随机换）
+    var generatedID = "ui-" + UUID().uuidString.prefix(8).lowercased()
+    var name = ""
+    var group = ""
+    var voices: [NRSVoice] = []
+    var steps: [Step] = [Step()]
+    // 编辑保留字段（UI 不展示）
+    var loginUrl: String?
+    var topHeaders: [String: String] = [:]
+    var sourceFileName: String?
+
+    init() {}
+    init(config: NRSConfig) {
+        id = config.id
+        name = config.name
+        group = config.group ?? ""
+        voices = config.voiceList
+        loginUrl = config.loginUrl
+        topHeaders = config.headers
+        sourceFileName = config.sourceFileName
+        steps = config.handles.map { handle in
+            Step(isGET: handle.isGET, url: handle.url,
+                 params: handle.params.sorted { $0.key < $1.key }
+                     .map { KV(key: $0.key, value: $0.value.stringValue) },
+                 headers: handle.headers.sorted { $0.key < $1.key }
+                     .map { KV(key: $0.key, value: $0.value) },
+                 playData: handle.parser["playData"] ?? "ResponseData",
+                 bodyTemplate: handle.bodyTemplate ?? "",
+                 processType: handle.processType,
+                 useCookies: handle.useCookies,
+                 extraParser: handle.parser.filter { $0.key != "playData" })
+        }
+    }
+
+    /// 保存校验：错误逐条返回（空=可保存）。text 占位缺失
+    /// 只在无 bodyTemplate 且 params/url 都没有时报错——
+    /// 服务端收不到文本必然失败，提前拦。
+    var validationErrors: [String] {
+        var errors: [String] = []
+        if name.trimmingCharacters(in: .whitespaces).isEmpty {
+            errors.append("名称不能为空")
+        }
+        if steps.isEmpty { errors.append("至少需要一个请求步") }
+        for (index, step) in steps.enumerated() {
+            let label = "第 \(index + 1) 步"
+            let url = step.url.trimmingCharacters(in: .whitespaces)
+            // URL 含占位时先以假值替换再校验（执行器同样先替换）
+            let urlForCheck = url
+                .replacingOccurrences(of: "{{text}}", with: "x")
+                .replacingOccurrences(of: "{{voice}}", with: "x")
+                .replacingOccurrences(of: "{{rate}}", with: "x")
+                .replacingOccurrences(of: "{{pitch}}", with: "x")
+                .replacingOccurrences(of: "{{volume}}", with: "x")
+                .replacingOccurrences(of: "%@", with: "x")
+            if url.isEmpty {
+                errors.append("\(label) URL 不能为空")
+            } else if let components = URLComponents(string: urlForCheck),
+                      components.scheme == "http"
+                          || components.scheme == "https",
+                      components.host != nil {
+                // 合法
+            } else {
+                errors.append("\(label) URL 不合法（需 http/https 地址）")
+            }
+            let keys = step.params.map {
+                $0.key.trimmingCharacters(in: .whitespaces)
+            }.filter { !$0.isEmpty }
+            if Set(keys).count != keys.count {
+                errors.append("\(label) params 有重复键")
+            }
+            let headerKeys = step.headers.map {
+                $0.key.trimmingCharacters(in: .whitespaces).lowercased()
+            }.filter { !$0.isEmpty }
+            if Set(headerKeys).count != headerKeys.count {
+                errors.append("\(label) headers 有重复键")
+            }
+            if step.isGET,
+               !step.bodyTemplate.trimmingCharacters(in: .whitespaces).isEmpty {
+                errors.append("\(label) GET 不发送原始请求体，请改 POST 或清空模板")
+            }
+            if !step.bodyTemplate.trimmingCharacters(in: .whitespaces).isEmpty,
+               step.params.contains(where: {
+                   !$0.key.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                errors.append("\(label) 填了原始请求体后 params 不会发送，请清空 params 或模板")
+            }
+            let textTokens = ["{{text}}", "{{speakText}}", "%@"]
+            let hasText = textTokens.contains {
+                    step.bodyTemplate.contains($0) || step.url.contains($0)
+                }
+                || step.params.contains { kv in
+                    textTokens.contains { kv.value.contains($0) }
+                }
+            if !hasText {
+                errors.append("\(label) 缺文本占位 {{text}}（点占位按钮插入）")
+            }
+            if step.playData.trimmingCharacters(in: .whitespaces).isEmpty {
+                errors.append("\(label) playData 不能为空（响应即音频填 ResponseData）")
+            }
+        }
+        let voiceNames = voices.map {
+            $0.name.trimmingCharacters(in: .whitespaces)
+        }.filter { !$0.isEmpty }
+        if Set(voiceNames).count != voiceNames.count {
+            errors.append("音色标识有重复")
+        }
+        return errors
+    }
+
+    func build() -> NRSConfig {
+        let trimmedName = name.trimmingCharacters(in: .whitespaces)
+        let configID = id ?? generatedID
+        return NRSConfig(
+            id: configID, name: trimmedName, loginUrl: loginUrl,
+            headers: topHeaders,
+            handles: steps.map { step in
+                var parser = step.extraParser
+                parser["playData"] = step.playData
+                    .trimmingCharacters(in: .whitespaces)
+                return NRSHandle(
+                    isGET: step.isGET, processType: step.processType,
+                    url: step.url.trimmingCharacters(in: .whitespaces),
+                    params: Dictionary(
+                        step.params.compactMap { kv in
+                            let key = kv.key.trimmingCharacters(
+                                in: .whitespaces)
+                            return key.isEmpty
+                                ? nil : (key, NRSValue.string(kv.value))
+                        }, uniquingKeysWith: { _, last in last }),
+                    parser: parser,
+                    headers: Dictionary(
+                        step.headers.compactMap { kv in
+                            let key = kv.key.trimmingCharacters(
+                                in: .whitespaces)
+                            return key.isEmpty ? nil : (key, kv.value)
+                        }, uniquingKeysWith: { _, last in last }),
+                    useCookies: step.useCookies,
+                    bodyTemplate: step.bodyTemplate.isEmpty
+                        ? nil : step.bodyTemplate)
+            },
+            sourceFileName: sourceFileName ?? "UI 配置",
+            group: group.trimmingCharacters(in: .whitespaces).isEmpty
+                ? nil : group.trimmingCharacters(in: .whitespaces),
+            voiceList: voices.compactMap { voice in
+                let name = voice.name.trimmingCharacters(in: .whitespaces)
+                guard !name.isEmpty else { return nil }
+                let display = voice.display
+                    .trimmingCharacters(in: .whitespaces)
+                return NRSVoice(name: name,
+                                display: display.isEmpty ? name : display)
+            })
+    }
+}
+
+// MARK: - 导入链接解析（D-63，tts.yfi.moe 实测形态）
+
+/// 粘贴内容识别：配置 JSON / 导入链接 / 配置直链。
+/// 链接形态（站点源码实测）：
+/// - iReadNote://import/itts=<https 配置地址>（爱阅记一键导入）
+/// - legado://import/httpTTS?src=<url 编码的 https 配置地址>（阅读）
+/// - https://…/api/ifreetime?… 或 /api/legado?… 配置直链
+/// 解析出待抓取的 http(s) 地址；抓回 JSON 后走同一导入管线
+/// （爱阅记/阅读/自有格式自动识别）。
+enum NRSImportLink {
+    static func resolve(_ text: String) -> URL? {
+        let trimmed = text.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("iReadNote://import/itts=") {
+            let inner = String(trimmed.dropFirst(
+                "iReadNote://import/itts=".count))
+            return httpURL(inner.removingPercentEncoding ?? inner)
+        }
+        if trimmed.lowercased().hasPrefix("legado://") {
+            guard let components = URLComponents(string: trimmed),
+                  let src = components.queryItems?
+                      .first(where: { $0.name == "src" })?.value
+            else { return nil }
+            return httpURL(src)
+        }
+        return httpURL(trimmed)
+    }
+
+    private static func httpURL(_ string: String) -> URL? {
+        guard let url = URL(string: string),
+              url.scheme == "http" || url.scheme == "https",
+              let host = url.host, !isBlockedHost(host) else { return nil }
+        return url
+    }
+
+    /// SSRF 防护（审计 D-64）：导入链接不抓本机/局域网地址。
+    /// 字面 IP 与 localhost/*.local 拦截；公网域名解析到
+    /// 内网（DNS rebinding）无解析钉扎无法根除，记 DESIGN。
+    /// 自托管局域网配置请改粘贴 JSON 导入。
+    static func isBlockedHost(_ host: String) -> Bool {
+        let h = host.lowercased()
+        if h == "localhost" || h.hasSuffix(".local") { return true }
+        if h.contains(":") { // IPv6 字面
+            return h == "::1" || h.hasPrefix("fe8") || h.hasPrefix("fe9")
+                || h.hasPrefix("fea") || h.hasPrefix("feb")
+                || h.hasPrefix("fc") || h.hasPrefix("fd") || h == "::"
+        }
+        let parts = h.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) })
+        else { return false }
+        switch (parts[0], parts[1]) {
+        case (0, _), (10, _), (127, _), (192, 168), (169, 254): return true
+        case (172, 16...31), (100, 64...127): return true
+        default: return false
+        }
+    }
+
+    /// 抓取配置直链：无 cookie 会话、重定向逐跳校验主机、
+    /// 流式累积超 2MB 立即断开、20 秒超时（审计 D-64：
+    /// 旧实现全量下载后才查大小且带 shared cookie）。
+    static func fetch(_ url: URL) async throws -> Data {
+        let delegate = NRSLinkFetchDelegate()
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 20
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        let session = URLSession(configuration: config,
+                                 delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        return try await delegate.fetch(session: session, request: request)
+    }
+}
+
+private final class NRSLinkFetchDelegate: NSObject,
+    URLSessionDataDelegate, @unchecked Sendable {
+    private var continuation: CheckedContinuation<Data, Error>?
+    private var data = Data()
+    private var statusCode = 0
+    private let maxBytes = 2 * 1024 * 1024
+
+    func fetch(session: URLSession, request: URLRequest) async throws -> Data {
+        try await withCheckedThrowingContinuation { cont in
+            continuation = cont
+            session.dataTask(with: request).resume()
+        }
+    }
+    private func finish(_ result: Result<Data, Error>) {
+        let cont = continuation
+        continuation = nil
+        cont?.resume(with: result)
+    }
+    private func failure(_ message: String) -> NSError {
+        NSError(domain: "NRSLink", code: -1,
+                userInfo: [NSLocalizedDescriptionKey: message])
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let url = request.url,
+              url.scheme == "http" || url.scheme == "https",
+              let host = url.host, !NRSImportLink.isBlockedHost(host)
+        else {
+            completionHandler(nil)
+            finish(.failure(failure("配置链接重定向到不允许的地址，已中止")))
+            return
+        }
+        completionHandler(request)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if response.expectedContentLength > Int64(maxBytes) {
+            completionHandler(.cancel)
+            finish(.failure(failure("配置响应过大（超过 2MB），已中止")))
+            return
+        }
+        completionHandler(.allow)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive chunk: Data) {
+        data.append(chunk)
+        if data.count > maxBytes {
+            dataTask.cancel()
+            finish(.failure(failure("配置响应过大（超过 2MB），已中止")))
+        }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: Error?) {
+        if let error {
+            finish(.failure(error))
+        } else if !(200..<300).contains(statusCode) {
+            finish(.failure(failure("配置链接返回 HTTP \(statusCode)")))
+        } else {
+            finish(.success(data))
+        }
     }
 }

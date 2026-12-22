@@ -2,26 +2,41 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Aa 阅读自定义面板内容（第六波，D-38 改阅读页内悬浮卡片）：
-/// 排版/颜色/背景图/字体导入/页眉页脚/翻页/预设/每书独立设置。
-/// draft 实时写回 store，正文立即生效。外壳（拖拽条/标题/关闭/
-/// 高度/层级）由 ReaderView 的悬浮面板负责，本视图只是表单本体，
-/// 不再自带 NavigationStack/sheet，面板外正文可见可操作。
+/// Aa 阅读设置悬浮窗（D-71 改版）：顶部标签分区
+/// 常规/大标题/正文/页面/小部件，一区一屏不长划；
+/// 草稿模型——改动实时预览正文，保存才持久化生效，
+/// 取消恢复原样。草稿由 ReaderView 持有并注入渲染，
+/// 本视图只编辑绑定。外壳（拖拽/高度/层级）在 ReaderView。
 struct AaView: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var fontDownloads = FontDownloadManager.shared
-    /// 从阅读页打开时传入；nil 表示改全局设置
     var book: Book?
+    /// 草稿绑定（ReaderView 持有，改动即预览）
+    @Binding var draft: ReaderSettings
+    /// 打开面板时的生效设置（取消恢复/背景图记账基准）
+    var original: ReaderSettings
+    var perBookEnabled: Bool
+    var onTogglePerBook: (Bool) -> Void
+    var onSave: () -> Void
+    var onCancel: () -> Void
 
-    @State private var draft = ReaderSettings()
-    @State private var loaded = false
+    @State private var tab: AaTab = .general
     @State private var presetName = ""
     @State private var showSavePreset = false
     @State private var photoItem: PhotosPickerItem?
     @State private var importMode: ImportMode?
     @State private var errorMessage: String?
     @State private var showResetConfirm = false
+    /// 本轮草稿期新存的背景图文件（保存/取消时清理记账）
+    @State private var sessionBackgroundNames: Set<String> = []
+    @State private var didSave = false
+
+    enum AaTab: String, CaseIterable, Identifiable {
+        case general = "常规", title = "大标题", body = "正文"
+        case page = "页面", widget = "小部件"
+        var id: String { rawValue }
+    }
 
     private enum ImportMode: Identifiable {
         case font, background
@@ -29,76 +44,245 @@ struct AaView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            tabBar
             Form {
-                if let book { perBookSection(book) }
-                presetSection
-                fontSection
-                layoutSection
-                themeSection
-                backgroundSection
-                headerFooterSection
-                pageTurnSection
-                readingSection
+                switch tab {
+                case .general: generalTab
+                case .title: titleTab
+                case .body: bodyTab
+                case .page: pageTab
+                case .widget: widgetTab
+                }
             }
             .denseSettingsForm()
-            // 悬浮卡片底色由 ReaderView 按阅读主题给，表单自身不铺灰底
             .scrollContentBackground(.hidden)
-            .onAppear {
-                if !loaded {
-                    draft = store.effectiveSettings(bookID: book?.id)
-                    loaded = true
+            footerBar
+        }
+        .onDisappear {
+            // 未保存关闭（取消/X/拖拽/点外）：删本轮新图，
+            // 原背景文件未动，恢复原样（D-71）
+            if !didSave {
+                for name in sessionBackgroundNames {
+                    store.deleteBackgroundImage(name: name)
                 }
             }
-            .onChange(of: draft) { _, newValue in
-                if loaded { store.setSettings(newValue, bookID: book?.id) }
+        }
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    saveBackground(data: data)
+                } else {
+                    errorMessage = "读不到这张图片，请换一张"
+                }
+                photoItem = nil
             }
-            .onChange(of: photoItem) { _, item in
-                guard let item else { return }
-                Task {
-                    if let data = try? await item.loadTransferable(type: Data.self) {
-                        saveBackground(data: data)
-                    } else {
-                        errorMessage = "读不到这张图片，请换一张"
-                    }
-                    photoItem = nil
+        }
+        .fileImporter(isPresented: Binding(
+            get: { importMode != nil },
+            set: { if !$0 { importMode = nil } }),
+            allowedContentTypes: importMode == .font
+                ? [UTType(filenameExtension: "ttf") ?? .data,
+                   UTType(filenameExtension: "otf") ?? .data]
+                : [.image]) { result in
+            handleImport(result)
+        }
+        .confirmationDialog("恢复默认阅读设置？", isPresented: $showResetConfirm,
+                            titleVisibility: .visible) {
+            Button("恢复默认", role: .destructive) { draft = ReaderSettings() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只改草稿预览，点保存才生效；取消恢复原样。")
+        }
+        .alert("保存预设", isPresented: $showSavePreset) {
+            TextField("预设名", text: $presetName)
+            Button("保存") {
+                let name = presetName.trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty {
+                    store.readerPresets.append(
+                        ReaderPreset(name: name, settings: draft))
+                }
+                presetName = ""
+            }
+            Button("取消", role: .cancel) { presetName = "" }
+        }
+        .alert("出错了", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } })) {
+            Button("好", role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    /// 顶部标签：五区切换，不在一页长划
+    private var tabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(AaTab.allCases) { item in
+                Button(item.rawValue) { tab = item }
+                    .font(.subheadline.weight(tab == item ? .bold : .regular))
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(tab == item
+                                ? Color.accentColor.opacity(0.20)
+                                : Color.secondary.opacity(0.10),
+                                in: Capsule())
+                    .foregroundStyle(.primary)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+    }
+
+    /// 底部取消/导出/保存：保存才持久化，取消恢复原样
+    private var footerBar: some View {
+        HStack(spacing: 12) {
+            Button("取消", role: .cancel) { cancel() }
+                .buttonStyle(.bordered)
+            ShareLink(item: exportedJSON) {
+                Text("导出")
+            }
+            .buttonStyle(.bordered)
+            Spacer()
+            if draft != original {
+                Text("未保存").font(.caption2).foregroundStyle(.orange)
+            }
+            Button("保存") { save() }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+
+    private var exportedJSON: String {
+        guard let data = try? JSONEncoder().encode(draft),
+              let text = String(data: data, encoding: .utf8)
+        else { return "{}" }
+        return text
+    }
+
+    private func save() {
+        // 背景图记账收尾：删被替换/清除的旧图与未采用的新图
+        if let old = original.backgroundImageName,
+           old != draft.backgroundImageName {
+            store.deleteBackgroundImage(name: old)
+        }
+        for name in sessionBackgroundNames
+        where name != draft.backgroundImageName {
+            store.deleteBackgroundImage(name: name)
+        }
+        didSave = true
+        onSave()
+    }
+
+    private func cancel() { onCancel() }
+
+    // MARK: 五个分区
+
+    @ViewBuilder
+    private var generalTab: some View {
+        if let book { perBookSection(book) }
+        Section("常规") {
+            HStack {
+                Text("名称")
+                Spacer()
+                TextField("布局名", text: $draft.layoutName)
+                    .multilineTextAlignment(.trailing)
+                    .frame(maxWidth: 160)
+            }
+            Toggle("状态栏常显", isOn: $draft.statusBarAlwaysVisible)
+            Text("关：菜单隐藏时状态栏一并隐藏；菜单/Aa 打开时照常显示。")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        fontSection
+        presetSection
+        themeSection
+        backgroundSection
+    }
+
+    @ViewBuilder
+    private var titleTab: some View {
+        Section("大标题") {
+            Text("每章第一页最前面显示的标题。")
+                .font(.caption2).foregroundStyle(.secondary)
+            Toggle("首页显示标题", isOn: $draft.showChapterTitle)
+            Picker("标题对齐", selection: $draft.titleAlignment) {
+                ForEach(HeaderFooterAlignment.allCases) {
+                    Text($0.rawValue).tag($0)
                 }
             }
-            .fileImporter(isPresented: Binding(
-                get: { importMode != nil },
-                set: { if !$0 { importMode = nil } }),
-                allowedContentTypes: importMode == .font
-                    ? [UTType(filenameExtension: "ttf") ?? .data,
-                       UTType(filenameExtension: "otf") ?? .data]
-                    : [.image]) { result in
-                handleImport(result)
+            .pickerStyle(.segmented)
+            sliderRow("上边距", value: $draft.titleTopMargin,
+                      range: 0...80, format: "%.0f")
+            sliderRow("正文距", value: $draft.titleBodySpacing,
+                      range: 0...60, format: "%.1f")
+            sliderRow("段间距", value: $draft.titleParagraphSpacing,
+                      range: 0...40, format: "%.1f")
+        }
+    }
+
+    @ViewBuilder
+    private var bodyTab: some View {
+        Section("正文") {
+            sliderRow("字号", value: $draft.fontSize,
+                      range: 14...30, format: "%.0f", step: 1)
+            sliderRow("加粗", value: $draft.boldAmount,
+                      range: 0...1, format: "%.1f")
+            sliderRow("字间距", value: $draft.letterSpacing,
+                      range: 0...4, format: "%.1f")
+        }
+        layoutSection
+    }
+
+    @ViewBuilder
+    private var pageTab: some View {
+        Section("页面排版") {
+            Picker("排版方式", selection: $draft.pageLayoutMode) {
+                ForEach(PageLayoutMode.allCases) { Text($0.rawValue).tag($0) }
             }
-            .confirmationDialog("恢复默认阅读设置？", isPresented: $showResetConfirm,
-                                titleVisibility: .visible) {
-                Button("恢复默认", role: .destructive) { draft = ReaderSettings() }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text(book != nil && store.settingsResolver.isEnabled(bookID: book?.id)
-                     ? "只重置本书的独立设置，全局与其他书不受影响。"
-                     : "重置全局阅读设置（字体/排版/主题/翻页等全部回出厂默认）。")
-            }
-            .alert("保存预设", isPresented: $showSavePreset) {
-                TextField("预设名", text: $presetName)
-                Button("保存") {
-                    let name = presetName.trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty {
-                        store.readerPresets.append(ReaderPreset(name: name, settings: draft))
-                    }
-                    presetName = ""
+            Toggle("横屏时自动启用双页",
+                   isOn: $draft.landscapeAutoDoublePage)
+            Toggle("双页线", isOn: $draft.doublePageLineEnabled)
+            sliderRow("页间距", value: $draft.doublePageGap,
+                      range: 0...80, format: "%.0f")
+            sliderRow("线宽", value: $draft.doublePageLineWidth,
+                      range: 0...4, format: "%.1f")
+            sliderRow("线高", value: $draft.doublePageLineHeightRatio,
+                      range: 0...1, format: "%.1f")
+            sliderRow("深浅", value: $draft.doublePageLineOpacity,
+                      range: 0...1, format: "%.1f")
+            Text("双页为左右两栏（左栏先读），横屏自动双页在单页模式下生效。")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        pageTurnSection
+        readingSection
+    }
+
+    @ViewBuilder
+    private var widgetTab: some View {
+        Section("小部件") {
+            Toggle("显示小标题", isOn: $draft.widgetTitleEnabled)
+            sliderRow("字号", value: $draft.widgetFontSize,
+                      range: 8...24, format: "%.0f", step: 1)
+        }
+        Section("小标题") {
+            Text("阅读界面小标题位置。")
+                .font(.caption2).foregroundStyle(.secondary)
+            Picker("位置", selection: $draft.widgetTitlePosition) {
+                ForEach(WidgetTitlePosition.allCases) {
+                    Text($0.rawValue).tag($0)
                 }
-                Button("取消", role: .cancel) { presetName = "" }
             }
-            .alert("出错了", isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { if !$0 { errorMessage = nil } })) {
-                Button("好", role: .cancel) { errorMessage = nil }
-            } message: {
-                Text(errorMessage ?? "")
+            sliderRow("水平偏移", value: $draft.widgetOffsetX,
+                      range: -60...60, format: "%.0f")
+            sliderRow("垂直偏移", value: $draft.widgetOffsetY,
+                      range: -60...60, format: "%.0f")
+            Picker("标题内容", selection: $draft.widgetTitleContent) {
+                ForEach(WidgetTitleContent.allCases) {
+                    Text($0.rawValue).tag($0)
+                }
             }
+        }
+        headerFooterSection
     }
 
     // MARK: 每书独立 / 预设
@@ -106,11 +290,8 @@ struct AaView: View {
     private func perBookSection(_ book: Book) -> some View {
         Section {
             Toggle("本书独立设置", isOn: Binding(
-                get: { store.settingsResolver.isEnabled(bookID: book.id) },
-                set: { enabled in
-                    store.settingsResolver.setEnabled(enabled, bookID: book.id)
-                    draft = store.effectiveSettings(bookID: book.id)
-                }))
+                get: { perBookEnabled },
+                set: { onTogglePerBook($0) }))
         } footer: {
             Text("开：本书单独存 Aa 设置；关：用全局。").font(.caption2)
         }
@@ -134,6 +315,7 @@ struct AaView: View {
                             }
                     }
                     Button {
+                        presetName = draft.layoutName
                         showSavePreset = true
                     } label: {
                         Label("存预设", systemImage: "plus")
@@ -206,8 +388,6 @@ struct AaView: View {
                 Text(notice)
                     .font(.caption2).foregroundStyle(.orange)
             }
-            sliderRow("字号", value: $draft.fontSize, range: 14...30, format: "%.0f")
-            sliderRow("字间距", value: $draft.letterSpacing, range: 0...4, format: "%.1f")
         }
     }
 
@@ -296,16 +476,14 @@ struct AaView: View {
     }
 
     private var layoutSection: some View {
-        Section("排版") {
-            sliderRow("行距", value: $draft.lineSpacing, range: 0...20, format: "%.0f")
-            sliderRow("段距", value: $draft.paragraphSpacing, range: 0...32, format: "%.0f")
+        Section("正文排版") {
+            sliderRow("行间距", value: $draft.lineSpacing, range: 0...20, format: "%.1f")
+            sliderRow("段间距", value: $draft.paragraphSpacing, range: 0...32, format: "%.1f")
             Toggle("段首空行", isOn: $draft.paragraphBlankLine)
-            Picker("首行缩进", selection: $draft.firstLineIndent) {
-                Text("无").tag(0)
-                Text("1 字").tag(1)
-                Text("2 字").tag(2)
-            }
-            .pickerStyle(.segmented)
+            sliderRow("缩进", value: Binding(
+                get: { Double(draft.firstLineIndent) },
+                set: { draft.firstLineIndent = Int($0.rounded()) }),
+                range: 0...2, format: "%.0f")
             Picker("对齐", selection: $draft.alignment) {
                 ForEach(ReaderAlignment.allCases) { Text($0.rawValue).tag($0) }
             }
@@ -402,9 +580,7 @@ struct AaView: View {
                 sliderRow("不透明度", value: $draft.backgroundImageOpacity,
                           range: 0.05...1, format: "%.2f")
                 Button("清除背景图", role: .destructive) {
-                    if let name = draft.backgroundImageName {
-                        store.deleteBackgroundImage(name: name)
-                    }
+                    // 只改草稿，文件保存时才删（取消可恢复）
                     draft.backgroundImageName = nil
                 }
             }
@@ -413,10 +589,12 @@ struct AaView: View {
 
     private func saveBackground(data: Data) {
         do {
-            if let old = draft.backgroundImageName {
-                store.deleteBackgroundImage(name: old)
-            }
-            draft.backgroundImageName = try store.saveBackgroundImage(data: data)
+            // 草稿期不删旧图（D-71）：取消要能恢复原背景，
+            // 新图文件先记账，保存时删被替换的旧图、
+            // 取消时删本轮新图
+            let name = try store.saveBackgroundImage(data: data)
+            sessionBackgroundNames.insert(name)
+            draft.backgroundImageName = name
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -452,6 +630,11 @@ struct AaView: View {
                 Picker("页脚进度样式", selection: $draft.progressStyle) {
                     ForEach(ProgressStyle.allCases) { Text($0.rawValue).tag($0) }
                 }
+                if !FooterProgressDedup.showsContentText(
+                    content: draft.footerContent, style: draft.progressStyle) {
+                    Text("页脚内容与进度样式都是百分比，只显示一个。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
             } else {
                 Text("页脚关闭，页脚进度样式不显示；开启页脚后可调。")
                     .font(.caption2).foregroundStyle(.secondary)
@@ -480,7 +663,7 @@ struct AaView: View {
             Picker("翻页动画", selection: $draft.pageAnimation) {
                 ForEach(PageAnimation.allCases) { Text($0.rawValue).tag($0) }
             }
-            Text("滚动模式不播动画；仿真卷曲为近似效果。")
+            Text("滚动模式不播动画；仿真卷曲为系统真卷页，左右滑动或点按边缘翻页，中央点按显隐菜单。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
     }
@@ -526,10 +709,15 @@ struct AaView: View {
     }
 
     private func sliderRow(_ title: String, value: Binding<Double>,
-                           range: ClosedRange<Double>, format: String) -> some View {
+                           range: ClosedRange<Double>, format: String,
+                           step: Double? = nil) -> some View {
         HStack {
-            Text(title).frame(width: 62, alignment: .leading)
-            Slider(value: value, in: range)
+            Text(title).frame(width: 72, alignment: .leading)
+            if let step {
+                Slider(value: value, in: range, step: step)
+            } else {
+                Slider(value: value, in: range)
+            }
             Text(String(format: format, value.wrappedValue))
                 .font(.caption2).monospacedDigit().frame(width: 34, alignment: .trailing)
         }

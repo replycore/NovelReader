@@ -487,6 +487,42 @@ extension ListeningHistoryEntry {
     }
 }
 
+/// 启动自动阅读目标选择（D-60）：开关开时优先最近一条
+/// 有效听书历史（书仍在架、章下标未越界）；无历史则取
+/// 最近在读书（读过且未读完）从当前章首句开始；都没有
+/// 返回 nil，冷启动停在首页不动作。纯逻辑可单测。
+enum AutoReadOnLaunchPolicy {
+    static func target(enabled: Bool,
+                       history: [ListeningHistoryEntry],
+                       books: [Book]) -> ListeningHistoryEntry? {
+        guard enabled else { return nil }
+        let valid = history
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .first { entry in
+                guard let book = books.first(
+                    where: { $0.id == entry.bookID })
+                else { return false }
+                return entry.chapterIndex
+                    < max(book.totalChapters, 1)
+            }
+        if let valid { return valid }
+        guard let book = books
+            .filter({ $0.lastReadAt != nil && $0.progress < 1 })
+            .max(by: {
+                ($0.lastReadAt ?? .distantPast)
+                    < ($1.lastReadAt ?? .distantPast)
+            })
+        else { return nil }
+        return ListeningHistoryEntry(
+            bookID: book.id, bookTitle: book.title,
+            chapterIndex: min(max(book.currentChapter, 0),
+                              max(book.totalChapters - 1, 0)),
+            chapterTitle: "", sentenceIndex: 0,
+            paragraphIndex: nil, sentenceExcerpt: "",
+            updatedAt: book.lastReadAt ?? Date())
+    }
+}
+
 /// 一章朗读句计划：过滤+切句/韵律分段的结果，playChapter
 /// 与章节预加载共用同一构造（预加载的计划切章时直接消费，
 /// 不重复算）。fingerprint 绑定影响计划的设置/规则/章内容，
@@ -509,7 +545,8 @@ struct ChapterSentencePlan: Equatable {
 
 enum ChapterSentencePlanner {
     static func fingerprint(chapter: Chapter, settings: TTSSettings,
-                            rules: [FilterRule]) -> String {
+                            rules: [FilterRule],
+                            skippedParagraphs: Set<Int> = []) -> String {
         var hasher = Hasher()
         hasher.combine(chapter.index)
         hasher.combine(chapter.title)
@@ -534,11 +571,21 @@ enum ChapterSentencePlanner {
             hasher.combine(rule.replacement)
             hasher.combine(rule.isRegex)
         }
+        // 按段跳过集合（D-73）：规则改动命中集合即变，
+        // 预加载计划不误消费
+        for index in skippedParagraphs.sorted() {
+            hasher.combine(index)
+        }
         return String(hasher.finalize())
     }
 
+    /// skippedParagraphs：按段跳过合成的段下标集合
+    /// （D-73，阅读页按显示文本判定后传入，显示与
+    /// 朗读同口径）；命中段整段不进句计划
     static func plan(chapter: Chapter, settings: TTSSettings,
-                     rules: [FilterRule]) -> ChapterSentencePlan {
+                     rules: [FilterRule],
+                     skippedParagraphs: Set<Int> = [])
+        -> ChapterSentencePlan {
         var sentences: [String] = []
         var dialogueFlags: [Bool] = []
         var paragraphIndices: [Int] = []
@@ -547,9 +594,14 @@ enum ChapterSentencePlanner {
             // 自然听书（D-45）：逐段过滤后交韵律引擎分段
             let filteredTitle = FilterPipeline.apply(
                 chapter.title, rules: rules).text
-            let filteredParagraphs = chapter.paragraphs.map {
-                FilterPipeline.apply($0, rules: rules).text
-            }
+            // 跳过段置空：韵律引擎跳过空段且段下标
+            // 锚点不移位
+            let filteredParagraphs = chapter.paragraphs
+                .enumerated().map { index, paragraph in
+                    skippedParagraphs.contains(index) ? ""
+                        : FilterPipeline.apply(
+                            paragraph, rules: rules).text
+                }
             let segments = ProsodyController.plan(
                 title: filteredTitle, paragraphs: filteredParagraphs,
                 settings: settings.prosody,
@@ -569,6 +621,10 @@ enum ChapterSentencePlanner {
         } else {
             let segments = [chapter.title] + chapter.paragraphs
             for (segmentIndex, segment) in segments.enumerated() {
+                // 按段跳过（D-73）：segmentIndex-1 为段下标
+                if skippedParagraphs.contains(segmentIndex - 1) {
+                    continue
+                }
                 let filtered = FilterPipeline.apply(
                     segment, rules: rules).text
                 let segmentSentences = filtered
@@ -594,8 +650,9 @@ enum ChapterSentencePlanner {
             dialogueFlags: dialogueFlags,
             paragraphIndices: paragraphIndices,
             pauseOverrides: pauseOverrides,
-            fingerprint: fingerprint(chapter: chapter,
-                                     settings: settings, rules: rules),
+            fingerprint: fingerprint(
+                chapter: chapter, settings: settings, rules: rules,
+                skippedParagraphs: skippedParagraphs),
             characterCount: chapter.paragraphs.reduce(0) { $0 + $1.count },
             inlineImageFileNames: Array(
                 chapter.inlineImages.map(\.fileName).prefix(6)))

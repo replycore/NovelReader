@@ -15,6 +15,18 @@ final class LibraryStore: ObservableObject {
     @Published var customFonts: [CustomFont] = [] { didSet { saveSettings() } }
     @Published var ttsSettings = TTSSettings() { didSet { saveSettings() } }
     @Published var filterRules: [FilterRule] = FilterRule.defaults { didSet { saveSettings() } }
+    /// 正文替换规则（D-72）：阅读+朗读生效，与关键词过滤区分
+    @Published var replacementRules: [TextReplacementRule] = [] {
+        didSet { saveSettings() }
+    }
+    /// 多音字读音校正规则（D-72）：只作用于合成发音
+    @Published var pronunciationRules: [PronunciationRule] = [] {
+        didSet { saveSettings() }
+    }
+    /// 按段跳过合成规则（D-73 内容过滤器）：整段不朗读
+    @Published var paragraphSkipRules: [ParagraphSkipRule] = [] {
+        didSet { saveSettings() }
+    }
     /// App 外观三档（D-41），默认跟随系统
     @Published var appearanceMode: AppearanceMode = .system { didSet { saveSettings() } }
     /// 爱阅记 .nrs 导入的听书配置（D-43）；本体单独存 Application
@@ -95,6 +107,9 @@ final class LibraryStore: ObservableObject {
         var dailyLogs: [DailyReadingLog]?
         var goalCelebratedDayKey: String?
         var listeningHistory: [ListeningHistoryEntry]?
+        var replacementRules: [TextReplacementRule]?
+        var pronunciationRules: [PronunciationRule]?
+        var paragraphSkipRules: [ParagraphSkipRule]?
 
         init(reader: ReaderSettings?, resolver: ReaderSettingsResolver?,
              presets: [ReaderPreset]?, shelf: ShelfSettings?,
@@ -104,7 +119,10 @@ final class LibraryStore: ObservableObject {
              groups: [BookGroup]?, dailyGoalMinutes: Int?,
              dailyLogs: [DailyReadingLog]?,
              goalCelebratedDayKey: String?,
-             listeningHistory: [ListeningHistoryEntry]? = nil) {
+             listeningHistory: [ListeningHistoryEntry]? = nil,
+             replacementRules: [TextReplacementRule]? = nil,
+             pronunciationRules: [PronunciationRule]? = nil,
+             paragraphSkipRules: [ParagraphSkipRule]? = nil) {
             self.reader = reader; self.resolver = resolver
             self.presets = presets; self.shelf = shelf
             self.customFonts = customFonts; self.tts = tts
@@ -114,6 +132,9 @@ final class LibraryStore: ObservableObject {
             self.dailyLogs = dailyLogs
             self.goalCelebratedDayKey = goalCelebratedDayKey
             self.listeningHistory = listeningHistory
+            self.replacementRules = replacementRules
+            self.pronunciationRules = pronunciationRules
+            self.paragraphSkipRules = paragraphSkipRules
         }
         // 容错解码（审计 H3）：单字段坏只丢该字段，不整包回默认
         init(from decoder: Decoder) throws {
@@ -135,12 +156,19 @@ final class LibraryStore: ObservableObject {
                 String.self, forKey: .goalCelebratedDayKey)
             listeningHistory = c.decodeTolerant(
                 [ListeningHistoryEntry].self, forKey: .listeningHistory)
+            replacementRules = c.decodeTolerant(
+                [TextReplacementRule].self, forKey: .replacementRules)
+            pronunciationRules = c.decodeTolerant(
+                [PronunciationRule].self, forKey: .pronunciationRules)
+            paragraphSkipRules = c.decodeTolerant(
+                [ParagraphSkipRule].self, forKey: .paragraphSkipRules)
         }
         private enum CodingKeys: String, CodingKey {
             case reader, resolver, presets, shelf, customFonts, tts
             case rules, appearance, bookmarks, notes, groups
             case dailyGoalMinutes, dailyLogs, goalCelebratedDayKey
-            case listeningHistory
+            case listeningHistory, replacementRules, pronunciationRules
+            case paragraphSkipRules
         }
     }
 
@@ -152,6 +180,7 @@ final class LibraryStore: ObservableObject {
         try? fm.createDirectory(at: fontsDir, withIntermediateDirectories: true)
         try? fm.createDirectory(at: assetsDir, withIntermediateDirectories: true)
         loadLibrary()
+        cleanupOrphanBookDirs()
         loadSettings()
         loadNRSConfigs()
         // 启动清理过期已播音频缓存（保留天数见 TTS 设置，D-32）
@@ -171,6 +200,29 @@ final class LibraryStore: ObservableObject {
 
     func bookDir(_ book: Book) -> URL {
         booksDir.appendingPathComponent(book.id.uuidString, isDirectory: true)
+    }
+
+    /// 启动清孤儿书目录（审计 D-61）：导入确认队列未处理完
+    /// 就被杀进程时，解析残目录不在书架里永久占空间。
+    /// 只删 UUID 命名且不在书架的目录，非 UUID 目录不动。
+    /// 纯判定抽静态函数可单测。
+    nonisolated static func orphanBookDirNames(
+        dirNames: [String], libraryIDs: Set<UUID>) -> [String] {
+        dirNames.filter { name in
+            guard let id = UUID(uuidString: name) else { return false }
+            return !libraryIDs.contains(id)
+        }
+    }
+
+    private func cleanupOrphanBookDirs() {
+        let names = (try? fm.contentsOfDirectory(
+            atPath: booksDir.path)) ?? []
+        for name in Self.orphanBookDirNames(
+            dirNames: names,
+            libraryIDs: Set(books.map(\.id))) {
+            try? fm.removeItem(
+                at: booksDir.appendingPathComponent(name))
+        }
     }
 
     /// 书库占用：Books 目录递归文件大小（原书+章节缓存+页面图，D-39 设置页展示）
@@ -310,22 +362,31 @@ final class LibraryStore: ObservableObject {
     /// 才入架；编辑后的书名/作者/分组已写进 book，封面图
     /// 先校验可读再入架，避免入架后才报封面失败。
     func commitPrepared(_ book: Book, coverData: Data? = nil) throws {
-        if let coverData,
-           Self.downscaledJPEG(data: coverData,
-                               maxDimension: CoverImageSizing.maxDimension)
-               == nil {
-            throw AssetError.imageUnreadable
-        }
-        commitImported([book])
+        // 封面先写盘再入架（审计 D-61）：旧顺序入架后写封面
+        // 失败抛错，调用方 catch discardPrepared 会删掉已入架
+        // 书的目录，书架留一本打不开的书。
+        var prepared = book
         if let coverData {
-            try setCustomCover(bookID: book.id, imageData: coverData)
+            guard let jpeg = Self.downscaledJPEG(
+                data: coverData,
+                maxDimension: CoverImageSizing.maxDimension)
+            else { throw AssetError.imageUnreadable }
+            let fileName = "custom-cover.jpg"
+            try jpeg.write(
+                to: bookDir(book).appendingPathComponent(fileName),
+                options: .atomic)
+            prepared.customCoverFileName = fileName
+            coverImageCache.removeValue(forKey: book.id)
         }
+        commitImported([prepared])
     }
 
     /// 放弃待确认导入（跳过/取消全部，D-58）：清解析残目录，
     /// 不入架。已入架的书不在此列，不受影响。
     func discardPrepared(_ prepared: [Book]) {
-        for book in prepared {
+        for book in prepared
+        where !books.contains(where: { $0.id == book.id }) {
+            // 已入架的书绝不删目录（审计 D-61 防御）
             try? fm.removeItem(at: bookDir(book))
         }
     }
@@ -436,6 +497,13 @@ final class LibraryStore: ObservableObject {
         notes.removeAll { ids.contains($0.bookID) }
         listeningHistory = ListeningHistoryLogic.removing(
             bookIDs: ids, from: listeningHistory)
+        // 本书作用域的替换/读音规则随书删，全文规则保留
+        replacementRules.removeAll {
+            $0.scope == .book && $0.bookID.map(ids.contains) == true }
+        pronunciationRules.removeAll {
+            $0.scope == .book && $0.bookID.map(ids.contains) == true }
+        paragraphSkipRules.removeAll {
+            $0.scope == .book && $0.bookID.map(ids.contains) == true }
         for book in targets {
             settingsResolver.perBook.removeValue(
                 forKey: book.id.uuidString)
@@ -878,6 +946,9 @@ final class LibraryStore: ObservableObject {
         listeningHistory = ListeningHistoryLogic.pruning(
             bundle.listeningHistory ?? [],
             keepingBookIDs: Set(books.map(\.id)))
+        replacementRules = bundle.replacementRules ?? []
+        pronunciationRules = bundle.pronunciationRules ?? []
+        paragraphSkipRules = bundle.paragraphSkipRules ?? []
     }
 
     private func saveSettings() {
@@ -893,7 +964,10 @@ final class LibraryStore: ObservableObject {
                                     dailyGoalMinutes: dailyGoalMinutes,
                                     dailyLogs: dailyLogs,
                                     goalCelebratedDayKey: goalCelebratedDayKey,
-                                    listeningHistory: listeningHistory)
+                                    listeningHistory: listeningHistory,
+                                    replacementRules: replacementRules,
+                                    pronunciationRules: pronunciationRules,
+                                    paragraphSkipRules: paragraphSkipRules)
         if let data = try? JSONEncoder().encode(bundle) {
             try? data.write(to: settingsFile, options: .atomic)
         }
@@ -951,9 +1025,20 @@ final class LibraryStore: ObservableObject {
         return imported
     }
 
+    /// UI 编辑器保存（D-63）：同 ID 覆盖、新增追加；
+    /// 新建不自动切换引擎（与导入同口径，用户点选）
+    func upsertNRSConfig(_ config: NRSConfig) {
+        if let i = nrsConfigs.firstIndex(where: { $0.id == config.id }) {
+            nrsConfigs[i] = config
+        } else {
+            nrsConfigs.append(config)
+        }
+    }
+
     /// 删除配置；删的是当前选中则引擎切回 Azure，不留悬空选择
     func deleteNRSConfig(id: String) {
         nrsConfigs.removeAll { $0.id == id }
+        ttsSettings.nrsVoiceByConfigID.removeValue(forKey: id)
         if ttsSettings.nrsConfigID == id {
             ttsSettings.nrsConfigID = nil
             if ttsSettings.engine == .nrs { ttsSettings.engine = .azure }

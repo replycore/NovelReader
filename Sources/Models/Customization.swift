@@ -102,13 +102,53 @@ enum ProgressStyle: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// 页脚去重（D-66）：页脚同时渲染进度样式与内容文本，
+/// 默认组合（内容=进度 + 样式=百分比）会并排两个相同百分比。
+/// 内容为进度且样式已含百分比时只留样式那一个；样式为
+/// 进度条/圆环时与百分比文本互补，保留两者；样式不显示时
+/// 靠内容文本显示百分比。
+enum FooterProgressDedup {
+    static func showsContentText(content: HeaderFooterContent,
+                                 style: ProgressStyle) -> Bool {
+        !(content == .progress
+            && (style == .percent || style == .percentAndBar))
+    }
+}
+
+/// 阅读布局策略（D-67 审计 D-65/D-66）：悬浮球底距与
+/// 偏移夹取的纯逻辑。横屏高约 350pt，展开面板（约 340，D-74 加收藏/定时后可滚动封顶）
+/// + 球（52）+ 默认底距 110 会顶出屏幕上沿、关闭钮
+/// 不可达，展开时按屏高收底距；旋转后旧偏移可能把球
+/// 带出屏外，尺寸变化时重新夹取。
+enum ReaderLayoutPolicy {
+    static let ballDiameter: CGFloat = 52
+    static let ballPanelHeight: CGFloat = 340
+    static let ballDefaultBottomPadding: CGFloat = 110
+
+    static func ballBottomPadding(viewHeight: CGFloat,
+                                  expanded: Bool) -> CGFloat {
+        guard expanded else { return ballDefaultBottomPadding }
+        let fit = viewHeight - 8 - ballDiameter - 8 - ballPanelHeight
+        return min(ballDefaultBottomPadding, max(16, fit))
+    }
+
+    static func clampedBallOffset(_ offset: CGSize,
+                                  viewWidth: CGFloat,
+                                  viewHeight: CGFloat) -> CGSize {
+        let maxLeft = -max(viewWidth - ballDiameter - 32, 0)
+        let maxUp = -max(viewHeight - 220, 0)
+        return CGSize(width: min(max(offset.width, maxLeft), 0),
+                      height: min(max(offset.height, maxUp), 0))
+    }
+}
+
 enum PageTurnMode: String, Codable, CaseIterable, Identifiable {
     case tapStep = "点按步进", scroll = "上下滚动", swipeChapter = "左右滑动换章"
     var id: String { rawValue }
 }
 
 /// 翻页动画（第六波追加）：点按/滑动换页换章时播放，滚动模式不播。
-/// curl 为 rotation3D 卷曲近似，非真纸张物理。
+/// curl 为 UIPageViewController .pageCurl 真卷页（D-68）。
 enum PageAnimation: String, Codable, CaseIterable, Identifiable {
     case none = "无", cover = "覆盖滑动", fade = "淡入淡出", curl = "仿真卷曲"
     var id: String { rawValue }
@@ -314,4 +354,108 @@ enum FilterGrouping {
             return group.isEmpty ? nil : HitGroup(action: action, hits: group)
         }
     }
+}
+
+// MARK: - D-71 阅读布局配置分区
+
+/// 页面排版方式：单页 / 双页（双页竖屏亦两栏，
+/// 单页+横屏自动双页时横屏两栏）
+enum PageLayoutMode: String, Codable, CaseIterable, Identifiable {
+    case single = "单页", double = "双页"
+    var id: String { rawValue }
+}
+
+/// 小部件小标题位置（六方位）
+enum WidgetTitlePosition: String, Codable, CaseIterable, Identifiable {
+    case topLeading = "顶部靠左", topCenter = "顶部居中"
+    case topTrailing = "顶部靠右", bottomLeading = "底部靠左"
+    case bottomCenter = "底部居中", bottomTrailing = "底部靠右"
+    var id: String { rawValue }
+    var isTop: Bool {
+        self == .topLeading || self == .topCenter || self == .topTrailing
+    }
+    var alignment: Alignment {
+        switch self {
+        case .topLeading: return .topLeading
+        case .topCenter: return .top
+        case .topTrailing: return .topTrailing
+        case .bottomLeading: return .bottomLeading
+        case .bottomCenter: return .bottom
+        case .bottomTrailing: return .bottomTrailing
+        }
+    }
+}
+
+/// 小标题内容口径
+enum WidgetTitleContent: String, Codable, CaseIterable, Identifiable {
+    case chapterExceptFirstPage = "首页不显示，其它章节名"
+    case chapterAlways = "始终章节名"
+    case bookTitle = "书名"
+    case bookAndChapter = "书名+章节名"
+    var id: String { rawValue }
+}
+
+/// 双页判定纯逻辑：双页模式恒双栏；单页模式仅
+/// 横屏且自动双页开时双栏
+enum ReaderPageLayoutPolicy {
+    static func isDoublePage(mode: PageLayoutMode,
+                             landscapeAutoDouble: Bool,
+                             isLandscape: Bool) -> Bool {
+        mode == .double || (isLandscape && landscapeAutoDouble)
+    }
+    /// 双栏单栏宽：总宽减左右边距与页间距后对半
+    static func columnWidth(viewWidth: Double,
+                            horizontalMargin: Double,
+                            gap: Double) -> Double {
+        max((viewWidth - horizontalMargin * 2 - gap) / 2, 80)
+    }
+    /// 按累计字数把段落下标对半分两栏（左栏先读）：
+    /// 返回左栏段数，至少 1 段（空章 0）
+    static func leftColumnCount(paragraphLengths: [Int]) -> Int {
+        guard paragraphLengths.count > 1 else {
+            return paragraphLengths.count
+        }
+        let half = paragraphLengths.reduce(0, +) / 2
+        var acc = 0
+        for (i, len) in paragraphLengths.enumerated() {
+            acc += len
+            if acc >= half { return min(i + 1, paragraphLengths.count - 1) }
+        }
+        return paragraphLengths.count - 1
+    }
+}
+
+/// 小标题文案纯逻辑；nil=不显示
+enum WidgetTitlePolicy {
+    static func text(content: WidgetTitleContent,
+                     bookTitle: String, chapterTitle: String,
+                     isFirstPage: Bool) -> String? {
+        switch content {
+        case .chapterExceptFirstPage:
+            return isFirstPage ? nil : chapterTitle
+        case .chapterAlways:
+            return chapterTitle
+        case .bookTitle:
+            return bookTitle
+        case .bookAndChapter:
+            return bookTitle + " · " + chapterTitle
+        }
+    }
+}
+
+/// Aa 草稿模型（D-71）：打开面板时以生效设置建草稿，
+/// 改动只改草稿实时预览正文；保存才写回 store 持久化，
+/// 取消丢弃草稿恢复原样
+struct ReaderSettingsDraft: Equatable {
+    let original: ReaderSettings
+    var draft: ReaderSettings
+    init(original: ReaderSettings) {
+        self.original = original
+        self.draft = original
+    }
+    var isDirty: Bool { draft != original }
+    /// 保存生效值
+    var savedSettings: ReaderSettings { draft }
+    /// 取消恢复值
+    var cancelledSettings: ReaderSettings { original }
 }

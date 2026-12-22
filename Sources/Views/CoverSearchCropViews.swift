@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 网络搜封面（D-58）：按书名（可改关键词）搜图，网格点选
 /// 下载原图。所有格式含 TXT 都可设封面，入口在编辑页。
@@ -9,6 +11,7 @@ struct CoverSearchView: View {
     @State private var isSearching = false
     @State private var downloadingID: String?
     @State private var errorMessage: String?
+    @State private var workTask: Task<Void, Never>?
     let onPick: (Data) -> Void
 
     init(initialQuery: String, onPick: @escaping (Data) -> Void) {
@@ -43,6 +46,7 @@ struct CoverSearchView: View {
                 }
             }
             .task { search() }
+            .onDisappear { workTask?.cancel() }
         }
     }
 
@@ -67,8 +71,8 @@ struct CoverSearchView: View {
             ContentUnavailableView {
                 Label("暂无结果", systemImage: "photo.on.rectangle")
             } description: {
-                Text("换个关键词再搜。图片来自 Openverse / "
-                     + "Wikimedia Commons 公开图库。")
+                Text("换个关键词再搜。图片来自 Bing / 360 图片 / "
+                     + "Openverse / Wikimedia Commons。")
             }
         } else {
             ScrollView {
@@ -126,7 +130,8 @@ struct CoverSearchView: View {
         guard !text.isEmpty, !isSearching else { return }
         isSearching = true
         errorMessage = nil
-        Task {
+        workTask?.cancel()
+        workTask = Task {
             do {
                 results = try await CoverSearchService.search(query: text)
             } catch {
@@ -139,12 +144,14 @@ struct CoverSearchView: View {
 
     private func pick(_ result: CoverSearchResult) {
         downloadingID = result.id
-        Task {
+        workTask?.cancel()
+        workTask = Task {
             do {
                 let data = try await CoverSearchService.downloadCover(
                     from: result.imageURL)
+                // onPick 已由编辑页关本 sheet 并接续裁剪，
+                // 再 dismiss 会误关编辑页（审计 D-61）
                 onPick(data)
-                dismiss()
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -269,5 +276,90 @@ struct CoverCropView: View {
         }
         return UIImage(cgImage: cropped)
             .jpegData(compressionQuality: 0.9)
+    }
+}
+
+
+/// 相册选图（D-59）：作为单 sheet 内容呈现的 PHPicker，
+/// 不再用 photosPicker 修饰符与其它呈现修饰叠同一视图
+/// （真机实证会串开）。选图回调 Data，取消回调 nil。
+struct PhotoPickerSheet: UIViewControllerRepresentable {
+    let onPick: (Data?) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick)
+    }
+
+    func makeUIViewController(context: Context)
+        -> PHPickerViewController {
+        var configuration = PHPickerConfiguration(photoLibrary: .shared())
+        configuration.filter = .images
+        configuration.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(
+        _ uiViewController: PHPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onPick: (Data?) -> Void
+        init(onPick: @escaping (Data?) -> Void) { self.onPick = onPick }
+
+        func picker(_ picker: PHPickerViewController,
+                    didFinishPicking results: [PHPickerResult]) {
+            guard let provider = results.first?.itemProvider,
+                  provider.hasItemConformingToTypeIdentifier(
+                    UTType.image.identifier) else {
+                onPick(nil)
+                return
+            }
+            provider.loadDataRepresentation(
+                forTypeIdentifier: UTType.image.identifier) {
+                [onPick] data, _ in
+                DispatchQueue.main.async { onPick(data) }
+            }
+        }
+    }
+}
+
+/// 文件选图（D-59）：同上，UIDocumentPicker 作为单 sheet
+/// 内容呈现。asCopy 拷贝到临时文件后读 Data，取消回调 nil。
+struct DocumentPickerSheet: UIViewControllerRepresentable {
+    let onPick: (Data?) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick)
+    }
+
+    func makeUIViewController(context: Context)
+        -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.image], asCopy: true)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        return picker
+    }
+
+    func updateUIViewController(
+        _ uiViewController: UIDocumentPickerViewController,
+        context: Context) {}
+
+    final class Coordinator: NSObject,
+        UIDocumentPickerDelegate {
+        let onPick: (Data?) -> Void
+        init(onPick: @escaping (Data?) -> Void) { self.onPick = onPick }
+
+        func documentPicker(
+            _ controller: UIDocumentPickerViewController,
+            didPickDocumentsAt urls: [URL]) {
+            onPick(urls.first.flatMap { try? Data(contentsOf: $0) })
+        }
+
+        func documentPickerWasCancelled(
+            _ controller: UIDocumentPickerViewController) {
+            onPick(nil)
+        }
     }
 }

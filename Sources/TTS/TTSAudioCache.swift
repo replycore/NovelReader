@@ -59,6 +59,7 @@ enum TTSAudioCache {
             return [engineFingerprint, settings.effectiveVoice,
                     String(Int(settings.rate.rounded())),
                     String(Int(settings.pitch.rounded())),
+                    String(Int(settings.volume.rounded())),
                     silence, stylePart].joined(separator: "|")
         }
     }

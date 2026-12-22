@@ -45,6 +45,15 @@ struct HomeView: View {
     @State private var pendingImports: [Book] = []
     @State private var pendingImportTotal = 0
     @State private var pendingImportErrors: [String] = []
+    // D-60 启动自动阅读：冷启动一次性标记，从后台回前台/
+    // 阅读页返回都不重复触发；route 非空即导航到阅读页续播
+    private static var didAttemptAutoRead = false
+    @State private var autoReadRoute: AutoReadRoute?
+
+    struct AutoReadRoute: Identifiable, Hashable {
+        var entry: ListeningHistoryEntry
+        var id: UUID { entry.bookID }
+    }
 
     enum GroupFilter: Hashable {
         case all, ungrouped, group(UUID)
@@ -87,20 +96,20 @@ struct HomeView: View {
 
     /// 书架自定义工具行（第六波）：布局/排序/封面大小，持久化
     private var shelfToolbar: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 10) {
             Picker("布局", selection: $store.shelfSettings.layout) {
                 Image(systemName: "square.grid.2x2").tag(ShelfLayout.grid)
                 Image(systemName: "list.bullet").tag(ShelfLayout.list)
             }
             .pickerStyle(.segmented)
-            .frame(width: 110)
+            .frame(width: 92)
             Menu {
                 Picker("排序", selection: $store.shelfSettings.sort) {
                     ForEach(ShelfSort.allCases) { Text($0.rawValue).tag($0) }
                 }
             } label: {
                 Label(store.shelfSettings.sort.rawValue, systemImage: "arrow.up.arrow.down")
-                    .font(.subheadline)
+                    .font(.footnote)
             }
             if store.shelfSettings.layout == .grid {
                 Menu {
@@ -110,7 +119,7 @@ struct HomeView: View {
                 } label: {
                     Label("封面\(store.shelfSettings.coverSize.rawValue)",
                           systemImage: "rectangle.on.rectangle")
-                        .font(.subheadline)
+                        .font(.footnote)
                 }
             }
             Spacer()
@@ -119,7 +128,7 @@ struct HomeView: View {
                     if isSelecting { exitSelection() }
                     else { isSelecting = true }
                 }
-                .font(.subheadline)
+                .font(.footnote)
             }
         }
     }
@@ -150,6 +159,14 @@ struct HomeView: View {
                 Text("今天已阅读 \(Int(store.todayReadingSeconds / 60)) 分钟，达到每日 \(store.dailyGoalMinutes) 分钟目标。")
             }
             .onAppear { checkGoalAchieved() }
+            .task { await attemptAutoReadOnLaunch() }
+            .navigationDestination(item: $autoReadRoute) { route in
+                if let book = store.books.first(
+                    where: { $0.id == route.entry.bookID }) {
+                    ReaderView(book: book, resumeEntry: route.entry,
+                               isAutoReadLaunch: true)
+                }
+            }
             .onChange(of: store.todayReadingSeconds) { _, _ in
                 checkGoalAchieved()
             }
@@ -182,22 +199,23 @@ struct HomeView: View {
 
     private var homeChrome: some View {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                // 首页重排（D-70）：书架优先一屏见书——统计并入
+                // 目标卡、格式/分组筛选合并一行、工具行紧凑、
+                // 最近听书移书架后紧凑横滑，功能不减
+                VStack(alignment: .leading, spacing: 12) {
                     searchField
                     if let current = store.continueReading, searchText.isEmpty, selectedFormat == nil, !isSelecting {
                         continueCard(current)
                     }
+                    dailyGoalCard
+                    filterChips
+                    shelfToolbar
+                    bookshelf
                     if searchText.isEmpty, selectedFormat == nil, !isSelecting {
                         listeningHistorySection
                     }
-                    statsRow
-                    dailyGoalCard
-                    formatChips
-                    groupChips
-                    shelfToolbar
-                    bookshelf
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, 16)
                 .padding(.bottom, 28)
             }
             .background(pageBackground.ignoresSafeArea())
@@ -306,15 +324,15 @@ struct HomeView: View {
                 }
             }
         }
-        .padding(10)
-        .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func continueCard(_ book: Book) -> some View {
         NavigationLink { ReaderView(book: book) } label: {
-            HStack(spacing: 14) {
-                CoverView(book: book, width: 54, height: 76)
-                VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                CoverView(book: book, width: 42, height: 58)
+                VStack(alignment: .leading, spacing: 3) {
                     Text("继续阅读").font(.caption).foregroundStyle(.secondary)
                     Text(book.title).font(.headline).foregroundStyle(.primary).lineLimit(1)
                     ProgressView(value: book.progress)
@@ -325,104 +343,32 @@ struct HomeView: View {
                 Spacer()
                 Image(systemName: "chevron.right").foregroundStyle(.tertiary)
             }
-            .padding(14)
-            .background(cardBackground, in: RoundedRectangle(cornerRadius: 16))
+            .padding(10)
+            .background(cardBackground, in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
     }
 
-    private var statsRow: some View {
-        HStack(spacing: 12) {
-            statCard(value: "\(store.books.count)", label: "藏书")
-            statCard(value: "\(store.readingCount)", label: "在读")
-            // 阅读统计真实数（第九波 D-46）：累计时长/已读字数
-            statCard(value: ReadingStatsFormat.duration(
-                        seconds: store.totalReadingSeconds),
-                     label: "阅读时长")
-            statCard(value: ReadingStatsFormat.characters(
-                        store.totalReadCharacters),
-                     label: "已读字数")
-        }
+    /// 统计一行小字（D-70）：并入目标卡，不再四卡占屏
+    private var statsLine: some View {
+        Text("藏书 \(store.books.count) · 在读 \(store.readingCount) · "
+             + "时长 \(ReadingStatsFormat.duration(seconds: store.totalReadingSeconds)) · "
+             + "已读 \(ReadingStatsFormat.characters(store.totalReadCharacters))字")
+            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
     }
 
-    private func statCard(value: String, label: String) -> some View {
-        VStack(spacing: 4) {
-            Text(value).font(.title3.bold())
-            Text(label).font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .background(cardBackground, in: RoundedRectangle(cornerRadius: 14))
-    }
-
-    private var formatChips: some View {
+    /// 格式+分组筛选合并一行横滑（D-70）：格式在前、
+    /// 分隔线、分组与管理在后，筛选逻辑不变
+    private var filterChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 chip(title: "全部", selected: selectedFormat == nil) { selectedFormat = nil }
                 ForEach(formatsPresent, id: \.self) { format in
                     chip(title: format.uppercased(), selected: selectedFormat == format) {
                         selectedFormat = format
                     }
                 }
-            }
-        }
-    }
-
-    private func chip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(selected ? .semibold : .regular))
-                .padding(.horizontal, 14).padding(.vertical, 7)
-                .background(selected ? accent : cardBackground,
-                            in: Capsule())
-                .foregroundStyle(selected ? (colorScheme == .dark ? Color.black : Color.white) : .primary)
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - 每日目标与分组（第十二波 D-50）
-
-    private var dailyGoalCard: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                Circle().stroke(accent.opacity(0.2), lineWidth: 6)
-                Circle()
-                    .trim(from: 0, to: store.dailyGoalProgress)
-                    .stroke(accent, style: StrokeStyle(
-                        lineWidth: 6, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Text("\(Int(store.dailyGoalProgress * 100))%")
-                    .font(.caption2.bold())
-            }
-            .frame(width: 52, height: 52)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(store.dailyGoalAchieved ? "今日目标已达成" : "每日阅读目标")
-                    .font(.subheadline.bold())
-                Text("今日已读 \(Int(store.todayReadingSeconds / 60)) / \(store.dailyGoalMinutes) 分钟")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            if store.dailyGoalAchieved {
-                Image(systemName: "checkmark.seal.fill")
-                    .foregroundStyle(accent).font(.title3)
-            }
-        }
-        .padding(14)
-        .background(cardBackground, in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    /// 达成提示：同一天只弹一次（goalCelebratedDayKey 持久化）
-    private func checkGoalAchieved() {
-        let today = DailyGoalLogic.dayKey(for: Date())
-        guard store.dailyGoalAchieved,
-              store.goalCelebratedDayKey != today else { return }
-        store.goalCelebratedDayKey = today
-        showGoalAchieved = true
-    }
-
-    private var groupChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+                Divider().frame(height: 18)
                 chip(title: "全部分组", selected: groupFilter == .all) {
                     groupFilter = .all
                 }
@@ -438,14 +384,87 @@ struct HomeView: View {
                 }
                 Button { showGroupManager = true } label: {
                     Label("管理分组", systemImage: "folder.badge.gearshape")
-                        .font(.subheadline)
-                        .padding(.horizontal, 14).padding(.vertical, 7)
+                        .font(.footnote)
+                        .padding(.horizontal, 11).padding(.vertical, 5)
                         .background(cardBackground, in: Capsule())
                         .foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    private func chip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.footnote.weight(selected ? .semibold : .regular))
+                .padding(.horizontal, 11).padding(.vertical, 5)
+                .background(selected ? accent : cardBackground,
+                            in: Capsule())
+                .foregroundStyle(selected ? (colorScheme == .dark ? Color.black : Color.white) : .primary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 每日目标与分组（第十二波 D-50）
+
+    private var dailyGoalCard: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().stroke(accent.opacity(0.2), lineWidth: 6)
+                Circle()
+                    .trim(from: 0, to: store.dailyGoalProgress)
+                    .stroke(accent, style: StrokeStyle(
+                        lineWidth: 6, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Text("\(Int(store.dailyGoalProgress * 100))%")
+                    .font(.caption2.bold())
+            }
+            .frame(width: 42, height: 42)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(store.dailyGoalAchieved ? "今日目标已达成" : "每日阅读目标")
+                    .font(.footnote.bold())
+                Text("今日已读 \(Int(store.todayReadingSeconds / 60)) / \(store.dailyGoalMinutes) 分钟")
+                    .font(.caption).foregroundStyle(.secondary)
+                statsLine
+            }
+            Spacer()
+            if store.dailyGoalAchieved {
+                Image(systemName: "checkmark.seal.fill")
+                    .foregroundStyle(accent).font(.title3)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    /// 启动自动阅读（D-60）：仅冷启动首次尝试一次。开关
+    /// 关/无听书记录与在读书则停首页；有目标自动打开阅读
+    /// 页从记录句朗读，合成失败由阅读页弹窗说明不卡死。
+    private func attemptAutoReadOnLaunch() async {
+        guard !Self.didAttemptAutoRead else { return }
+        Self.didAttemptAutoRead = true
+        // 等首页首帧稳定再导航，避免冷启动与导航栈竞态
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        // 用户已先打开设置/导入等弹窗则不抢导航（审计 D-61）
+        guard !Task.isCancelled, !showSettings, !showImporter,
+              !showWiFi, !showGroupManager, editTarget == nil,
+              pendingImports.isEmpty, importProgressText == nil,
+              let entry = AutoReadOnLaunchPolicy.target(
+                enabled: store.ttsSettings.autoReadOnLaunch,
+                history: store.listeningHistory,
+                books: store.books)
+        else { return }
+        autoReadRoute = AutoReadRoute(entry: entry)
+    }
+
+    /// 达成提示：同一天只弹一次（goalCelebratedDayKey 持久化）
+    private func checkGoalAchieved() {
+        let today = DailyGoalLogic.dayKey(for: Date())
+        guard store.dailyGoalAchieved,
+              store.goalCelebratedDayKey != today else { return }
+        store.goalCelebratedDayKey = today
+        showGoalAchieved = true
     }
 
     /// 已导入编辑保存（D-58）：信息与封面一并落盘，
@@ -598,58 +617,53 @@ struct HomeView: View {
             return entry.chapterIndex < max(book.totalChapters, 1)
         }
         if !entries.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
+            // 紧凑横滑行（D-70）：书架之后，一行卡片，
+            // 说明文案删（点按续播靠播放图标自明）
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("最近听书").font(.headline)
+                    Text("最近听书").font(.subheadline.bold())
                     Spacer()
                     Button("清除") { store.clearListeningHistory() }
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(Array(entries.prefix(5))) { entry in
-                    if let book = store.book(forHistory: entry) {
-                    NavigationLink {
-                        ReaderView(book: book, resumeEntry: entry)
-                    } label: {
-                        HStack(spacing: 12) {
-                            CoverView(book: book, width: 36, height: 50)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(book.title).font(.subheadline)
-                                    .foregroundStyle(.primary).lineLimit(1)
-                                Text("\(entry.chapterTitle) · 第 \(entry.sentenceIndex + 1) 句")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                if !entry.sentenceExcerpt.isEmpty {
-                                    Text(entry.sentenceExcerpt)
-                                        .font(.caption2)
-                                        .foregroundStyle(.tertiary)
-                                        .lineLimit(1)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(Array(entries.prefix(5))) { entry in
+                            if let book = store.book(forHistory: entry) {
+                                NavigationLink {
+                                    ReaderView(book: book, resumeEntry: entry)
+                                } label: {
+                                    HStack(spacing: 9) {
+                                        CoverView(book: book, width: 30, height: 42)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(book.title).font(.footnote)
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text("\(entry.chapterTitle) · 第 \(entry.sentenceIndex + 1) 句")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        Image(systemName: "play.circle.fill")
+                                            .foregroundStyle(accent)
+                                    }
+                                    .padding(8)
+                                    .frame(width: 228, alignment: .leading)
+                                    .background(cardBackground,
+                                                in: RoundedRectangle(cornerRadius: 12))
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button(role: .destructive) {
+                                        store.removeListeningHistory(bookID: book.id)
+                                    } label: {
+                                        Label("删除这条记录", systemImage: "trash")
+                                    }
                                 }
                             }
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 3) {
-                                Image(systemName: "play.circle.fill")
-                                    .foregroundStyle(accent)
-                                Text(entry.updatedAt.formatted(
-                                    date: .abbreviated, time: .shortened))
-                                    .font(.caption2).foregroundStyle(.tertiary)
-                            }
                         }
-                        .padding(10)
-                        .background(cardBackground,
-                                    in: RoundedRectangle(cornerRadius: 12))
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button(role: .destructive) {
-                            store.removeListeningHistory(bookID: book.id)
-                        } label: {
-                            Label("删除这条记录", systemImage: "trash")
-                        }
-                    }
                     }
                 }
-                Text("点按从记录句继续朗读；同书只保留最新位置。")
-                    .font(.caption2).foregroundStyle(.secondary)
             }
         }
     }

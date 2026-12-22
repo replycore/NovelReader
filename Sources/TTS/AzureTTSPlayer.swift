@@ -34,6 +34,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     private var settings = TTSSettings()
     /// 当前 .nrs 配置（engine=.nrs 时由 play/updateSettings 传入，D-43）
     private var nrsConfig: NRSConfig?
+    /// 多音字读音规则（D-72，play 时按书作用域传入）
+    private var pronunciationRules: [PronunciationRule] = []
     /// 最近一次合成失败原因（播到失败句时明确报错，不只说 Azure）
     private var lastSynthesisError: String?
     private var player: AVAudioPlayer?
@@ -54,7 +56,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     private var sleepTask: Task<Void, Never>?
     /// 睡眠定时截止时间（审计 H1）：自动续章不重置，仅手动
     /// 开始朗读/播放中改定时才重排；试听与手动停止清除。
-    private var sleepDeadline: Date?
+    /// 面板显示剩余用（D-74）：只读发布，排定/取消仍走内部
+    @Published private(set) var sleepDeadline: Date?
     /// 按章睡眠淡出（第十五波 D-54）：本章是否为按章停
     /// 的最后一章（ReaderView 按 remaining==1 传入），
     /// 最后一句最后至多 5 秒渐弱；分钟淡出走 sleepDeadline
@@ -197,6 +200,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
               title: String = "", chapterTitle: String = "",
               pauseOverrides: [Int: Int] = [:], dialogueFlags: [Bool] = [],
               nrsConfig: NRSConfig? = nil,
+              pronunciationRules: [PronunciationRule] = [],
               isPreview: Bool = false, resetSleepTimer: Bool = true,
               isFinalSleepChapter: Bool = false) {
         // 自动续章保留原睡眠截止（H1）；试听清回调防误续章（H2）
@@ -213,6 +217,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         self.sentences = sentences
         self.settings = settings
         self.nrsConfig = nrsConfig
+        self.pronunciationRules = pronunciationRules
         lastSynthesisError = nil
         nowPlayingTitle = title
         nowPlayingChapter = chapterTitle
@@ -324,6 +329,16 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 设置变更同步（TTSView 调用）：音色/语速/音调/区域变了则失效
     /// 已缓存与合成中音频并按新设置补缓存；只改提前缓存字符数则
     /// 保留已有缓存、按新目标补齐。当前正在播的音频不受影响。
+    /// 读音规则变更（D-72）：朗读中改规则失效已合成缓存，
+    /// 后续句按新读音合成；正在播的音频不受影响
+    func updatePronunciationRules(_ rules: [PronunciationRule]) {
+        guard rules != pronunciationRules else { return }
+        pronunciationRules = rules
+        guard isActive else { return }
+        clearCache()
+        refillCache()
+    }
+
     func updateSettings(_ newSettings: TTSSettings, nrsConfig: NRSConfig? = nil) {
         // 只在真正改变单句音频的指纹变化时失效缓存（D-52
         // 与缓存键同口径）：改段落停顿/韵律间隔等播放器侧
@@ -333,7 +348,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             let engineFingerprint: String
             switch s.engine {
             case .azure: engineFingerprint = "azure:\(s.region)"
-            case .nrs: engineFingerprint = config?.fingerprint ?? "nrs:none"
+            case .nrs:
+                engineFingerprint = config.map {
+                    Self.nrsFingerprint(config: $0, settings: s)
+                } ?? "nrs:none"
             }
             // 对话多音色开关/音色变化也要失效已缓存（D-53）：
             // 单句指纹只吃旁白音色，这里补对话面
@@ -456,12 +474,14 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 isDialogue: dialogueFlags.indices.contains(index)
                     && dialogueFlags[index])
             let configSnapshot = nrsConfig
+            let pronunciationSnapshot = pronunciationRules
             let gen = generation
             let token = UUID()
             let task = Task { [weak self] in
-                let result = await Self.synthesize(sentence: sentence,
-                                                   settings: snapshot,
-                                                   nrsConfig: configSnapshot)
+                let result = await Self.synthesize(
+                    sentence: sentence, settings: snapshot,
+                    nrsConfig: configSnapshot,
+                    pronunciation: pronunciationSnapshot)
                 await self?.synthesisFinished(index: index, token: token,
                                               result: result,
                                               generation: gen)
@@ -653,11 +673,13 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 间隔 0.5s/1.5s；任务取消（stop/换章）立即停不重试。
     private nonisolated static func synthesize(
         sentence: String, settings: TTSSettings,
-        nrsConfig: NRSConfig?) async -> SynthesisOutcome {
+        nrsConfig: NRSConfig?,
+        pronunciation: [PronunciationRule] = []) async -> SynthesisOutcome {
         var attempt = 1
         while true {
             let result = await synthesizeOnce(
-                sentence: sentence, settings: settings, nrsConfig: nrsConfig)
+                sentence: sentence, settings: settings,
+                nrsConfig: nrsConfig, pronunciation: pronunciation)
             switch result {
             case .success:
                 return result
@@ -675,9 +697,24 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         }
     }
 
+    /// 导入配置缓存指纹：配置指纹 + 本配置实际吃到的
+    /// App 设置值（音色/语速/音调/音量占位或空串填充），
+    /// 改用到的设置失效缓存、不串音，无关滑杆不误清。
+    private nonisolated static func nrsFingerprint(
+        config: NRSConfig, settings: TTSSettings) -> String {
+        let variables = settings.nrsAppVariables(
+            voiceName: config.effectiveVoiceName(
+                selected: settings.nrsVoiceByConfigID[config.id]))
+        let used = config.appSettingKeysUsed.sorted()
+            .map { "\($0)=\(variables[$0] ?? "")" }
+            .joined(separator: ",")
+        return config.fingerprint + "|" + used
+    }
+
     private nonisolated static func synthesizeOnce(
         sentence: String, settings: TTSSettings,
-        nrsConfig: NRSConfig?) async -> SynthesisOutcome {
+        nrsConfig: NRSConfig?,
+        pronunciation: [PronunciationRule] = []) async -> SynthesisOutcome {
         let engineFingerprint: String
         switch settings.engine {
         case .azure:
@@ -686,10 +723,20 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             guard let nrsConfig else {
                 return .failure("未选中听书配置，或选中的配置已被删除，请在朗读面板重新选择引擎")
             }
-            engineFingerprint = nrsConfig.fingerprint
+            engineFingerprint = nrsFingerprint(config: nrsConfig,
+                                               settings: settings)
         }
-        let cacheKey = TTSAudioCache.key(text: sentence, settings: settings,
-                                         engineFingerprint: engineFingerprint)
+        // 读音规则命中本句时进缓存键（D-72）：改读音不串旧音，
+        // 未命中句缓存不受规则增删影响
+        let pronPart = pronunciation
+            .filter { $0.enabled && sentence.contains($0.word) }
+            .map { "\($0.word)=\($0.pinyin)/\($0.homophone)" }
+            .joined(separator: ",")
+        let cacheKey = TTSAudioCache.key(
+            text: pronPart.isEmpty ? sentence
+                : sentence + "|pron:" + pronPart,
+            settings: settings,
+            engineFingerprint: engineFingerprint)
         if let cached = TTSAudioCache.load(key: cacheKey,
                                            days: settings.audioCacheDays) {
             return .success(cached)
@@ -697,15 +744,22 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         let result: SynthesisOutcome
         switch settings.engine {
         case .azure:
-            result = await synthesizeAzure(sentence: sentence, settings: settings)
+            result = await synthesizeAzure(sentence: sentence, settings: settings,
+                                           pronunciation: pronunciation)
         case .nrs:
             do {
                 // 上面 switch 已 guard nrsConfig 非空，此处必有值
+                let config = nrsConfig ?? NRSConfig(
+                    id: "", name: "", loginUrl: nil,
+                    headers: [:], handles: [], sourceFileName: nil)
                 result = .success(try await NRSExecutor.synthesize(
-                    config: nrsConfig ?? NRSConfig(id: "", name: "", loginUrl: nil,
-                                                   headers: [:], handles: [],
-                                                   sourceFileName: nil),
-                    text: sentence))
+                    config: config,
+                    text: TextRuleEngine.applyForImportedEngine(
+                        sentence, rules: pronunciation),
+                    appVariables: settings.nrsAppVariables(
+                        voiceName: config.effectiveVoiceName(
+                            selected: settings
+                                .nrsVoiceByConfigID[config.id]))))
             } catch let error as NRSExecuteError {
                 result = .failure(error.localizedDescription,
                                   retryable: error.isRetryable)
@@ -722,7 +776,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     }
 
     private nonisolated static func synthesizeAzure(
-        sentence: String, settings: TTSSettings) async -> SynthesisOutcome {
+        sentence: String, settings: TTSSettings,
+        pronunciation: [PronunciationRule] = []) async -> SynthesisOutcome {
         guard let key = Keychain.loadAzureKey(), !key.isEmpty else {
             return .failure("未填 Azure 密钥，请在朗读面板保存密钥")
         }
@@ -736,7 +791,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         request.setValue("application/ssml+xml", forHTTPHeaderField: "Content-Type")
         request.setValue("audio-24khz-48kbitrate-mono-mp3", forHTTPHeaderField: "X-Microsoft-OutputFormat")
         request.setValue("NovelReader", forHTTPHeaderField: "User-Agent")
-        request.httpBody = Data(SSMLBuilder.buildSentence(sentence, settings: settings).utf8)
+        request.httpBody = Data(SSMLBuilder.buildSentence(sentence, settings: settings, pronunciation: pronunciation).utf8)
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else {
