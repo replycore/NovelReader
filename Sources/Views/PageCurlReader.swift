@@ -123,6 +123,16 @@ enum PagePaginator {
 /// makeBackView 提供（镜像+低透明）。数据/委托在 Coordinator，
 /// 页 VC 缓存复用，内容刷新只更新当前±1 页 rootView
 /// （朗读高亮跟随），不重建卷页控制器。
+/// setViewControllers 传几个 VC（D-75 真机崩溃定案）：
+/// spine .min + isDoubleSided 时，非动画 set 只传正面 1 个，
+/// 背面由数据源供（对照 omnibus CurlLayout.shown/turn：
+/// shown=[front]，动画 turn 才 [front, back]）；animated:false
+/// 传 2 个直接抛 "provided (2) doesn't match required (1)
+/// for spineLocationMin" 崩溃（0.10.0(7) 真机实证）。
+enum CurlSetPolicy {
+    static func includesBack(animated: Bool) -> Bool { animated }
+}
+
 struct PageCurlReader: UIViewControllerRepresentable {
     var pages: [CurlPage]
     /// 分页版本：变化即清缓存重定位（排版/尺寸/换章窗口）
@@ -220,10 +230,10 @@ struct PageCurlReader: UIViewControllerRepresentable {
                 return
             }
             guard target != shownPage,
-                  let front = host(target, back: false),
-                  let back = host(target, back: true) else { return }
+                  let front = host(target, back: false) else { return }
             shownPage = target
-            pvc.setViewControllers([front, back], direction: .forward,
+            // D-75：非动画 set 只传正面，背面数据源供
+            pvc.setViewControllers([front], direction: .forward,
                                    animated: false)
         }
 
@@ -270,10 +280,9 @@ struct PageCurlReader: UIViewControllerRepresentable {
                 // 回调改写的外部锚点，pending 再次丢失
                 if pending != shownPage,
                    parent.pages.indices.contains(pending),
-                   let front = host(pending, back: false),
-                   let back = host(pending, back: true) {
+                   let front = host(pending, back: false) {
                     shownPage = pending
-                    pvc.setViewControllers([front, back],
+                    pvc.setViewControllers([front],
                                            direction: .forward,
                                            animated: false)
                     parent.onPageChanged(pending)

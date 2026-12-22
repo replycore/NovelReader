@@ -1902,3 +1902,17 @@ srv 定：「语音悬浮点击就开始朗读，长按展开。展开这里
 听书页星标收藏 Azure 与导入音色，面板横滑切换朗读中
 后续句变声；定时分钟档显示剩余倒数、到时停，章数档
 播完停，取消后不停；横屏展开面板可滚动关闭可达。
+
+## D-75 卷页崩溃修复（0.10.1 (8)）
+
+0.10.0(7) 真机崩溃：provided (2) doesn't match required (1)
+for spineLocationMin。定案对照 omnibus PageCurl
+（CurlLayout.shown/turn）：单页双面 spine .min 时，非动画
+setViewControllers 只传正面 1 个 VC，背面由数据源供；
+只有动画 turn 才传 [front, back]。原 sync/pending 两处
+animated:false 传 [front, back] 必崩（进仿真模式即崩）。
+修：两处只传 [front]，isDoubleSided 保留、数据源供背面
+不变，透字效果不变。同类扫：全仓 setViewControllers
+仅此两处。Wave37 单测 2 项，总计 336。
+真机清单：仿真模式打开不崩、左右卷页背面透字、跨章卷、
+朗读跟随跳页不崩。
