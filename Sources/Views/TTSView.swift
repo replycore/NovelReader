@@ -34,6 +34,8 @@ struct TTSView: View {
     @State private var showNRSLink = false
     @State private var nrsLinkDraft = ""
     @State private var importingLink = false
+    /// 配置管理分组筛选（D-78）：nil=全部，""=未分组
+    @State private var configGroupFilter: String?
 
     struct EditorTarget: Identifiable {
         var id = UUID()
@@ -68,17 +70,10 @@ struct TTSView: View {
 
     private var ttsForm: some View {
             Form {
-                playbackSection
-                engineSection
-                if store.ttsSettings.engine == .azure {
-                    azureSection
-                }
+                managementSection
+                basicSection
                 dialogueVoiceSection
                 cacheSection
-                filterSection
-                testSection
-                prosodySection
-                pauseSection
                 if store.ttsSettings.engine == .azure {
                     ssmlSection
                 }
@@ -209,11 +204,233 @@ struct TTSView: View {
             .onAppear { audioCacheStats = TTSAudioCache.stats() }
     }
 
+    // MARK: - 管理 / 基本 / 高级（D-78，参考爱阅记听书页）
+
+    /// 管理：入口行推子页，右侧显示当前值/条数
+    private var managementSection: some View {
+        Section("管理") {
+            NavigationLink {
+                configManagementPage
+            } label: {
+                entryRow("听书配置管理", value: currentEngineName)
+            }
+            NavigationLink {
+                Form {
+                    prosodySection
+                    pauseSection
+                }
+                .denseSettingsForm()
+                .navigationTitle("符号停顿配置")
+                .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                entryRow("符号停顿配置",
+                         value: store.ttsSettings.prosody.enabled
+                             ? "自然听书开" : "六档停顿")
+            }
+            NavigationLink {
+                Form {
+                    filterSection
+                    testSection
+                }
+                .denseSettingsForm()
+                .navigationTitle("关键词过滤")
+                .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                entryRow("关键词过滤",
+                         value: "\(store.filterRules.filter(\.enabled).count)"
+                             + "/\(store.filterRules.count) 条启用")
+            }
+            NavigationLink {
+                textRulesPage
+            } label: {
+                entryRow("替换/读音/过滤规则",
+                         value: "\(store.replacementRules.count"
+                             + " + store.pronunciationRules.count"
+                             + " + store.paragraphSkipRules.count) 条")
+            }
+        }
+    }
+
+    private func entryRow(_ title: String, value: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(value).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+
+    private var currentEngineName: String {
+        store.ttsSettings.engine == .azure
+            ? "Azure 内置"
+            : (store.selectedNRSConfig?.name ?? "未选配置")
+    }
+
+    /// 基本：当前引擎音色/语速/音调/音量 + 后台 + 睡眠/跨章/朗读
+    @ViewBuilder
+    private var basicSection: some View {
+        Section("基本") {
+            HStack {
+                Text("朗读引擎")
+                Spacer()
+                Text(currentEngineName)
+                    .foregroundStyle(.secondary).lineLimit(1)
+            }
+            if store.ttsSettings.engine == .azure {
+                azureKeyRows
+                azureVoiceRows
+                azureSliderRows
+                azureStyleRows
+            } else {
+                nrsVoiceListRows
+                nrsEngineRows
+            }
+            Toggle("后台播放", isOn: $store.ttsSettings.backgroundPlayback)
+            playbackRows
+        }
+    }
+
+    /// 听书配置管理子页：分组 chips 筛选 + 配置列表 + 导入
+    private var configManagementPage: some View {
+        Form {
+            if !store.nrsConfigs.isEmpty {
+                Section {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            groupChip(title: "全部",
+                                      selected: configGroupFilter == nil) {
+                                configGroupFilter = nil
+                            }
+                            ForEach(NRSConfigGrouping.groups(
+                                store.nrsConfigs), id: \.self) { group in
+                                groupChip(
+                                    title: NRSConfigGrouping.label(group),
+                                    selected: configGroupFilter == group) {
+                                    configGroupFilter = group
+                                }
+                            }
+                        }
+                    }
+                    .listRowInsets(EdgeInsets(
+                        top: 4, leading: 12, bottom: 4, trailing: 12))
+                }
+            }
+            engineSection
+        }
+        .denseSettingsForm()
+        .navigationTitle("听书配置管理")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func groupChip(title: String, selected: Bool,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline)
+                .lineLimit(1)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .foregroundStyle(selected ? Color.white : Color.primary)
+                .background(selected ? Color.accentColor
+                            : Color.gray.opacity(0.15), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 替换/读音/按段过滤规则子页：启停/删除；
+    /// 新增与编辑（试匹配）在阅读页长按选字/段落
+    private var textRulesPage: some View {
+        Form {
+            Section("正文替换") {
+                if store.replacementRules.isEmpty {
+                    Text("暂无。阅读页长按选字选「替换」添加。")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(store.replacementRules) { rule in
+                    ruleToggleRow(
+                        title: "\(rule.source) → \(rule.replacement)",
+                        subtitle: rule.scope == .allBooks
+                            ? "全文（所有书）" : "指定书",
+                        enabled: rule.enabled) { on in
+                        if let i = store.replacementRules
+                            .firstIndex(where: { $0.id == rule.id }) {
+                            store.replacementRules[i].enabled = on
+                        }
+                    } onDelete: {
+                        store.replacementRules
+                            .removeAll { $0.id == rule.id }
+                    }
+                }
+            }
+            Section("多音字读音") {
+                if store.pronunciationRules.isEmpty {
+                    Text("暂无。阅读页长按选字选「读音」添加。")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(store.pronunciationRules) { rule in
+                    ruleToggleRow(
+                        title: "\(rule.word) → \(rule.pinyin)",
+                        subtitle: rule.scope == .allBooks
+                            ? "全文（所有书）" : "指定书",
+                        enabled: rule.enabled) { on in
+                        if let i = store.pronunciationRules
+                            .firstIndex(where: { $0.id == rule.id }) {
+                            store.pronunciationRules[i].enabled = on
+                        }
+                    } onDelete: {
+                        store.pronunciationRules
+                            .removeAll { $0.id == rule.id }
+                    }
+                }
+            }
+            Section("按段跳过合成") {
+                if store.paragraphSkipRules.isEmpty {
+                    Text("暂无。阅读页长按段落选「按段过滤」添加。")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(store.paragraphSkipRules) { rule in
+                    ruleToggleRow(
+                        title: rule.summary.isEmpty ? "（空规则）" : rule.summary,
+                        subtitle: rule.scope == .allBooks
+                            ? "全文（所有书）" : "指定书",
+                        enabled: rule.enabled) { on in
+                        if let i = store.paragraphSkipRules
+                            .firstIndex(where: { $0.id == rule.id }) {
+                            store.paragraphSkipRules[i].enabled = on
+                        }
+                    } onDelete: {
+                        store.paragraphSkipRules
+                            .removeAll { $0.id == rule.id }
+                    }
+                }
+            }
+        }
+        .denseSettingsForm()
+        .navigationTitle("替换/读音/过滤规则")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func ruleToggleRow(title: String, subtitle: String,
+                               enabled: Bool,
+                               onToggle: @escaping (Bool) -> Void,
+                               onDelete: @escaping () -> Void) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).lineLimit(1)
+                Text(subtitle).font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Toggle("", isOn: Binding(get: { enabled }, set: onToggle))
+                .labelsHidden()
+        }
+        .swipeActions(edge: .trailing) {
+            Button("删除", role: .destructive, action: onDelete)
+        }
+    }
+
     // MARK: - 播放
 
     @ViewBuilder
-    private var playbackSection: some View {
-        Section {
+    private var playbackRows: some View {
             Toggle("跨章连续朗读", isOn: $store.ttsSettings.continuousChapter)
             Text("开：本章播完等章节停顿后自动朗读下一章，阅读页同步翻章；最后一章停。关：只读本章。")
                 .font(.caption2).foregroundStyle(.secondary)
@@ -257,7 +474,6 @@ struct TTSView: View {
                 Text("在阅读页打开朗读面板即可朗读本章；此处可先配好密钥、过滤与停顿。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-        }
     }
 
     @ViewBuilder
@@ -292,12 +508,13 @@ struct TTSView: View {
 
     @ViewBuilder
     private var engineSection: some View {
-        Section("朗读引擎") {
+        Section("在线语音库") {
             engineRow(title: "Azure 内置", subtitle: "微软在线合成，自备密钥",
                       selected: store.ttsSettings.engine == .azure) {
                 store.ttsSettings.engine = .azure
             }
-            ForEach(store.nrsConfigs) { config in
+            ForEach(NRSConfigGrouping.filtered(store.nrsConfigs,
+                          group: configGroupFilter)) { config in
                 engineRow(title: config.name,
                           subtitle: configSubtitle(config),
                           selected: store.ttsSettings.engine == .nrs
@@ -317,8 +534,6 @@ struct TTSView: View {
                 }
             }
             engineImportRows
-            nrsVoiceListRows
-            nrsEngineRows
         }
     }
 
@@ -661,15 +876,6 @@ struct TTSView: View {
 
     // MARK: - Azure 配置
 
-    private var azureSection: some View {
-        Section("Azure 配置") {
-            azureKeyRows
-            azureVoiceRows
-            azureSliderRows
-            azureStyleRows
-        }
-    }
-
     @ViewBuilder
     private var azureKeyRows: some View {
         HStack {
@@ -750,7 +956,7 @@ struct TTSView: View {
     /// 仅 Azure；导入引擎明确不支持不假装
     @ViewBuilder
     private var dialogueVoiceSection: some View {
-        Section("对话多音色") {
+        Section("高级 · 对话多音色") {
             Toggle("对话单独音色",
                    isOn: $store.ttsSettings.dialogueVoiceEnabled)
             if store.ttsSettings.engine != .azure {
@@ -825,7 +1031,7 @@ struct TTSView: View {
 
     /// 提前缓存/已播缓存：两引擎共用
     private var cacheSection: some View {
-        Section("缓存") {
+        Section("高级 · 缓存") {
             preCacheRow
             Text("提前合成约 \(store.ttsSettings.preCacheChars) 字，调大更费配额，0 关闭。")
                 .font(.caption2).foregroundStyle(.secondary)
@@ -1172,7 +1378,7 @@ struct TTSView: View {
                 Label(copied ? "已复制" : "复制 SSML", systemImage: "doc.on.doc")
             }
         } header: {
-            Text("SSML 预览（正文为过滤后测试文本）")
+            Text("高级 · SSML 预览（正文为过滤后测试文本）")
         }
     }
 

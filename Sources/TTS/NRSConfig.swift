@@ -1524,3 +1524,38 @@ private final class NRSLinkFetchDelegate: NSObject,
         }
     }
 }
+
+/// 听书配置分组筛选（D-78，参考爱阅记语音库管理）：
+/// group 空白归「未分组」（哨兵空串），筛选 nil=全部
+enum NRSConfigGrouping {
+    static let ungrouped = ""
+
+    static func normalizedGroup(_ config: NRSConfig) -> String {
+        (config.group ?? "").trimmingCharacters(in: .whitespaces)
+    }
+
+    /// 分组 chips 顺序：首次出现序，未分组垫底（有才出现）
+    static func groups(_ configs: [NRSConfig]) -> [String] {
+        var seen: [String] = []
+        for config in configs {
+            let group = normalizedGroup(config)
+            if group != ungrouped, !seen.contains(group) {
+                seen.append(group)
+            }
+        }
+        if configs.contains(where: { normalizedGroup($0) == ungrouped }) {
+            seen.append(ungrouped)
+        }
+        return seen
+    }
+
+    static func filtered(_ configs: [NRSConfig],
+                         group: String?) -> [NRSConfig] {
+        guard let group else { return configs }
+        return configs.filter { normalizedGroup($0) == group }
+    }
+
+    static func label(_ group: String) -> String {
+        group == ungrouped ? "未分组" : group
+    }
+}
