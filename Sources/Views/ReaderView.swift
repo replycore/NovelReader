@@ -1591,17 +1591,17 @@ struct ReaderView: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        withAnimation(.spring(response: 0.3,
-                                              dampingFraction: 0.85)) {
+                        withAnimation(.easeOut(duration: 0.18)) {
                             ballExpanded = false
                         }
                     }
             }
         VStack(alignment: .trailing, spacing: 6) {
-            if ballExpanded { ballPanel }
+            if ballExpanded {
+                ballPanel.transition(.opacity)
+            }
             ZStack {
-                Circle().fill(displaySettings.effectiveBackground.opacity(0.92))
-                    .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
+                Circle().fill(displaySettings.effectiveBackground)
                 Circle().stroke(barDivider, lineWidth: 0.5)
                 Circle().trim(from: 0, to: fraction)
                     .stroke(Color.accentColor,
@@ -1618,7 +1618,9 @@ struct ReaderView: View {
             .contentShape(Circle())
             .onTapGesture { toggleBallPlayback() }
             .onLongPressGesture(minimumDuration: 0.45) {
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                // 只淡入淡出不 spring 布局（D-78）：spring
+                // 逐帧改面板高，ScrollView 行追赶残影
+                withAnimation(.easeOut(duration: 0.18)) {
                     ballExpanded.toggle()
                 }
             }
@@ -1717,19 +1719,25 @@ struct ReaderView: View {
                 ballPanelContentHeight = geo.size.height
             }
             .onChange(of: geo.size.height) { _, h in
-                ballPanelContentHeight = h
+                // 只在变化显著时回写（D-78）：逐帧回写
+                // 形成测高→改高→重测反馈环，展开中行残影
+                if abs(h - ballPanelContentHeight) > 1 {
+                    ballPanelContentHeight = h
+                }
             }
         })
         }
         .frame(height: ReaderLayoutPolicy.ballPanelHeight(
             contentHeight: ballPanelContentHeight,
             viewHeight: viewHeight))
+        .animation(nil, value: ballPanelContentHeight)
         .foregroundStyle(displaySettings.effectiveText)
-        .background(displaySettings.effectiveBackground.opacity(0.95),
+        // 不透明底、无阴影（D-78）：半透明+阴影展开
+        // 动画中合成残影，与 Aa 面板同因同修
+        .background(displaySettings.effectiveBackground,
                     in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16)
             .stroke(barDivider, lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.2), radius: 12, y: 3)
     }
 
     private func ballButton(_ title: String, icon: String,
@@ -2230,7 +2238,10 @@ struct ReaderView: View {
         }
         .frame(height: aaPanelHeightResolved)
         .animation(nil, value: aaPanelHeightResolved)
-        .background(displaySettings.effectiveBackground.opacity(0.97))
+        // 底色不透明、无阴影（D-78）：半透明 0.97 +
+        // radius 18 阴影在 frame 高逐帧变化时合成残影，
+        // D-77 只禁动画未去合成源；不透明+描边同系统 sheet
+        .background(displaySettings.effectiveBackground)
         .clipShape(UnevenRoundedRectangle(
             topLeadingRadius: 20, bottomLeadingRadius: 20,
             bottomTrailingRadius: 20, topTrailingRadius: 20,
@@ -2240,7 +2251,6 @@ struct ReaderView: View {
             bottomTrailingRadius: 20, topTrailingRadius: 20,
             style: .continuous)
             .stroke(barDivider, lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.25), radius: 18, y: -4)
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
         .frame(maxHeight: .infinity, alignment: .bottom)
