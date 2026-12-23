@@ -267,8 +267,9 @@ struct HomeView: View {
     private var homeScrollContent: some View {
             ScrollView {
                 // 首页重排（D-70）：书架优先一屏见书——统计并入
-                // 目标卡、格式/分组筛选合并一行、工具行紧凑、
-                // 最近听书移书架后紧凑横滑，功能不减
+                // 目标卡、格式/分组筛选合并一行、工具行紧凑。
+                // D-92：最近听书区去除（srv 要求），听书历史
+                // 数据保留（冷启动定位/快速朗读续句仍用）
                 VStack(alignment: .leading, spacing: 12) {
                     searchField
                     if let current = store.continueReading, searchText.isEmpty, selectedFormat == nil, !isSelecting {
@@ -278,9 +279,6 @@ struct HomeView: View {
                     filterChips
                     shelfToolbar
                     bookshelf
-                    if searchText.isEmpty, selectedFormat == nil, !isSelecting {
-                        listeningHistorySection
-                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 28)
@@ -1128,68 +1126,7 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - 最近听书 / 批量多选（第十三波 D-52）
-
-    @ViewBuilder
-    private var listeningHistorySection: some View {
-        let entries = store.listeningHistory.filter { entry in
-            // 书被备份覆盖变短等情况下章下标越界的记录不展示
-            // （点按也续播不了，D-54 审计）
-            guard let book = store.book(forHistory: entry)
-            else { return false }
-            return entry.chapterIndex < max(book.totalChapters, 1)
-        }
-        if !entries.isEmpty {
-            // 紧凑横滑行（D-70）：书架之后，一行卡片，
-            // 说明文案删（点按续播靠播放图标自明）
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("最近听书").font(.subheadline.bold())
-                    Spacer()
-                    Button("清除") { store.clearListeningHistory() }
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(Array(entries.prefix(5))) { entry in
-                            if let book = store.book(forHistory: entry) {
-                                NavigationLink {
-                                    ReaderView(book: book, resumeEntry: entry)
-                                } label: {
-                                    HStack(spacing: 9) {
-                                        CoverView(book: book, width: 30, height: 42)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(book.title).font(.footnote)
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                            Text("\(entry.chapterTitle) · 第 \(entry.sentenceIndex + 1) 句")
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                        Image(systemName: "play.circle.fill")
-                                            .foregroundStyle(accent)
-                                    }
-                                    .padding(8)
-                                    .frame(width: 228, alignment: .leading)
-                                    .background(cardBackground,
-                                                in: RoundedRectangle(cornerRadius: 12))
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button(role: .destructive) {
-                                        store.removeListeningHistory(bookID: book.id)
-                                    } label: {
-                                        Label("删除这条记录", systemImage: "trash")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // MARK: - 批量多选（第十三波 D-52；最近听书区 D-92 去除，历史数据保留）
 
     private var batchDeleteMessage: String {
         let titles = store.books

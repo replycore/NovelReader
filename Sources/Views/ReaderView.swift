@@ -28,7 +28,8 @@ struct ReaderView: View {
     @State private var showBars = true
     @State private var showTOC = false
     @State private var showAa = false
-    /// Aa 打开定位分区（D-90 底栏翻页/主题直达）
+    /// Aa 打开定位分区（D-92 底栏布局直达页面区）
+    @State private var showSleepTimer = false
     @State private var aaInitialTab: AaView.AaTab = .general
     /// Aa 草稿（D-71）：打开面板建草稿，改动实时预览，
     /// 保存才写 store，取消丢弃恢复原样
@@ -613,6 +614,9 @@ struct ReaderView: View {
     private func readerSheetModifiers<Content: View>(_ content: Content) -> some View {
         content
             .sheet(isPresented: $showTOC) { tocSheet.appAppearance() }
+            .sheet(isPresented: $showSleepTimer) {
+                sleepTimerSheet.appAppearance()
+            }
             .sheet(isPresented: $showTTS) {
                 TTSView(chapter: chapter) { playChapter() }.appAppearance()
             }
@@ -1939,6 +1943,66 @@ struct ReaderView: View {
                                  nrsConfig: store.selectedNRSConfig)
     }
 
+    /// 底栏睡眠直达（D-92）：与悬浮窗/听书页同一设置
+    /// 字段，分钟档朗读中立即重排，章数档当前章重计数
+    private var sleepTimerSheet: some View {
+        NavigationStack {
+            Form {
+                Section("定时关闭朗读") {
+                    HStack {
+                        Text("当前")
+                        Spacer()
+                        TimelineView(.periodic(from: .now, by: 20)) { context in
+                            Text(sleepRemainingText(now: context.date))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                    Picker("按分钟", selection: Binding(
+                        get: { store.ttsSettings.sleepMinutes },
+                        set: { setSleepTimer(minutes: $0,
+                                             chapters: store.ttsSettings.sleepChapters) })) {
+                        Text("不定时").tag(0)
+                        ForEach(SleepTimerPreset.minutes, id: \.self) { m in
+                            Text("\(m) 分钟").tag(m)
+                        }
+                    }
+                    Picker("按章数", selection: Binding(
+                        get: { store.ttsSettings.sleepChapters },
+                        set: { setSleepTimer(minutes: store.ttsSettings.sleepMinutes,
+                                             chapters: $0) })) {
+                        Text("不按章停").tag(0)
+                        ForEach(SleepTimerPreset.chapters, id: \.self) { c in
+                            Text("播完 \(c) 章停").tag(c)
+                        }
+                    }
+                    Toggle("到时渐弱淡出", isOn: Binding(
+                        get: { store.ttsSettings.sleepFadeEnabled },
+                        set: { store.ttsSettings.sleepFadeEnabled = $0
+                               ttsPlayer.updateSettings(
+                                   store.ttsSettings,
+                                   nrsConfig: store.selectedNRSConfig) }))
+                    if store.ttsSettings.sleepMinutes > 0
+                        || store.ttsSettings.sleepChapters > 0 {
+                        Button("取消定时", role: .destructive) {
+                            setSleepTimer(minutes: 0, chapters: 0)
+                        }
+                    }
+                    Text("分钟与章数任一先到先停；未朗读时下次开始生效，朗读中改分钟立即重排。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("睡眠")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showSleepTimer = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
     private func setRate(_ rate: Double) {
         store.ttsSettings.rate = min(max(rate, -50), 100)
         ttsPlayer.updateSettings(store.ttsSettings,
@@ -2196,24 +2260,34 @@ struct ReaderView: View {
                     .foregroundStyle(barSecondary)
             }
             HStack {
-                barButton("目录", icon: "list.bullet") { showTOC = true }
+                // D-92 底栏：目录/睡眠/布局/Aa。睡眠直达
+                // 定时关闭设置，布局直达 Aa「页面」区，
+                // Aa 进常规区，行为不重复；翻页/主题仍在
+                // Aa 分区内，翻章走滑杆/点按/滑动，朗读
+                // 走悬浮球与顶栏，不丢功能
+                barButton(ReaderBottomBarAction.toc.rawValue,
+                          icon: ReaderBottomBarAction.toc.icon) {
+                    showTOC = true
+                }
                 Spacer()
-                // D-90：上一章/朗读/下一章改翻页方式与
-                // 背景主题入口；翻章走滑杆/点按/滑动，
-                // 朗读走悬浮球与顶栏喇叭/耳机，不丢功能
-                barButton("翻页", icon: "book.pages") {
+                barButton(ReaderBottomBarAction.sleep.rawValue,
+                          icon: ReaderBottomBarAction.sleep.icon) {
+                    showSleepTimer = true
+                }
+                .accessibilityLabel("睡眠定时关闭")
+                Spacer()
+                barButton(ReaderBottomBarAction.layout.rawValue,
+                          icon: ReaderBottomBarAction.layout.icon) {
                     openAaPanel(tab: .page)
                 }
-                .accessibilityLabel("翻页方式设置")
-                Spacer()
-                barButton("主题", icon: "paintpalette") {
-                    openAaPanel(tab: .theme)
-                }
-                .accessibilityLabel("背景主题")
+                .accessibilityLabel("布局设置")
                 Spacer()
                 // 只留文字 Aa，不再叠 textformat.size 图标（D-35）
-                barButton("Aa", icon: nil) { openAaPanel() }
-                    .accessibilityLabel("阅读设置")
+                barButton(ReaderBottomBarAction.aa.rawValue,
+                          icon: ReaderBottomBarAction.aa.icon) {
+                    openAaPanel()
+                }
+                .accessibilityLabel("阅读设置")
             }
         }
         .foregroundStyle(displaySettings.effectiveText)

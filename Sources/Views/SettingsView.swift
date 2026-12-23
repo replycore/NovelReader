@@ -41,6 +41,7 @@ struct SettingsView: View {
     private var settingsForm: some View {
         Form {
             appearanceSection
+            launchSection
             onlineTTSSection
             dailyGoalSection
             wifiSection
@@ -69,6 +70,16 @@ struct SettingsView: View {
         }
     }
 
+    /// 冷启动开关（D-60/D-92）：原埋在「在线听书」区不易找，
+    /// 挪到外观后独立「启动」区，同一字段默认开
+    private var launchSection: some View {
+        Section("启动") {
+            Toggle("冷启动自动打开上次阅读", isOn: $store.ttsSettings.autoReadOnLaunch)
+            Text("开（默认）：冷启动自动打开上次听书（没有则最近在读）的书并定位到上次位置，不自动朗读，点悬浮球或朗读钮开始；从后台回前台不会重复触发。关：启动停在首页。")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
     private var onlineTTSSection: some View {
         Section("在线听书") {
             Button {
@@ -88,9 +99,6 @@ struct SettingsView: View {
                 }
             }
             .foregroundStyle(.primary)
-            Toggle("启动自动打开上次的书", isOn: $store.ttsSettings.autoReadOnLaunch)
-            Text("开：冷启动自动打开上次听书（没有则最近在读）的书并定位到上次位置，不自动朗读，点悬浮球或朗读钮开始；从后台回前台不会重复触发。关：启动停在首页。")
-                .font(.caption2).foregroundStyle(.secondary)
             Toggle("后台播放", isOn: $store.ttsSettings.backgroundPlayback)
             Text(store.ttsSettings.backgroundPlayback
                  ? "开：切后台/锁屏继续朗读。在容器（如 LiveStore）内运行时，后台能否持续取决于宿主保活，宿主被系统挂起则会暂停。"
