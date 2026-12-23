@@ -2945,7 +2945,8 @@ struct ReaderView: View {
                                store.pronunciationRules, bookID: book.id),
                        resetSleepTimer: !isAutoContinue,
                        isFinalSleepChapter:
-                           sleepChaptersRemaining == 1)
+                           sleepChaptersRemaining == 1,
+                       bookID: book.id, chapterIndex: chapterIndex)
         // 起播即记历史（句下标变化时再持续更新）
         if plan.sentences.indices.contains(startSentence) {
             store.recordListening(

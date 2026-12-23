@@ -43,9 +43,14 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 离线语音驱动（D-79）：系统合成器逐句朗读，
     /// 与在线引擎共用句计划/过滤/停顿间隙/高亮管线
     private let speechSynthesizer = AVSpeechSynthesizer()
-    /// Now Playing 显示（书名/章名），play 时传入
-    private var nowPlayingTitle = ""
-    private var nowPlayingChapter = ""
+    /// Now Playing 显示（书名/章名），play 时传入；
+    /// 首页悬浮球（D-82）共用同一身份显示
+    @Published private(set) var nowPlayingTitle = ""
+    @Published private(set) var nowPlayingChapter = ""
+    /// 当前朗读书/章身份（D-82）：首页悬浮球点书名回
+    /// 书内定位当前句；试听/停止清，暂停保留
+    @Published private(set) var currentBookID: UUID?
+    @Published private(set) var currentChapterIndex = -1
     /// 句后停顿覆盖（段落档/标题档，毫秒）：下标→停顿，play 时传入（D-40）
     private var pauseOverrides: [Int: Int] = [:]
     /// 与 sentences 等长：对话句标记（D-53 多音色），
@@ -221,7 +226,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
               nrsConfig: NRSConfig? = nil,
               pronunciationRules: [PronunciationRule] = [],
               isPreview: Bool = false, resetSleepTimer: Bool = true,
-              isFinalSleepChapter: Bool = false) {
+              isFinalSleepChapter: Bool = false,
+              bookID: UUID? = nil, chapterIndex: Int = -1) {
         // 自动续章保留原睡眠截止（H1）；试听清回调防误续章（H2）
         let preservedDeadline = (resetSleepTimer || isPreview)
             ? nil : sleepDeadline
@@ -240,6 +246,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         lastSynthesisError = nil
         nowPlayingTitle = title
         nowPlayingChapter = chapterTitle
+        currentBookID = isPreview ? nil : bookID
+        currentChapterIndex = isPreview ? -1 : chapterIndex
         self.pauseOverrides = pauseOverrides
         self.dialogueFlags = dialogueFlags
         generation += 1
@@ -344,6 +352,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         playbackContinuation?.resume() // stop 不触发 delegate，手动放行等待中的循环
         playbackContinuation = nil
         currentSentenceIndex = -1
+        currentBookID = nil
+        currentChapterIndex = -1
         pauseRequested = false
         pendingJump = nil
         wasPlayingBeforeInterruption = false

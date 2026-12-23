@@ -159,3 +159,34 @@ result.append(character)
 return result
 }
 }
+
+/// 首页听书悬浮球（D-82）：朗读进行中（播放/合成/
+/// 暂停未停）回首页也显示，复用播放器状态；试听
+/// 与无书身份不显示，停止即消失
+enum HomeListeningBallPolicy {
+    static func visible(isActive: Bool, isPreview: Bool,
+                        bookID: UUID?) -> Bool {
+        isActive && !isPreview && bookID != nil
+    }
+
+    /// 点书名回书内定位当前句的续播入口：章/句取
+    /// 播放器实时身份，段锚点取听书历史（同书同章
+    /// 才用，防跨章旧锚点）；ReaderView 以
+    /// isAutoReadLaunch 打开只定位不重播，朗读不中断
+    static func resumeEntry(bookID: UUID, bookTitle: String,
+                            chapterIndex: Int, chapterTitle: String,
+                            sentenceIndex: Int,
+                            history: [ListeningHistoryEntry])
+        -> ListeningHistoryEntry {
+        let anchor = history.first {
+            $0.bookID == bookID && $0.chapterIndex == chapterIndex
+        }
+        return ListeningHistoryEntry(
+            bookID: bookID, bookTitle: bookTitle,
+            chapterIndex: max(chapterIndex, 0),
+            chapterTitle: chapterTitle,
+            sentenceIndex: max(sentenceIndex, 0),
+            paragraphIndex: anchor?.paragraphIndex,
+            sentenceExcerpt: anchor?.sentenceExcerpt ?? "")
+    }
+}

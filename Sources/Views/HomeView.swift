@@ -4,6 +4,9 @@ import UniformTypeIdentifiers
 /// 单首页（无底部 Tab）：左上＋导入、右上设置、搜索、继续阅读、统计、筛选、书架网格。
 struct HomeView: View {
     @EnvironmentObject private var store: LibraryStore
+    @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
+    /// 首页听书悬浮球展开态（D-82）
+    @State private var homeBallExpanded = false
     @Environment(\.colorScheme) private var colorScheme
 
     // 深色配色（D-41）：底/卡片/chip 按外观双色，文字走语义色，
@@ -278,6 +281,143 @@ struct HomeView: View {
                         .padding(.horizontal, 18)
                     }
                 }
+                // 首页听书悬浮球（D-82）：朗读进行中回首页
+                // 也显示，不只书内；停止/试听不显示
+                .overlay {
+                    if HomeListeningBallPolicy.visible(
+                        isActive: ttsPlayer.isActive,
+                        isPreview: ttsPlayer.isPreviewPlayback,
+                        bookID: ttsPlayer.currentBookID) {
+                        homeListeningBall
+                    }
+                }
+                .onChange(of: ttsPlayer.isActive) { _, active in
+                    if !active { homeBallExpanded = false }
+                }
+    }
+
+    /// 首页悬浮球（D-82）：与书内球同手势口径——点球
+    /// 暂停/继续，长按展开（上下句/停止/点书名回书内
+    /// 定位当前句），展开点外部收起；不透明底无阴影
+    /// （D-78 防残影口径）
+    private var homeListeningBall: some View {
+        let total = max(ttsPlayer.sentences.count, 1)
+        let fraction = Double(max(ttsPlayer.currentSentenceIndex + 1, 0))
+            / Double(total)
+        return ZStack {
+            if homeBallExpanded {
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            homeBallExpanded = false
+                        }
+                    }
+            }
+            VStack(alignment: .trailing, spacing: 6) {
+                if homeBallExpanded {
+                    homeBallPanel.transition(.opacity)
+                }
+                ZStack {
+                    Circle().fill(pageBackground)
+                    Circle().stroke(accent.opacity(0.4), lineWidth: 0.5)
+                    Circle().trim(from: 0, to: fraction)
+                        .stroke(accent, style: StrokeStyle(
+                            lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90)).padding(2)
+                    Image(systemName: ttsPlayer.state == .paused
+                          ? "play.fill" : "pause.fill")
+                        .font(.headline).foregroundStyle(accent)
+                }
+                .frame(width: 52, height: 52)
+                .contentShape(Circle())
+                .onTapGesture {
+                    if ttsPlayer.state == .paused {
+                        ttsPlayer.resume()
+                    } else { ttsPlayer.pause() }
+                }
+                .onLongPressGesture(minimumDuration: 0.45) {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        homeBallExpanded.toggle()
+                    }
+                }
+                .accessibilityLabel("听书悬浮球：点按暂停或继续，长按展开控制面板")
+            }
+            .padding(.trailing, 16)
+            .padding(.bottom, isSelecting ? 84 : 28)
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: .bottomTrailing)
+        }
+    }
+
+    private var homeBallPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                // 回书内定位当前句：只定位不重播，
+                // 朗读不中断（D-82）
+                guard let bookID = ttsPlayer.currentBookID else { return }
+                homeBallExpanded = false
+                autoReadRoute = AutoReadRoute(entry:
+                    HomeListeningBallPolicy.resumeEntry(
+                        bookID: bookID,
+                        bookTitle: ttsPlayer.nowPlayingTitle,
+                        chapterIndex: ttsPlayer.currentChapterIndex,
+                        chapterTitle: ttsPlayer.nowPlayingChapter,
+                        sentenceIndex: ttsPlayer.currentSentenceIndex,
+                        history: store.listeningHistory))
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ttsPlayer.nowPlayingTitle)
+                        .font(.subheadline.bold()).lineLimit(1)
+                    Text(ttsPlayer.nowPlayingChapter)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(.plain)
+            Text("第 \(max(ttsPlayer.currentSentenceIndex + 1, 1))/\(ttsPlayer.sentences.count) 句 · 点书名回书内")
+                .font(.caption2).monospacedDigit()
+                .foregroundStyle(.secondary)
+            HStack(spacing: 18) {
+                homeBallButton("上一句", icon: "backward.fill") {
+                    ttsPlayer.jumpToSentence(
+                        ttsPlayer.currentSentenceIndex - 1)
+                }
+                homeBallButton(ttsPlayer.state == .paused
+                               ? "继续" : "暂停",
+                               icon: ttsPlayer.state == .paused
+                               ? "play.fill" : "pause.fill") {
+                    if ttsPlayer.state == .paused {
+                        ttsPlayer.resume()
+                    } else { ttsPlayer.pause() }
+                }
+                homeBallButton("下一句", icon: "forward.fill") {
+                    ttsPlayer.jumpToSentence(
+                        ttsPlayer.currentSentenceIndex + 1)
+                }
+                homeBallButton("停止", icon: "stop.fill") {
+                    homeBallExpanded = false
+                    ttsPlayer.stopAndClearCallbacks()
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 260, alignment: .leading)
+        .background(pageBackground,
+                    in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16)
+            .stroke(accent.opacity(0.4), lineWidth: 0.5))
+    }
+
+    private func homeBallButton(_ title: String, icon: String,
+                                action: @escaping () -> Void)
+        -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                Text(title).font(.caption2)
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private func homeSheetModifiers<Content: View>(_ content: Content) -> some View {
@@ -979,6 +1119,9 @@ struct HomeView: View {
 /// 无封面图时的色块封面（书名竖排感 + 格式角标在外层）
 struct CoverView: View {
     @EnvironmentObject private var store: LibraryStore
+    @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
+    /// 首页听书悬浮球展开态（D-82）
+    @State private var homeBallExpanded = false
     let book: Book
     var width: CGFloat
     var height: CGFloat
@@ -1027,6 +1170,9 @@ struct CoverView: View {
 /// 分组管理（第十二波 D-50）：新建/改名/删除，删组书回未分组。
 struct GroupManagerView: View {
     @EnvironmentObject private var store: LibraryStore
+    @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
+    /// 首页听书悬浮球展开态（D-82）
+    @State private var homeBallExpanded = false
     @Environment(\.dismiss) private var dismiss
     @State private var newName = ""
     @State private var renaming: BookGroup?
