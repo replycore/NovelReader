@@ -28,6 +28,8 @@ struct ReaderView: View {
     @State private var showBars = true
     @State private var showTOC = false
     @State private var showAa = false
+    /// Aa 打开定位分区（D-90 底栏翻页/主题直达）
+    @State private var aaInitialTab: AaView.AaTab = .general
     /// Aa 草稿（D-71）：打开面板建草稿，改动实时预览，
     /// 保存才写 store，取消丢弃恢复原样
     @State private var aaDraftState: ReaderSettingsDraft?
@@ -2196,22 +2198,18 @@ struct ReaderView: View {
             HStack {
                 barButton("目录", icon: "list.bullet") { showTOC = true }
                 Spacer()
-                barButton("上一章", icon: "chevron.left") { goChapter(chapterIndex - 1) }
-                    .disabled(chapterIndex <= 0)
-                Spacer()
-                barButton(ttsPlayer.isActive || continuousTask != nil ? "停止" : "朗读",
-                          icon: ttsPlayer.isActive || continuousTask != nil ? "stop.fill" : "play.fill") {
-                    if ttsPlayer.isActive || continuousTask != nil {
-                        stopPlayback()
-                    } else {
-                        playChapter(
-                            fromSentence: pendingResumeSentence ?? 0)
-                        pendingResumeSentence = nil
-                    }
+                // D-90：上一章/朗读/下一章改翻页方式与
+                // 背景主题入口；翻章走滑杆/点按/滑动，
+                // 朗读走悬浮球与顶栏喇叭/耳机，不丢功能
+                barButton("翻页", icon: "book.pages") {
+                    openAaPanel(tab: .page)
                 }
+                .accessibilityLabel("翻页方式设置")
                 Spacer()
-                barButton("下一章", icon: "chevron.right") { goChapter(chapterIndex + 1) }
-                    .disabled(chapterIndex >= chapters.count - 1)
+                barButton("主题", icon: "paintpalette") {
+                    openAaPanel(tab: .theme)
+                }
+                .accessibilityLabel("背景主题")
                 Spacer()
                 // 只留文字 Aa，不再叠 textformat.size 图标（D-35）
                 barButton("Aa", icon: nil) { openAaPanel() }
@@ -2259,7 +2257,7 @@ struct ReaderView: View {
         VStack(spacing: 0) {
             aaPanelHeader
             Divider().overlay(barDivider)
-            AaView(book: book,
+            AaView(book: book, initialTab: aaInitialTab,
                    draft: Binding(
                        get: { aaDraftState?.draft ?? settings },
                        set: { aaDraftState?.draft = $0 }),
@@ -2349,7 +2347,8 @@ struct ReaderView: View {
             })
     }
 
-    private func openAaPanel() {
+    private func openAaPanel(tab: AaView.AaTab = .general) {
+        aaInitialTab = tab
         aaDraftState = ReaderSettingsDraft(
             original: store.effectiveSettings(bookID: book.id))
         aaEnabledDraft = store.settingsResolver.isEnabled(bookID: book.id)

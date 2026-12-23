@@ -12,6 +12,8 @@ struct AaView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var fontDownloads = FontDownloadManager.shared
     var book: Book?
+    /// 打开时定位的分区（D-90 底栏翻页/主题入口直达）
+    var initialTab: AaTab = .general
     /// 草稿绑定（ReaderView 持有，改动即预览）
     @Binding var draft: ReaderSettings
     /// 打开面板时的生效设置（取消恢复/背景图记账基准）
@@ -34,7 +36,7 @@ struct AaView: View {
 
     enum AaTab: String, CaseIterable, Identifiable {
         case general = "常规", title = "大标题", body = "正文"
-        case page = "页面", widget = "小部件"
+        case page = "页面", theme = "主题", widget = "小部件"
         var id: String { rawValue }
     }
 
@@ -57,6 +59,7 @@ struct AaView: View {
                     case .title: titleTab
                     case .body: bodyTab
                     case .page: pageTab
+                    case .theme: themeTab
                     case .widget: widgetTab
                     }
                 }
@@ -68,6 +71,7 @@ struct AaView: View {
 
     private func aaPresentationModifiers<Content: View>(_ content: Content) -> some View {
         content
+            .onAppear { tab = initialTab }
             .onDisappear {
                 // 未保存关闭（取消/X/拖拽/点外）：删本轮新图，
                 // 原背景文件未动，恢复原样（D-71）
@@ -204,6 +208,12 @@ struct AaView: View {
         }
         fontSection
         presetSection
+    }
+
+    /// 背景主题页（D-90）：主题色板+自定义字体/背景
+    /// 颜色选择器+各自亮度+背景图，草稿实时预览
+    @ViewBuilder
+    private var themeTab: some View {
         themeSection
         backgroundSection
     }
@@ -537,16 +547,31 @@ struct AaView: View {
             Toggle("跟随外观自动夜间", isOn: $draft.followAppearanceTheme)
             Text("深色外观时阅读页自动纯黑，切回浅色恢复原主题；自定义颜色/背景图不受影响。")
                 .font(.caption2).foregroundStyle(.secondary)
-            Toggle("自定义颜色", isOn: $draft.useCustomColors)
-            if draft.useCustomColors {
-                HStack {
-                    ColorPicker("背景色", selection: colorBinding(\.customBackgroundHex),
-                                supportsOpacity: false)
-                    ColorPicker("文字色", selection: colorBinding(\.customTextHex),
-                                supportsOpacity: false)
-                }
-            }
-            sliderRow("亮度", value: $draft.brightness, range: 0.3...1, format: "%.2f")
+            Toggle("自定义颜色", isOn: Binding(
+                get: { draft.useCustomColors },
+                set: { on in
+                    if on, !draft.useCustomColors {
+                        // 以当前主题色为起点，不跳色
+                        draft.customBackgroundHex = draft.theme.background.hexString
+                        draft.customTextHex = draft.theme.text.hexString
+                    }
+                    draft.useCustomColors = on
+                }))
+            // 颜色选择器常显（D-90）：选色即启用自定义，
+            // 未启用时显示当前主题色
+            ColorPicker("字体颜色", selection: customColorBinding(
+                \.customTextHex, fallback: draft.theme.text),
+                        supportsOpacity: false)
+            sliderRow("字体亮度", value: $draft.textBrightness,
+                      range: 0.3...1, format: "%.2f")
+            ColorPicker("背景颜色", selection: customColorBinding(
+                \.customBackgroundHex, fallback: draft.theme.background),
+                        supportsOpacity: false)
+            sliderRow("背景亮度", value: $draft.backgroundBrightness,
+                      range: 0.3...1, format: "%.2f")
+            sliderRow("整体亮度", value: $draft.brightness, range: 0.3...1, format: "%.2f")
+            Text("字体/背景亮度按比例压暗各自颜色，与整体亮度叠加；改动实时预览，保存生效。")
+                .font(.caption2).foregroundStyle(.secondary)
             Toggle("夜间模式", isOn: Binding(
                 get: { draft.nightMode },
                 set: { on in
@@ -565,9 +590,15 @@ struct AaView: View {
         }
     }
 
-    private func colorBinding(_ keyPath: WritableKeyPath<ReaderSettings, String>) -> Binding<Color> {
-        Binding(get: { Color(hex: draft[keyPath: keyPath]) },
-                set: { draft[keyPath: keyPath] = $0.hexString })
+    /// 自定义色绑定（D-90）：未启用显示主题色，
+    /// 选色即写入并启用自定义
+    private func customColorBinding(
+        _ keyPath: WritableKeyPath<ReaderSettings, String>,
+        fallback: Color) -> Binding<Color> {
+        Binding(get: { draft.useCustomColors
+                    ? Color(hex: draft[keyPath: keyPath]) : fallback },
+                set: { draft[keyPath: keyPath] = $0.hexString
+                       draft.useCustomColors = true })
     }
 
     // MARK: 背景图

@@ -282,6 +282,10 @@ struct ReaderSettings: Codable, Equatable {
     var customTextHex: String = "#40331F"
     /// 阅读页亮度 0.3...1（黑色遮罩实现，不改系统亮度）
     var brightness: Double = 1
+    /// 字体/背景各自亮度 0.3...1（D-90 主题页）：按比例
+    /// 缩放颜色 RGB，与整体 brightness 遮罩叠加
+    var textBrightness: Double = 1
+    var backgroundBrightness: Double = 1
     var nightMode: Bool = false
     /// 跟随外观自动夜间（D-41）：深色外观且当前为浅色主题、
     /// 未用自定义色/背景图时，阅读页自动以纯黑主题渲染
@@ -348,10 +352,13 @@ struct ReaderSettings: Codable, Equatable {
         ReaderTheme.all.first { $0.name == themeName } ?? ReaderTheme.all[1]
     }
     var effectiveBackground: Color {
-        useCustomColors ? Color(hex: customBackgroundHex) : theme.background
+        (useCustomColors ? Color(hex: customBackgroundHex)
+                         : theme.background)
+            .scaledBrightness(backgroundBrightness)
     }
     var effectiveText: Color {
-        useCustomColors ? Color(hex: customTextHex) : theme.text
+        (useCustomColors ? Color(hex: customTextHex) : theme.text)
+            .scaledBrightness(textBrightness)
     }
 
     init() {}
@@ -363,6 +370,7 @@ struct ReaderSettings: Codable, Equatable {
         case lineSpacing, paragraphSpacing, paragraphBlankLine, firstLineIndent
         case alignment, margin, horizontalMargin, verticalMargin, themeName
         case useCustomColors, customBackgroundHex, customTextHex, brightness
+        case textBrightness, backgroundBrightness
         case nightMode, followAppearanceTheme, preNightThemeName, backgroundImageName
         case backgroundImageOpacity, headerEnabled, footerEnabled
         case headerContent, footerContent, progressStyle, pageTurnMode, pageAnimation
@@ -402,6 +410,8 @@ struct ReaderSettings: Codable, Equatable {
         customBackgroundHex = try c.decodeIfPresent(String.self, forKey: .customBackgroundHex) ?? d.customBackgroundHex
         customTextHex = try c.decodeIfPresent(String.self, forKey: .customTextHex) ?? d.customTextHex
         brightness = try c.decodeIfPresent(Double.self, forKey: .brightness) ?? d.brightness
+        textBrightness = try c.decodeIfPresent(Double.self, forKey: .textBrightness) ?? d.textBrightness
+        backgroundBrightness = try c.decodeIfPresent(Double.self, forKey: .backgroundBrightness) ?? d.backgroundBrightness
         nightMode = try c.decodeIfPresent(Bool.self, forKey: .nightMode) ?? d.nightMode
         followAppearanceTheme = try c.decodeIfPresent(Bool.self, forKey: .followAppearanceTheme) ?? d.followAppearanceTheme
         preNightThemeName = try c.decodeIfPresent(String.self, forKey: .preNightThemeName)
@@ -454,6 +464,8 @@ struct ReaderSettings: Codable, Equatable {
         horizontalMargin = min(max(horizontalMargin, 0), 60)
         verticalMargin = min(max(verticalMargin, 0), 60)
         brightness = min(max(brightness, 0.1), 1)
+        textBrightness = min(max(textBrightness, 0.3), 1)
+        backgroundBrightness = min(max(backgroundBrightness, 0.3), 1)
         backgroundImageOpacity = min(max(backgroundImageOpacity, 0), 1)
         tapZoneRatio = min(max(tapZoneRatio, 0.1), 0.45)
         autoScrollSpeed = min(max(autoScrollSpeed, 5), 120)
@@ -490,6 +502,8 @@ struct ReaderSettings: Codable, Equatable {
         try c.encode(customBackgroundHex, forKey: .customBackgroundHex)
         try c.encode(customTextHex, forKey: .customTextHex)
         try c.encode(brightness, forKey: .brightness)
+        try c.encode(textBrightness, forKey: .textBrightness)
+        try c.encode(backgroundBrightness, forKey: .backgroundBrightness)
         try c.encode(nightMode, forKey: .nightMode)
         try c.encode(followAppearanceTheme, forKey: .followAppearanceTheme)
         try c.encodeIfPresent(preNightThemeName, forKey: .preNightThemeName)

@@ -338,6 +338,12 @@ enum HexColor {
                 Double((v >> 8) & 0xFF) / 255,
                 Double(v & 0xFF) / 255)
     }
+    /// 亮度缩放（D-90）：RGB 同乘系数夹 0...1
+    static func scaled(_ hex: String, brightness: Double) -> String {
+        guard let rgb = parse(hex) else { return hex }
+        let f = min(max(brightness, 0), 1)
+        return format(r: rgb.r * f, g: rgb.g * f, b: rgb.b * f)
+    }
     static func format(r: Double, g: Double, b: Double) -> String {
         func byte(_ x: Double) -> Int { Int((min(max(x, 0), 1) * 255).rounded()) }
         return String(format: "#%02X%02X%02X", byte(r), byte(g), byte(b))
@@ -351,6 +357,11 @@ extension Color {
         } else {
             self.init(red: 0.96, green: 0.93, blue: 0.85)
         }
+    }
+    /// 亮度缩放（D-90 主题页字体/背景亮度）
+    func scaledBrightness(_ factor: Double) -> Color {
+        if factor >= 1 { return self }
+        return Color(hex: HexColor.scaled(hexString, brightness: factor))
     }
     var hexString: String {
         let ui = UIColor(self)
