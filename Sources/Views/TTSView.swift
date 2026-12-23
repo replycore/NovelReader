@@ -995,9 +995,19 @@ struct TTSView: View {
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
             Button("保存") {
-                Keychain.saveAzureKey(keyDraft)
-                hasSavedKey = Keychain.loadAzureKey() != nil
-                keyDraft = ""
+                // 保存失败明示（D-81）：旧实现不查状态，
+                // 容器签名形态下 Add 失败也假装已存
+                switch Keychain.saveAzureKey(keyDraft) {
+                case .saved:
+                    hasSavedKey = Keychain.loadAzureKey() != nil
+                    keyDraft = ""
+                    nrsMessage = hasSavedKey ? nil
+                        : "密钥保存后读不回，请重试"
+                case .failed(let status):
+                    hasSavedKey = Keychain.loadAzureKey() != nil
+                    nrsMessage = "密钥保存失败（Keychain 状态 \(status)），"
+                        + "未保存成功，请重试；反复失败多为容器签名形态问题"
+                }
             }
             .disabled(keyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
         }

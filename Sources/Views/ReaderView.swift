@@ -604,6 +604,22 @@ struct ReaderView: View {
             } message: {
                 Text("系统词典里没有「\(dictionaryMissTerm ?? "")」的释义。")
             }
+            // 朗读失败明示（D-81）：旧实现 .failed 只在
+            // 全屏/听书页显示，阅读页无声失败——无 key 时
+            // 韵律开播落盘缓存看似正常、关后换句计划需
+            // 新合成才暴露，用户只看到「无法朗读」
+            .alert("朗读失败", isPresented: Binding(
+                get: {
+                    if case .failed = ttsPlayer.state { return true }
+                    return false
+                },
+                set: { if !$0 { ttsPlayer.stop() } })) {
+                Button("好", role: .cancel) { ttsPlayer.stop() }
+            } message: {
+                if case .failed(let message) = ttsPlayer.state {
+                    Text(message)
+                }
+            }
             .sheet(isPresented: Binding(
                 get: { zoomImageName != nil },
                 set: { if !$0 { zoomImageName = nil } })) {
