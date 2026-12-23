@@ -88,7 +88,7 @@ static func shouldBlock(enabled: Bool, engine: TTSEngine,
 isWiFi: Bool) -> Bool {
 // 离线引擎不联网，永不拦截；已缓存音频在
 // 播放器查缓存后才走此判定，缓存可播
-enabled && engine!=.offline &&!isWiFi
+enabled && engine != .offline && !isWiFi
 }
 
 static let blockedMessage =

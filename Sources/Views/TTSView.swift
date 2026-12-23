@@ -246,9 +246,7 @@ struct TTSView: View {
                 textRulesPage
             } label: {
                 entryRow("替换/读音/过滤规则",
-                         value: "\(store.replacementRules.count"
-                             + " + store.pronunciationRules.count"
-                             + " + store.paragraphSkipRules.count) 条")
+                         value: "\(store.replacementRules.count + store.pronunciationRules.count + store.paragraphSkipRules.count) 条")
             }
         }
     }
