@@ -13,6 +13,9 @@ struct HomeView: View {
     @State private var quickListenBookID: UUID?
     @State private var quickListenToken = 0
     @State private var quickSleepRemaining: Int?
+    /// 列表行程序化导航（D-94）：左滑行内容不再
+    /// 用 NavigationLink，避免全滑松手误触发进书
+    @State private var listReaderBookID: UUID?
     @Environment(\.colorScheme) private var colorScheme
 
     // 深色配色（D-41）：底/卡片/chip 按外观双色，文字走语义色，
@@ -216,6 +219,12 @@ struct HomeView: View {
                     if let book = store.books.first(
                         where: { $0.id == route.bookID }) {
                         ReaderView(book: book, searchJump: route.jump)
+                    }
+                }
+                .navigationDestination(item: $listReaderBookID) { id in
+                    if let book = store.books.first(
+                        where: { $0.id == id }) {
+                        ReaderView(book: book)
                     }
                 }
                 .navigationDestination(item: $autoReadRoute) { route in
@@ -1366,14 +1375,18 @@ struct HomeView: View {
                     if isSelecting {
                         bookItem(book) { listCell(book) }
                     } else {
-                        // 列表左滑快速朗读（D-85/D-91）：
-                        // 第一段只露指示钮不朗读，滑到
-                        // 第二段全滑松手才开始朗读
+                        // 列表左滑快速朗读（D-85/D-94）：
+                        // 第一段露出可点按钮，滑到第二段
+                        // 全滑松手朗读；行内容非导航链接，
+                        // 朗读不进书，点行才进书
                         SwipeToListenRow(
                             isPause: badgeIsPause(book),
                             accent: accent,
-                            onPlay: { startQuickListen(book) }) {
-                            bookItem(book) { listCell(book) }
+                            onPlay: { startQuickListen(book) },
+                            onOpen: { listReaderBookID = book.id }) {
+                            listCell(book)
+                                .contentShape(Rectangle())
+                                .contextMenu { bookContextMenu(book) }
                         }
                     }
                 }
@@ -1607,16 +1620,18 @@ struct GroupManagerView: View {
     }
 }
 
-/// 列表左滑快速朗读行（D-85/D-91）：书架列表是
+/// 列表左滑快速朗读行（D-85/D-94）：书架列表是
 /// LazyVStack 无系统 swipeActions，自实现两段——
-/// 第一段左滑只露出指示钮（不是按钮，点按只
-/// 收起不朗读，防误触），继续滑到第二段全滑
-/// 阈值松手才开始朗读；纵向滚动不拦截
-/// （横向位移占优才接管），右滑/小位移回弹
+/// 第一段左滑露出按钮，松手后点按钮朗读/暂停；
+/// 继续滑到第二段全滑阈值松手直接朗读。行内容
+/// 不是 NavigationLink（全滑松手曾误触发链接
+/// 进书），点行经 onOpen 程序化导航，露出态点
+/// 行只收起；纵向滚动不拦截，右滑/小位移回弹
 private struct SwipeToListenRow<Content: View>: View {
     var isPause: Bool
     var accent: Color
     var onPlay: () -> Void
+    var onOpen: () -> Void
     @ViewBuilder var content: () -> Content
 
     @State private var offset: CGFloat = 0
@@ -1628,28 +1643,50 @@ private struct SwipeToListenRow<Content: View>: View {
 
     var body: some View {
         ZStack(alignment: .trailing) {
-            // 指示钮只作指示（D-91）：滑满第二段才
-            // 朗读，点它只收起行，不触发朗读
-            VStack(spacing: 3) {
-                Image(systemName: isPause
-                      ? "pause.fill" : "play.fill")
-                Text(isPause ? "全滑暂停" : "全滑朗读")
-                    .font(.caption2)
-            }
-            .foregroundStyle(.white)
-            .frame(width: revealWidth)
-            .frame(maxHeight: .infinity)
-            .background(accent,
-                        in: RoundedRectangle(cornerRadius: 12))
-            .opacity(offset < -8 ? 1 : 0)
-            .onTapGesture {
+            // 露出按钮可点（D-94）：一段松手后点按
+            // 朗读/暂停并收起，不进书
+            Button {
                 withAnimation(.easeOut(duration: 0.18)) {
                     offset = 0
                     revealed = false
                 }
+                if QuickListenPolicy.swipeButtonTap() == .play {
+                    onPlay()
+                }
+            } label: {
+                VStack(spacing: 3) {
+                    Image(systemName: isPause
+                          ? "pause.fill" : "play.fill")
+                    Text(isPause ? "暂停" : "朗读")
+                        .font(.caption2)
+                }
+                .foregroundStyle(.white)
+                .frame(width: revealWidth)
+                .frame(maxHeight: .infinity)
+                .background(accent,
+                            in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .opacity(offset < -8 ? 1 : 0)
+            .allowsHitTesting(revealed)
+            .accessibilityLabel(isPause ? "暂停朗读" : "朗读")
             content()
                 .offset(x: offset)
+                .onTapGesture {
+                    // 点行判定（D-94）：未露出进书，
+                    // 露出态只收起；拖拽后点按不触发
+                    switch QuickListenPolicy
+                        .swipeRowTap(revealed: revealed) {
+                    case .open:
+                        onOpen()
+                    case .close, .play:
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            offset = 0
+                            revealed = false
+                        }
+                    }
+                }
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 18)
                         .onChanged { value in
@@ -1671,8 +1708,8 @@ private struct SwipeToListenRow<Content: View>: View {
                                 }
                                 return
                             }
-                            // 两段判定（D-91）：只有全滑
-                            // 松手才朗读，第一段只露出
+                            // 两段判定（D-94）：全滑松手
+                            // 朗读不进书，第一段露按钮
                             switch QuickListenPolicy
                                 .swipeOutcome(offset: offset) {
                             case .play:

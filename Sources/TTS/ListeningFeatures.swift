@@ -227,18 +227,36 @@ enum QuickListenPolicy {
     enum SwipeOutcome: Equatable {
         /// 回弹关闭，不朗读
         case close
-        /// 停在第一段露出指示钮，不朗读
-        /// （指示钮点按同样不朗读，防误触）
+        /// 停在第一段露出按钮，松手本身不朗读；
+        /// 露出后点按钮朗读/暂停（D-94）
         case reveal
         /// 全滑松手，开始朗读
         case play
     }
 
     /// 左滑松手判定（offset 为行位移，左滑为负）。
-    /// 只有第二段全滑才朗读；第一段只露出指示
+    /// 第二段全滑松手朗读；第一段露出可点按钮
     static func swipeOutcome(offset: CGFloat) -> SwipeOutcome {
         if offset < -swipeFullThreshold { return .play }
         if offset < -swipeRevealThreshold { return .reveal }
         return .close
     }
+
+    enum SwipeTapOutcome: Equatable {
+        /// 点行进书
+        case open
+        /// 露出态点行只收起，不进书
+        case close
+        /// 点露出按钮朗读/暂停，不进书
+        case play
+    }
+
+    /// 左滑行点按判定（D-94）：行内容不再是
+    /// NavigationLink，点按与拖拽分开判定，
+    /// 全滑松手不会误触发进书
+    static func swipeRowTap(revealed: Bool) -> SwipeTapOutcome {
+        revealed ? .close : .open
+    }
+
+    static func swipeButtonTap() -> SwipeTapOutcome { .play }
 }
