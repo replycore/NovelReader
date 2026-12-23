@@ -161,6 +161,14 @@ enum ReaderLayoutPolicy {
                    max(ballMinBottomPadding, fit))
     }
 
+    /// Aa 面板高钳制（D-77）：未拖过用屏高 45%，夹在
+    /// 120 到屏高 85% 之间；拖拽中逐帧直达此值不动画
+    static func aaPanelHeight(stored: CGFloat,
+                              viewHeight: CGFloat) -> CGFloat {
+        let base = stored > 0 ? stored : viewHeight * 0.45
+        return min(max(base, 120), max(viewHeight * 0.85, 240))
+    }
+
     static func clampedBallOffset(_ offset: CGSize,
                                   viewWidth: CGFloat,
                                   viewHeight: CGFloat) -> CGSize {

@@ -773,9 +773,6 @@ struct ReaderView: View {
             pageHeight: Double(pageHeight),
             lineHeight: Double(lineHeight))
         curlImageMaxHeight = pageHeight * 0.5
-        let maxChars = max(Int(textWidth / max(settings.fontSize, 1)
-                               * CGFloat(usableHeight)
-                               / max(lineHeight, 1) * 0.9), 50)
         let window = max(0, chapterIndex - 1)
             ... min(chapters.count - 1, chapterIndex + 1)
         var pages: [CurlPage] = []
@@ -787,7 +784,8 @@ struct ReaderView: View {
                     ci, textWidth: textWidth,
                     usableHeight: doublePageActive
                         ? usableHeight * 2 : usableHeight,
-                    spacing: Double(spacing), maxChars: maxChars)
+                    spacing: Double(spacing),
+                    lineHeight: Double(lineHeight))
                 curlChapterCache[ci] = chapterPages
                 pages.append(contentsOf: chapterPages)
             }
@@ -800,47 +798,120 @@ struct ReaderView: View {
         curlVersion = curlKey
     }
 
-    /// 单章分页：标题/图片真测高（D-69），长段切块带序号
+    /// 单章分页（D-77 跨页拆段填满）：标题/图片真测高
+    /// （D-69）；段落不再整段装箱——下一段高于本页剩余高
+    /// 时按剩余高拆前缀填满本页、余下续下页（续块不缩进、
+    /// 不加段距），页底空白至多一行。旧整段装箱+仅超整页
+    /// 长段切块，页底常留大片空白（0.10.2 真机实证）。
     private func paginateChapter(_ ci: Int, textWidth: CGFloat,
                                  usableHeight: Double,
                                  spacing: Double,
-                                 maxChars: Int) -> [CurlPage] {
+                                 lineHeight: Double) -> [CurlPage] {
         let ch = chapters[ci]
-        var items: [CurlPageItem] = []
-        var heights: [Double] = []
+        var pages: [[CurlPageItem]] = [[]]
+        var used = 0.0
+        func newPage() {
+            pages.append([])
+            used = 0
+        }
+        /// 整项入页：装不下且本页非空先换页；单项超整页
+        /// 独占一页（图片/标题）
+        func addWhole(_ item: CurlPageItem, height: Double) {
+            let gap = pages[pages.count - 1].isEmpty
+                ? 0 : item.spacingBefore
+            if !pages[pages.count - 1].isEmpty,
+               used + gap + height > usableHeight {
+                newPage()
+                pages[pages.count - 1].append(item)
+                used = height
+            } else {
+                pages[pages.count - 1].append(item)
+                used += gap + height
+            }
+        }
+        var afterTitle = false
         if settings.showChapterTitle {
-            items.append(CurlPageItem(
+            addWhole(CurlPageItem(
                 chapterIndex: ci, paragraphIndex: -1,
-                text: display(ch.title), isChapterTitle: true))
-            heights.append(Double(measureTitleHeight(
-                display(ch.title), width: textWidth))
-                + settings.titleTopMargin + settings.titleBodySpacing)
+                text: display(ch.title), isChapterTitle: true),
+                height: Double(measureTitleHeight(
+                    display(ch.title), width: textWidth))
+                    + settings.titleTopMargin
+                    + settings.titleBodySpacing)
+            afterTitle = true
         }
         let hideSet = skipInfo(ch).hide
         for (pi, paragraph) in ch.paragraphs.enumerated() {
             for image in inlineImages(ch, before: pi) {
-                items.append(CurlPageItem(
+                addWhole(CurlPageItem(
                     chapterIndex: ci, paragraphIndex: pi, text: "",
-                    imageFileName: image.fileName))
-                heights.append(measureImageHeight(
-                    image, textWidth: textWidth))
+                    imageFileName: image.fileName,
+                    spacingBefore: afterTitle ? 0 : spacing),
+                    height: measureImageHeight(
+                        image, textWidth: textWidth))
+                afterTitle = false
             }
             // 阅读隐藏段不进卷页（D-73）
             if hideSet.contains(pi) { continue }
-            for (chunkIndex, chunk) in PagePaginator.splitLongText(
-                display(paragraph), maxChars: maxChars).enumerated() {
-                items.append(CurlPageItem(
-                    chapterIndex: ci, paragraphIndex: pi, text: chunk,
-                    chunkIndex: chunkIndex))
-                heights.append(Double(measureHeight(
-                    chunk, width: textWidth,
-                    indent: chunkIndex == 0)))
+            var rest = display(paragraph)
+            var chunkIndex = 0
+            while !rest.isEmpty {
+                let indent = chunkIndex == 0
+                let spacingBefore = chunkIndex == 0
+                    ? (afterTitle ? 0 : spacing) : 0
+                let height = Double(measureHeight(
+                    rest, width: textWidth, indent: indent))
+                let gap = pages[pages.count - 1].isEmpty
+                    ? 0 : spacingBefore
+                let remaining = usableHeight - used - gap
+                if height <= remaining {
+                    pages[pages.count - 1].append(CurlPageItem(
+                        chapterIndex: ci, paragraphIndex: pi,
+                        text: rest, chunkIndex: chunkIndex,
+                        spacingBefore: spacingBefore))
+                    used += gap + height
+                    rest = ""
+                } else if remaining < lineHeight * 1.5,
+                          !pages[pages.count - 1].isEmpty {
+                    // 剩余不足两行：整段下页，不拆孤行
+                    newPage()
+                } else {
+                    let count = PagePaginator.prefixFittingCount(
+                        rest, maxHeight: remaining) {
+                        Double(self.measureHeight(
+                            $0, width: textWidth, indent: indent))
+                    }
+                    if count <= 0 {
+                        if pages[pages.count - 1].isEmpty {
+                            // 空页仍装不下（异常高行）：整段
+                            // 独占，宁溢出不死循环
+                            pages[pages.count - 1].append(
+                                CurlPageItem(
+                                    chapterIndex: ci,
+                                    paragraphIndex: pi, text: rest,
+                                    chunkIndex: chunkIndex,
+                                    spacingBefore: spacingBefore))
+                            used = usableHeight
+                            rest = ""
+                        } else {
+                            newPage()
+                        }
+                    } else {
+                        let chunk = String(rest.prefix(count))
+                        pages[pages.count - 1].append(CurlPageItem(
+                            chapterIndex: ci, paragraphIndex: pi,
+                            text: chunk, chunkIndex: chunkIndex,
+                            spacingBefore: spacingBefore))
+                        rest = String(rest.dropFirst(count))
+                        chunkIndex += 1
+                        newPage()
+                    }
+                }
             }
+            afterTitle = false
         }
-        return PagePaginator.pack(heights: heights,
-                                  pageHeight: usableHeight,
-                                  spacing: spacing).map {
-            CurlPage(chapterIndex: ci, items: Array(items[$0]))
+        return pages.filter { !$0.isEmpty }.map {
+            CurlPage(chapterIndex: ci, items: $0)
         }
     }
 
@@ -936,10 +1007,11 @@ struct ReaderView: View {
             chapters.indices.contains($0.chapterIndex)
                 ? skipInfo(chapters[$0.chapterIndex]).skip : nil
         } ?? []
-        return VStack(alignment: .leading,
-               spacing: settings.paragraphSpacing
-                   + (settings.paragraphBlankLine ? settings.fontSize : 0)) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+        // 段距逐项（D-77）：新段加段距、跨页续块不加，
+        // 与分页测高同口径；页首项不加
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
+                Group {
                 if item.isChapterTitle {
                     Text(item.text).font(.title3.bold())
                         .foregroundStyle(displaySettings.effectiveText)
@@ -966,6 +1038,8 @@ struct ReaderView: View {
                             paragraphMenu(index: item.paragraphIndex)
                         }
                 }
+                }
+                .padding(.top, offset == 0 ? 0 : item.spacingBefore)
             }
             Spacer(minLength: 0)
         }
@@ -2063,8 +2137,8 @@ struct ReaderView: View {
     /// 面板高：未拖过用屏高 45%，拖过用记住的高度；
     /// 夹在 120（拖拽收起判定下限）到屏高 85% 之间
     private var aaPanelHeightResolved: CGFloat {
-        let base = aaPanelHeight > 0 ? aaPanelHeight : viewHeight * 0.45
-        return min(max(base, 120), max(viewHeight * 0.85, 240))
+        ReaderLayoutPolicy.aaPanelHeight(stored: aaPanelHeight,
+                                         viewHeight: viewHeight)
     }
 
     /// 底部悬浮卡片：主题配色半透明底、圆角阴影，内部 Aa 表单
@@ -2092,6 +2166,7 @@ struct ReaderView: View {
                                  ? .dark : .light)
         }
         .frame(height: aaPanelHeightResolved)
+        .animation(nil, value: aaPanelHeightResolved)
         .background(displaySettings.effectiveBackground.opacity(0.97))
         .clipShape(UnevenRoundedRectangle(
             topLeadingRadius: 20, bottomLeadingRadius: 20,
@@ -2136,15 +2211,25 @@ struct ReaderView: View {
                 if aaDragStartHeight == nil {
                     aaDragStartHeight = aaPanelHeightResolved
                 }
-                aaPanelHeight = (aaDragStartHeight ?? aaPanelHeightResolved)
-                    - value.translation.height
+                // 逐帧直达不动画（D-77）：高度带 spring 时
+                // Form 行布局追赶帧高，拖拽中行重叠残影错位
+                var transaction = Transaction()
+                transaction.animation = nil
+                withTransaction(transaction) {
+                    aaPanelHeight = (aaDragStartHeight
+                                     ?? aaPanelHeightResolved)
+                        - value.translation.height
+                }
             }
             .onEnded { value in
                 aaDragStartHeight = nil
                 if aaPanelHeight < 180 || value.predictedEndTranslation.height > 180 {
                     closeAaPanel()
                 } else {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    // 钳制回合法高同样不动画，与拖拽同口径
+                    var transaction = Transaction()
+                    transaction.animation = nil
+                    withTransaction(transaction) {
                         aaPanelHeight = aaPanelHeightResolved
                     }
                 }

@@ -18,6 +18,10 @@ struct CurlPageItem: Equatable {
     /// 长段切块序号（D-69 审计）：同段多块跨页时锚点靠
     /// 段+块定位，只认段会把第 2 块页回跳到第 1 块页
     var chunkIndex: Int = 0
+    /// 本项上方段间距（D-77）：新段=段间距，跨页续块=0
+    /// （段中续排不加段距），标题后首段=0（标题高已含
+    /// 正文距）；页首项渲染时不加
+    var spacingBefore: Double = 0
 }
 
 struct CurlPage: Equatable {
@@ -101,6 +105,29 @@ enum PagePaginator {
             return min(textWidth * 0.6, maxHeight)
         }
         return min(textWidth * pixelHeight / pixelWidth, maxHeight)
+    }
+
+    /// 跨页拆段（D-77）：给定剩余高，二分找能装下的最长
+    /// 前缀字数（measure 单调不减：字越多测高不越小）。
+    /// 整段装箱时下一段高于剩余空间就整段挪页、页底大片
+    /// 空白（0.10.2 真机实证）；拆段填满剩余空间，页底
+    /// 空白至多一行。装不下任何字回 0，调用方换页重试。
+    static func prefixFittingCount(
+        _ text: String, maxHeight: Double,
+        measure: (String) -> Double) -> Int {
+        guard maxHeight > 0, !text.isEmpty else { return 0 }
+        if measure(text) <= maxHeight { return text.count }
+        var lo = 0
+        var hi = text.count
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if measure(String(text.prefix(mid))) <= maxHeight {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return lo
     }
 
     /// 长段按字数切块（每块测高后不超页高的调用方保证：
