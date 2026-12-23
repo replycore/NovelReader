@@ -53,7 +53,7 @@ chapter.isEmpty ? "" : bookTitle)
 case.currentSentence:
 let text = sentence.trimmingCharacters(
 in:.whitespacesAndNewlines)
-let subtitle = [bookTitle, chapter]
+let subtitle = [book, chapter]
 .filter {!$0.isEmpty}.joined(separator: " · ")
 return (text.isEmpty ? bookTitle : text, subtitle)
 }
