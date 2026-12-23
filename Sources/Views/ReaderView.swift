@@ -826,7 +826,7 @@ struct ReaderView: View {
             : max(viewWidth - settings.horizontalMargin * 2, 100)
         let spacing = settings.paragraphSpacing
             + (settings.paragraphBlankLine ? settings.fontSize : 0)
-        let lineHeight = settings.fontSize + settings.lineSpacing
+        let lineHeight = bodyLinePitch
         // 安全边距防裁字（D-69）：装箱只用可用高
         let usableHeight = PagePaginator.usableHeight(
             pageHeight: Double(pageHeight),
@@ -984,7 +984,7 @@ struct ReaderView: View {
         let rect = (text as NSString).boundingRect(
             with: CGSize(width: width,
                          height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            options: [.usesLineFragmentOrigin],
             attributes: [.font: font], context: nil)
         return ceil(rect.height) + 2
     }
@@ -1039,12 +1039,26 @@ struct ReaderView: View {
         }
     }
 
-    /// 测高与 paragraphText 渲染同口径（对齐/缩进/字距）；
-    /// 长段后续切块不缩进（段中续排，D-69）
+    /// 正文显式行高（D-79）：渲染与测高共用，见
+    /// PagePaginator.linePitch
+    private var bodyLinePitch: Double {
+        let font = uiFont()
+        return PagePaginator.linePitch(
+            ascender: Double(font.ascender),
+            descender: Double(font.descender),
+            lineSpacing: settings.lineSpacing)
+    }
+
+    /// 测高与 paragraphText 渲染同口径（对齐/缩进/字距/
+    /// 行高）；长段后续切块不缩进（段中续排，D-69）。
+    /// 不带 .usesFontLeading（D-79）：SwiftUI Text 自然
+    /// 行高不含字体 leading，带上每行多算楷体约
+    /// 0.35em，页底空四分之一
     private func measureHeight(_ text: String, width: CGFloat,
                                indent: Bool = true) -> CGFloat {
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = settings.lineSpacing
+        style.minimumLineHeight = CGFloat(bodyLinePitch)
+        style.maximumLineHeight = CGFloat(bodyLinePitch)
         style.alignment = settings.alignment == .justified
             ? .justified : .left
         style.firstLineHeadIndent = indent
@@ -1055,7 +1069,7 @@ struct ReaderView: View {
         if settings.letterSpacing != 0 { attrs[.kern] = settings.letterSpacing }
         let rect = (text as NSString).boundingRect(
             with: CGSize(width: width, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            options: [.usesLineFragmentOrigin],
             attributes: attrs, context: nil)
         return ceil(rect.height) + 2
     }
@@ -1962,7 +1976,10 @@ struct ReaderView: View {
                 range: full)
         }
         let style = NSMutableParagraphStyle()
-        style.lineSpacing = settings.lineSpacing
+        // 显式行高含行距（D-79），与测高同口径；
+        // 不再另设 lineSpacing 防双算
+        style.minimumLineHeight = CGFloat(bodyLinePitch)
+        style.maximumLineHeight = CGFloat(bodyLinePitch)
         style.alignment = settings.alignment == .justified ? .justified : .left
         style.firstLineHeadIndent = indent
             ? CGFloat(settings.firstLineIndent) * CGFloat(settings.fontSize) : 0

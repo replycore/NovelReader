@@ -87,12 +87,25 @@ enum PagePaginator {
         }
     }
 
-    /// 装箱可用高（D-69 安全边距防裁字）：测高 boundingRect
-    /// 与 SwiftUI Text 真排版有差（两端对齐/字距/字体回退），
-    /// 预留 max(12, 0.6 行高)，宁页底留白不溢出裁末行
+    /// 正文行距（D-79）：渲染与测高共用显式行高 =
+    /// ceil(ascender − descender) + lineSpacing，段落样式
+    /// min/max 锁定。SwiftUI Text 自然行高只算 ascent+
+    /// descent 不含字体 leading；旧测高 boundingRect 带
+    /// .usesFontLeading 把楷体约 0.35em/行 leading 算进
+    /// 每行，19 行多算约 130pt，页底空四分之一
+    /// （0.10.3 真机截图反推：字号 19/行距 8 渲染行距
+    /// 27，测高每行约 33.7）。
+    static func linePitch(ascender: Double, descender: Double,
+                          lineSpacing: Double) -> Double {
+        ceil(ascender - descender) + lineSpacing
+    }
+
+    /// 装箱可用高：D-79 测高与渲染同行高后只留 6pt
+    /// 余量防末行贴边，页底空白至多一行（旧 max(12,
+    /// 0.6 行高) 是为测高偏差留的，偏差已根除）
     static func usableHeight(pageHeight: Double,
                              lineHeight: Double) -> Double {
-        max(pageHeight - max(12, lineHeight * 0.6), 100)
+        max(pageHeight - 6, 100)
     }
 
     /// 内嵌图装箱高（D-69 图片测高）：按像素宽高比算

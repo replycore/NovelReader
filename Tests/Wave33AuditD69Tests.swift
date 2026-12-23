@@ -52,11 +52,11 @@ final class Wave33AuditD69Tests: XCTestCase {
     }
 
     func testUsableHeightSafetyMargin() {
-        // 预留 max(12, 0.6 行高)，下限 100
+        // D-79：测高同口径后只留 6，下限 100
         XCTAssertEqual(PagePaginator.usableHeight(
-            pageHeight: 600, lineHeight: 30), 582)
+            pageHeight: 600, lineHeight: 30), 594)
         XCTAssertEqual(PagePaginator.usableHeight(
-            pageHeight: 600, lineHeight: 10), 588)
+            pageHeight: 600, lineHeight: 10), 594)
         XCTAssertEqual(PagePaginator.usableHeight(
             pageHeight: 90, lineHeight: 30), 100)
     }
