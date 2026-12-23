@@ -14,7 +14,8 @@ final class Wave44RenderMeasureTests: XCTestCase {
         // 竖屏不封顶、横屏封顶滚动
         XCTAssertEqual(ReaderLayoutPolicy.ballPanelHeight(
             contentHeight: 298, viewHeight: 863), 298)
-        XCTAssertLessThan(ReaderLayoutPolicy.ballPanelHeight(
-            contentHeight: 298, viewHeight: 390), 298)
+        // 横屏 350：可用高 350-16-52-8-8=266 封顶滚动
+        XCTAssertEqual(ReaderLayoutPolicy.ballPanelHeight(
+            contentHeight: 298, viewHeight: 350), 266)
     }
 }
