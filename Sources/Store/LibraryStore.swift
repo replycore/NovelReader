@@ -187,6 +187,17 @@ final class LibraryStore: ObservableObject {
         TTSAudioCache.prune(days: ttsSettings.audioCacheDays,
                             maxMB: ttsSettings.audioCacheMaxMB)
         registerCustomFonts()
+        // 可下载内置字体启动预激活（D-87）：全局/每书/
+        // 预设引用的宋楷圆面在首帧前发起 CoreText match，
+        // 打开书时已激活，不再首帧回退系统字体闪变；
+        // 已可用面 ensureDownloaded 直接返回零开销。
+        for name in FontFirstFramePolicy.referencedDownloadNames(
+            settingsList: [settingsResolver.global]
+                + Array(settingsResolver.perBook.values)
+                + readerPresets.map(\.settings)) {
+            FontDownloadManager.shared.ensureDownloaded(
+                postScriptName: name)
+        }
     }
 
     /// 清单/缓存来源文件名单组件校验（审计 B H-2）：拒路径

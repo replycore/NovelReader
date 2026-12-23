@@ -170,6 +170,40 @@ enum FontWeightNotice {
     }
 }
 
+/// 字体预激活与首帧门控（D-87）：宋/楷/圆是可下载
+/// 字体，新进程里即使已下载，首帧 UIFont(name:) 也
+/// 可能为 nil，要经 CoreText match 激活后才可取；
+/// 旧实现只在正文渲染 uiFont() 时异步触发下载，
+/// 首帧回退系统字体、激活后换真字体 = 首次打开闪变。
+/// 修：启动即预激活全部引用字体；阅读页字体未就绪
+/// 且未失败/超时时门控正文（主题底+准备提示），
+/// 不先画回退字体。失败/超时是终态，放行回退渲染
+/// 并由 Aa 面板明示，不无限遮挡。
+enum FontFirstFramePolicy {
+    /// 全部设置引用到的可下载字体面（去重保序）：
+    /// 自定义导入字体走沙盒注册（启动同步），不入列；
+    /// 黑体系统字体不入列。
+    static func referencedDownloadNames(
+        settingsList: [ReaderSettings]) -> [String] {
+        var seen = Set<String>()
+        var names: [String] = []
+        for settings in settingsList where settings.customFontName == nil {
+            guard let name = settings.font.postScriptName(
+                weight: settings.fontWeight),
+                  seen.insert(name).inserted else { continue }
+            names.append(name)
+        }
+        return names
+    }
+
+    /// 首帧是否门控正文：有待激活字体且未到失败/
+    /// 超时终态才门控。
+    static func shouldGate(hasPendingFont: Bool,
+                           isFailedOrTimedOut: Bool) -> Bool {
+        hasPendingFont && !isFailedOrTimedOut
+    }
+}
+
 enum ReaderFontResolver {
     /// 正文 UIFont：自定义导入字体优先，其次内置字体对应字重面；
     /// 未下载完成前暂回退系统字体（Aa 面板同时明示下载状态，

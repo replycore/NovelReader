@@ -227,10 +227,38 @@ struct ReaderView: View {
                 widgetTitleLayer
                     .zIndex(2)
                 menuBarsLayer
+                fontGateLayer
                 brightnessLayer
                 aaLayer
                 floatingBallLayer
             }
+    }
+
+    /// 字体首帧门控（D-87）：可下载字体未激活时不先画
+    /// 回退系统字体（闪变根源），主题底盖住正文出准备
+    /// 提示；激活完成状态变化自动撤门控首帧即真字体。
+    /// 失败/超时终态放行回退（Aa 明示）；Aa 打开时不
+    /// 门控，面板内预览与下载状态照常可见。
+    @ViewBuilder
+    private var fontGateLayer: some View {
+        if !showAa, let pending = ReaderFontResolver
+            .pendingDownloadName(settings: settings),
+           FontFirstFramePolicy.shouldGate(
+               hasPendingFont: true,
+               isFailedOrTimedOut: fontDownloads.state(for: pending)
+                   == .failed
+                   || fontDownloads.state(for: pending) == .timedOut) {
+            ZStack {
+                displaySettings.effectiveBackground
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在准备字体…")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .ignoresSafeArea()
+            .zIndex(1.5)
+        }
     }
 
     @ViewBuilder
@@ -321,6 +349,13 @@ struct ReaderView: View {
     private func readerLifecycleModifiers<Content: View>(_ content: Content) -> some View {
         content
             .onAppear {
+                // 字体激活在出现时触发（D-87），不在正文
+                // 渲染里异步触发——那正是首帧闪变时序
+                if let pending = ReaderFontResolver
+                    .pendingDownloadName(settings: settings) {
+                    fontDownloads.ensureDownloaded(
+                        postScriptName: pending)
+                }
                 UIDevice.current.isBatteryMonitoringEnabled = true
                 readingAccumulator.interact(at: Date())
                 if chapters.isEmpty, !isLoadingChapters {
@@ -2016,15 +2051,10 @@ struct ReaderView: View {
     }
 
     private func uiFont() -> UIFont {
-        // 宋/楷/圆为可下载字体（D-41）：未下载时触发按需下载，
-        // 下载完成 fontDownloads 状态变化触发重渲染换真字体；
-        // 下载中暂回退系统字体，Aa 面板明示状态不冒充
-        if let pending = ReaderFontResolver.pendingDownloadName(settings: settings) {
-            Task { @MainActor in
-                FontDownloadManager.shared.ensureDownloaded(postScriptName: pending)
-            }
-        }
-        return ReaderFontResolver.uiFont(settings: settings)
+        // 纯取字体无副作用（D-87）：激活由启动预激活+
+        // 阅读页 onAppear 触发，未就绪时 fontGateLayer
+        // 门控正文，不画回退字体再闪变
+        ReaderFontResolver.uiFont(settings: settings)
     }
 
     private func display(_ text: String) -> String {
