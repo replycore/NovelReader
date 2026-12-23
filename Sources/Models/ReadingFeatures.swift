@@ -560,8 +560,29 @@ enum AutoReadOnLaunchPolicy {
             chapterIndex: min(max(book.currentChapter, 0),
                               max(book.totalChapters - 1, 0)),
             chapterTitle: "", sentenceIndex: 0,
-            paragraphIndex: nil, sentenceExcerpt: "",
+            paragraphIndex: max(book.currentParagraph, 0),
+            sentenceExcerpt: "",
             updatedAt: book.lastReadAt ?? Date())
+    }
+}
+
+/// 阅读位置锚点（D-96）：章+段+切块持久化在 Book，
+/// 打开书籍定位到上次位置。保存取段口径与恢复夹取
+/// 纯逻辑可单测；视图层只负责何时保存/恢复。
+enum ReadingPositionPolicy {
+    /// 保存的段：滚动模式取可见首段（实际读到处），
+    /// 其余模式取导航锚点（当前页首段）
+    static func paragraphToSave(isScroll: Bool,
+                                visibleMin: Int?,
+                                anchor: Int) -> Int {
+        max(isScroll ? (visibleMin ?? anchor) : anchor, 0)
+    }
+    /// 恢复夹取：书变短/旧数据越界时落到末段，
+    /// 空章落 0，不定位到不存在的段
+    static func clampedParagraph(saved: Int,
+                                 paragraphCount: Int) -> Int {
+        guard paragraphCount > 0 else { return 0 }
+        return min(max(saved, 0), paragraphCount - 1)
     }
 }
 

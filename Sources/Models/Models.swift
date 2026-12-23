@@ -23,6 +23,12 @@ struct Book: Identifiable, Codable, Hashable {
     var lastReadAt: Date?
     var totalChapters: Int
     var currentChapter: Int = 0
+    /// 当前章内阅读锚点段下标（D-96）：打开书籍定位到
+    /// 上次读到的段，不再只记章回章首；旧数据缺省 0
+    var currentParagraph: Int = 0
+    /// 卷页长段切块下标（D-96）：与 currentParagraph
+    /// 一起定位到上次那一页，滚动/点按模式恒 0
+    var currentParagraphChunk: Int = 0
     /// 全书进度 0...1（按章节估算）
     var progress: Double = 0
     /// 封面色种子（无封面图时生成色块封面）
@@ -42,14 +48,19 @@ struct Book: Identifiable, Codable, Hashable {
 
     init(id: UUID = UUID(), title: String, author: String, format: String,
          fileName: String, addedAt: Date = Date(), lastReadAt: Date? = nil,
-         totalChapters: Int, currentChapter: Int = 0, progress: Double = 0,
+         totalChapters: Int, currentChapter: Int = 0,
+         currentParagraph: Int = 0, currentParagraphChunk: Int = 0,
+         progress: Double = 0,
          coverSeed: Int = Int.random(in: 0..<6), readingSeconds: Double = 0,
          totalCharacters: Int = 0, readCharacters: Int = 0,
          groupID: UUID? = nil, customCoverFileName: String? = nil) {
         self.id = id; self.title = title; self.author = author
         self.format = format; self.fileName = fileName; self.addedAt = addedAt
         self.lastReadAt = lastReadAt; self.totalChapters = totalChapters
-        self.currentChapter = currentChapter; self.progress = progress
+        self.currentChapter = currentChapter
+        self.currentParagraph = currentParagraph
+        self.currentParagraphChunk = currentParagraphChunk
+        self.progress = progress
         self.coverSeed = coverSeed; self.readingSeconds = readingSeconds
         self.totalCharacters = totalCharacters
         self.readCharacters = readCharacters
@@ -59,7 +70,8 @@ struct Book: Identifiable, Codable, Hashable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, author, format, fileName, addedAt, lastReadAt
-        case totalChapters, currentChapter, progress, coverSeed
+        case totalChapters, currentChapter, currentParagraph
+        case currentParagraphChunk, progress, coverSeed
         case readingSeconds, totalCharacters, readCharacters
         case groupID, customCoverFileName
     }
@@ -75,6 +87,10 @@ struct Book: Identifiable, Codable, Hashable {
         lastReadAt = try c.decodeIfPresent(Date.self, forKey: .lastReadAt)
         totalChapters = try c.decode(Int.self, forKey: .totalChapters)
         currentChapter = try c.decodeIfPresent(Int.self, forKey: .currentChapter) ?? 0
+        currentParagraph = try c.decodeIfPresent(
+            Int.self, forKey: .currentParagraph) ?? 0
+        currentParagraphChunk = try c.decodeIfPresent(
+            Int.self, forKey: .currentParagraphChunk) ?? 0
         progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
         coverSeed = try c.decodeIfPresent(Int.self, forKey: .coverSeed) ?? 0
         readingSeconds = try c.decodeIfPresent(Double.self, forKey: .readingSeconds) ?? 0
@@ -92,6 +108,9 @@ struct Book: Identifiable, Codable, Hashable {
         try c.encodeIfPresent(lastReadAt, forKey: .lastReadAt)
         try c.encode(totalChapters, forKey: .totalChapters)
         try c.encode(currentChapter, forKey: .currentChapter)
+        try c.encode(currentParagraph, forKey: .currentParagraph)
+        try c.encode(currentParagraphChunk,
+                     forKey: .currentParagraphChunk)
         try c.encode(progress, forKey: .progress)
         try c.encode(coverSeed, forKey: .coverSeed)
         try c.encode(readingSeconds, forKey: .readingSeconds)

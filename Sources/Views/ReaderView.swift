@@ -77,6 +77,11 @@ struct ReaderView: View {
     @State private var searchHighlightTerms: [String] = []
     @State private var zoomImageName: String?
     @State private var pendingAnchor: Int?
+    /// 阅读位置节流保存（D-96）：滚动可见段变化频繁，
+    /// 2 秒内只落盘一次，离页再无条件落盘。初值取
+    /// 打开时刻：恢复定位滚动未落定前可见段是章首
+    /// 一带，节流挡住它覆盖真位置
+    @State private var lastPositionSaveAt = Date()
     @State private var continuousToken = 0
     @State private var continuousTask: Task<Void, Never>?
     @State private var readingAccumulator = ReadingTimeAccumulator()
@@ -159,8 +164,18 @@ struct ReaderView: View {
         _chapterIndex = State(initialValue: searchJump?.chapterIndex
                               ?? resumeEntry?.chapterIndex
                               ?? book.currentChapter)
+        // 打开定位上次位置（D-96）：搜索跳转优先，
+        // 其次持久化的段锚点；听书续播在章节就绪后
+        // 再覆盖（afterChaptersLoaded）
         _anchorParagraph = State(
-            initialValue: searchJump?.paragraphIndex ?? 0)
+            initialValue: searchJump?.paragraphIndex
+                ?? max(book.currentParagraph, 0))
+        _curlAnchorPara = State(
+            initialValue: searchJump?.paragraphIndex
+                ?? max(book.currentParagraph, 0))
+        _curlAnchorChunk = State(
+            initialValue: searchJump == nil
+                ? max(book.currentParagraphChunk, 0) : 0)
         _searchHighlightTerms = State(initialValue: searchJump.map {
             BookSearch.queryVariants($0.query)
         } ?? [])
@@ -388,6 +403,26 @@ struct ReaderView: View {
                         if let searchJump {
                             pendingAnchor = searchJump.paragraphIndex
                             anchorParagraph = searchJump.paragraphIndex
+                        } else if resumeEntry == nil {
+                            // 恢复上次位置（D-96）：段锚点夹取
+                            // 到本章范围，pending 防下面
+                            // chapterIndex 变更把锚点清零
+                            // （章号被夹取改动时 onChange 触发）
+                            let targetChapter = min(
+                                max(book.currentChapter, 0),
+                                max(chapters.count - 1, 0))
+                            let count = chapters.indices
+                                .contains(targetChapter)
+                                ? chapters[targetChapter]
+                                    .paragraphs.count : 0
+                            anchorParagraph = ReadingPositionPolicy
+                                .clampedParagraph(
+                                    saved: anchorParagraph,
+                                    paragraphCount: count)
+                            curlAnchorPara = anchorParagraph
+                            pendingAnchor = anchorParagraph
+                            pendingCurlPara = curlAnchorPara
+                            pendingCurlChunk = curlAnchorChunk
                         }
                         chapterIndex = min(
                             max(searchJump?.chapterIndex
@@ -420,6 +455,8 @@ struct ReaderView: View {
     private func readerTeardownModifiers<Content: View>(_ content: Content) -> some View {
         content
             .onDisappear {
+                // 离页落盘阅读位置（D-96），下次打开定位
+                saveReadingPosition()
                 // 离开阅读页：落盘计时、作废跨章等待（朗读本身不停，
                 // 但无阅读页同步翻章时不自动跨章，见 D-46）；
                 // 预加载任务与缓存一并释放（切书不留，D-52）
@@ -532,7 +569,7 @@ struct ReaderView: View {
                 pendingCurlPara = nil
                 pendingCurlChunk = nil
                 readingAccumulator.interact(at: Date())
-                store.updateProgress(bookID: book.id, chapter: newValue)
+                saveReadingPosition()
                 sliderValue = chapters.count > 1 ? Double(newValue) / Double(chapters.count - 1) : 0
                 updateCharacterStats()
                 // 预加载缓存只留当前+相邻章（D-52 有界）
@@ -554,6 +591,7 @@ struct ReaderView: View {
                 }
             }
             .onChange(of: anchorParagraph) { _, newAnchor in
+                saveReadingPosition()
                 readingAccumulator.interact(at: Date())
                 updateCharacterStats()
                 checkChapterPreload()
@@ -587,6 +625,7 @@ struct ReaderView: View {
             }
             .onChange(of: visibleParagraphs) { _, _ in
                 if settings.pageTurnMode == .scroll {
+                    saveReadingPosition(throttled: true)
                     readingAccumulator.interact(at: Date())
                     updateCharacterStats()
                     checkChapterPreload()
@@ -680,6 +719,28 @@ struct ReaderView: View {
                 set: { if !$0 { zoomImageName = nil } })) {
                 if let zoomImageName { zoomSheet(fileName: zoomImageName).appAppearance() }
             }
+    }
+
+    /// 阅读位置落盘（D-96）：章+段+切块。章节未就绪
+    /// 不保存，防打开瞬间用未恢复的锚点覆盖真位置
+    private func saveReadingPosition(throttled: Bool = false) {
+        guard chapters.indices.contains(chapterIndex) else { return }
+        if throttled,
+           Date().timeIntervalSince(lastPositionSaveAt) < 2 {
+            return
+        }
+        lastPositionSaveAt = Date()
+        let paragraph = ReadingPositionPolicy.paragraphToSave(
+            isScroll: settings.pageTurnMode == .scroll,
+            visibleMin: visibleParagraphs.min(),
+            anchor: anchorParagraph)
+        store.updateProgress(
+            bookID: book.id, chapter: chapterIndex,
+            paragraph: ReadingPositionPolicy.clampedParagraph(
+                saved: paragraph,
+                paragraphCount: chapters[chapterIndex]
+                    .paragraphs.count),
+            chunk: curlAnchorChunk)
     }
 
     /// 章节就绪后（首次后台加载或重进页面）：统计/续播/预加载
@@ -1252,6 +1313,9 @@ struct ReaderView: View {
                     curlAnchorPara = page.items.first?.paragraphIndex
                         ?? curlAnchorPara
                     curlAnchorChunk = page.items.first?.chunkIndex ?? 0
+                    // 同段切块翻页锚点段不变、onChange 不
+                    // 触发，切块位置在此落盘（D-96）
+                    saveReadingPosition()
                 }
             },
             onCenterTap: {

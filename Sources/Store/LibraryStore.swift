@@ -651,9 +651,14 @@ final class LibraryStore: ObservableObject {
         return []
     }
 
-    func updateProgress(bookID: UUID, chapter: Int) {
+    /// 阅读位置落盘（D-96）：章+段+切块一起记，
+    /// 打开书籍定位到上次读到的位置
+    func updateProgress(bookID: UUID, chapter: Int,
+                        paragraph: Int = 0, chunk: Int = 0) {
         guard let i = books.firstIndex(where: { $0.id == bookID }) else { return }
         books[i].currentChapter = chapter
+        books[i].currentParagraph = max(paragraph, 0)
+        books[i].currentParagraphChunk = max(chunk, 0)
         books[i].lastReadAt = Date()
         let total = max(books[i].totalChapters, 1)
         books[i].progress = Double(chapter + 1) / Double(total)
