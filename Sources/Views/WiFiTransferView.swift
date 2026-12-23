@@ -15,7 +15,7 @@ struct WiFiTransferView: View {
                     Toggle("WiFi 传书服务", isOn: Binding(
                         get: { server.isRunning || server.isStarting },
                         set: { $0 ? server.start() : server.stop() }))
-                    Text("开启后，同一 WiFi 下的电脑/手机浏览器打开下面地址即可上传书籍到书架。服务无鉴权，仅限可信局域网使用；离开本页自动关闭。")
+                    Text("开启后，同一 WiFi 下的电脑/手机浏览器打开下面地址即可上传书籍，并管理书架（下载原书、改书名/作者、删除）。服务无鉴权，局域网内任何设备都能操作，仅限可信局域网使用；离开本页自动关闭。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 if server.isRunning || server.isStarting {
@@ -34,7 +34,7 @@ struct WiFiTransferView: View {
                                     Spacer()
                                 }
                             }
-                            Text("浏览器输入地址或扫码打开上传页，可多选文件。")
+                            Text("浏览器输入地址或扫码打开传书页：可多选上传，下方书架可下载/改名/删除。")
                                 .font(.caption2).foregroundStyle(.secondary)
                         } else {
                             Text("取不到局域网地址，请确认已连接 WiFi 后重开服务。")
@@ -68,6 +68,64 @@ struct WiFiTransferView: View {
                 server.onUpload = { [store] filename, data in
                     await Self.importUploaded(
                         filename: filename, data: data, store: store)
+                }
+                // 书架管理（D-86）：全部按书架 UUID 查书，
+                // 文件路径只由 bookDir + 净化基名拼，不吃
+                // 浏览器传来的任何路径
+                server.onListBooks = { [store] in
+                    store.books.map { book in
+                        WiFiBookEntry(
+                            id: book.id, title: book.title,
+                            author: book.author, format: book.format,
+                            sizeBytes: Self.fileSize(
+                                store: store, book: book,
+                                name: book.fileName),
+                            currentChapter: book.currentChapter,
+                            totalChapters: book.totalChapters,
+                            progress: book.progress,
+                            hasCover: book.customCoverFileName != nil)
+                    }
+                }
+                server.onDownload = { [store] id in
+                    guard let book = store.books.first(
+                        where: { $0.id == id }),
+                          let data = Self.fileData(
+                            store: store, book: book,
+                            name: book.fileName) else { return nil }
+                    return (WiFiHTTP.downloadFilename(
+                        title: book.title, format: book.format), data)
+                }
+                server.onCover = { [store] id in
+                    guard let book = store.books.first(
+                        where: { $0.id == id }),
+                          let name = book.customCoverFileName
+                    else { return nil }
+                    return Self.fileData(store: store, book: book,
+                                         name: name)
+                }
+                server.onDelete = { [store] id in
+                    guard let book = store.books.first(
+                        where: { $0.id == id }) else {
+                        return "书籍不存在，可能已被删除。"
+                    }
+                    store.deleteBooks(ids: [id])
+                    return "已删除《\(book.title)》。"
+                }
+                server.onEdit = { [store] id, title, author in
+                    guard let book = store.books.first(
+                        where: { $0.id == id }) else {
+                        return "书籍不存在，可能已被删除。"
+                    }
+                    // 分组保持不变，只改书名/作者（D-58 校验）
+                    let saved = store.updateBookInfo(
+                        bookID: id, title: title, author: author,
+                        groupID: book.groupID)
+                    if saved {
+                        let name = title.trimmingCharacters(
+                            in: .whitespaces)
+                        return "已保存《\(name)》。"
+                    }
+                    return "保存失败：书名不能为空。"
                 }
             }
             .onDisappear { server.stop() }
@@ -103,6 +161,29 @@ struct WiFiTransferView: View {
         }
         return "\(filename)：导入失败，"
             + (errors.first ?? "未知原因")
+    }
+
+    private static func fileURL(store: LibraryStore, book: Book,
+                                name: String) -> URL? {
+        guard let safe = LibraryStore.safeBasename(name) else {
+            return nil
+        }
+        return store.bookDir(book).appendingPathComponent(safe)
+    }
+
+    private static func fileSize(store: LibraryStore, book: Book,
+                                 name: String) -> Int64 {
+        guard let url = fileURL(store: store, book: book, name: name),
+              let size = try? FileManager.default.attributesOfItem(
+                atPath: url.path)[.size] as? NSNumber else { return 0 }
+        return size.int64Value
+    }
+
+    private static func fileData(store: LibraryStore, book: Book,
+                                 name: String) -> Data? {
+        guard let url = fileURL(store: store, book: book, name: name)
+        else { return nil }
+        return try? Data(contentsOf: url)
     }
 
     /// CoreImage 生成二维码（地址文本）。
