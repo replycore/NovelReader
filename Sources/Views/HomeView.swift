@@ -7,6 +7,12 @@ struct HomeView: View {
     @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
     /// 首页听书悬浮球展开态（D-82）
     @State private var homeBallExpanded = false
+    /// 首页快速朗读（D-85）：失败明示/全屏听书/续章
+    @State private var quickListenError: String?
+    @State private var quickListenBookID: UUID?
+    @State private var quickListenToken = 0
+    @State private var quickSleepRemaining: Int?
+    @State private var showQuickFullscreen = false
     @Environment(\.colorScheme) private var colorScheme
 
     // 深色配色（D-41）：底/卡片/chip 按外观双色，文字走语义色，
@@ -164,6 +170,41 @@ struct HomeView: View {
                     Button("好", role: .cancel) {}
                 } message: {
                     Text("今天已阅读 \(Int(store.todayReadingSeconds / 60)) 分钟，达到每日 \(store.dailyGoalMinutes) 分钟目标。")
+                }
+                .alert("朗读", isPresented: Binding(
+                    get: { quickListenError != nil },
+                    set: { if !$0 { quickListenError = nil } })) {
+                    Button("好", role: .cancel) {
+                        quickListenError = nil
+                    }
+                } message: {
+                    Text(quickListenError ?? "")
+                }
+                .onChange(of: ttsPlayer.state) { _, state in
+                    // 首页快速朗读失败明示（无 key/网络/
+                    // 配置），不无声失败（D-81 同口径）；
+                    // 书内朗读失败由阅读页弹窗，不重复
+                    if case .failed(let message) = state,
+                       quickListenBookID != nil,
+                       quickListenBookID == ttsPlayer.currentBookID {
+                        quickListenError = message
+                        quickListenBookID = nil
+                    }
+                }
+                .fullScreenCover(isPresented: $showQuickFullscreen) {
+                    FullscreenListeningView(
+                        bookTitle: ttsPlayer.nowPlayingTitle,
+                        chapterTitle: ttsPlayer.nowPlayingChapter,
+                        onPlay: {
+                            if ttsPlayer.state == .paused {
+                                ttsPlayer.resume()
+                            }
+                        },
+                        onStop: {
+                            ttsPlayer.stopAndClearCallbacks()
+                        })
+                    .environmentObject(store)
+                    .environmentObject(ttsPlayer)
                 }
                 .onAppear { checkGoalAchieved() }
                 .task { await attemptAutoReadOnLaunch() }
@@ -729,9 +770,164 @@ struct HomeView: View {
         }
     }
 
+    // MARK: - 首页快速朗读（D-85）
+
+    private func isCurrentListening(_ book: Book) -> Bool {
+        ttsPlayer.isActive && !ttsPlayer.isPreviewPlayback
+            && ttsPlayer.currentBookID == book.id
+    }
+
+    private func badgeIsPause(_ book: Book) -> Bool {
+        QuickListenPolicy.badgeIsPause(
+            isCurrentBook: isCurrentListening(book),
+            isPlayingOrSynthesizing: ttsPlayer.state == .playing
+                || ttsPlayer.state == .synthesizing)
+    }
+
+    /// 首页直接朗读该书：正在朗读该书则暂停/继续；
+    /// 否则后台加载章节，从听书历史（无则当前进度
+    /// 章首）起播，复用书内句计划/引擎/过滤/规则，
+    /// 首页悬浮球随之出现（D-82），失败弹窗明示
+    private func startQuickListen(_ book: Book) {
+        if isCurrentListening(book) {
+            if ttsPlayer.state == .paused {
+                ttsPlayer.resume()
+            } else {
+                ttsPlayer.pause()
+            }
+            return
+        }
+        quickListenToken += 1
+        let token = quickListenToken
+        quickListenBookID = book.id
+        Task { @MainActor in
+            let chapters = await store.chaptersAsync(for: book)
+            guard token == quickListenToken else { return }
+            guard !chapters.isEmpty else {
+                quickListenError = "《\(book.title)》没有可朗读的章节。"
+                quickListenBookID = nil
+                return
+            }
+            let start = QuickListenPolicy.startPoint(
+                history: store.listeningHistory, bookID: book.id,
+                currentChapter: book.currentChapter,
+                chapterCount: chapters.count)
+            quickSleepRemaining = SleepChapterPolicy
+                .initialRemaining(
+                    sleepChapters: store.ttsSettings.sleepChapters)
+            playQuickChapter(book: book, chapters: chapters,
+                             index: start.chapter,
+                             fromSentence: start.sentence,
+                             isAutoContinue: false)
+            if store.ttsSettings.enterFullscreenOnPlay {
+                showQuickFullscreen = true
+            }
+        }
+    }
+
+    /// 与阅读页 playChapter 同口径：正文替换/按段
+    /// 跳过（简繁+替换显示文本判定）/句计划/历史/
+    /// 跨章连续与按章睡眠，首页起播不进书也续章
+    private func playQuickChapter(book: Book, chapters: [Chapter],
+                                  index: Int, fromSentence: Int,
+                                  isAutoContinue: Bool) {
+        guard chapters.indices.contains(index) else { return }
+        let chapter = chapters[index]
+        let settings = store.effectiveSettings(bookID: book.id)
+        var planChapter = chapter
+        planChapter.title = TextRuleEngine.applyReplacements(
+            chapter.title, rules: store.replacementRules,
+            bookID: book.id)
+        planChapter.paragraphs = chapter.paragraphs.map {
+            TextRuleEngine.applyReplacements(
+                $0, rules: store.replacementRules, bookID: book.id)
+        }
+        let skipped: Set<Int>
+        if store.paragraphSkipRules.contains(
+            where: { $0.applies(to: book.id) }) {
+            skipped = ParagraphSkipEngine.skippedIndices(
+                paragraphs: chapter.paragraphs.map {
+                    TextRuleEngine.applyReplacements(
+                        ChineseConverter.convert(
+                            $0, traditional: settings.traditional),
+                        rules: store.replacementRules,
+                        bookID: book.id)
+                },
+                rules: store.paragraphSkipRules,
+                bookID: book.id).skip
+        } else {
+            skipped = []
+        }
+        let plan = ChapterSentencePlanner.plan(
+            chapter: planChapter, settings: store.ttsSettings,
+            rules: store.filterRules, skippedParagraphs: skipped)
+        guard !plan.sentences.isEmpty else {
+            quickListenError = "《\(book.title)》本章没有可朗读内容。"
+            quickListenBookID = nil
+            return
+        }
+        let startSentence = min(max(fromSentence, 0),
+                                plan.sentences.count - 1)
+        ttsPlayer.play(sentences: plan.sentences, from: startSentence,
+                       settings: store.ttsSettings,
+                       title: book.title, chapterTitle: chapter.title,
+                       pauseOverrides: plan.pauseOverrides,
+                       dialogueFlags: plan.dialogueFlags,
+                       nrsConfig: store.selectedNRSConfig,
+                       pronunciationRules: TextRuleEngine
+                           .applicablePronunciations(
+                               store.pronunciationRules,
+                               bookID: book.id),
+                       resetSleepTimer: !isAutoContinue,
+                       isFinalSleepChapter: quickSleepRemaining == 1,
+                       bookID: book.id, chapterIndex: index)
+        // play() 内清回调，起播后挂跨章续读（同书内）
+        let token = quickListenToken
+        ttsPlayer.onNaturalFinish = {
+            let decision = SleepChapterPolicy.afterChapterFinished(
+                remaining: quickSleepRemaining,
+                continuousEnabled: store.ttsSettings.continuousChapter,
+                hasNext: index + 1 < chapters.count)
+            guard token == quickListenToken,
+                  decision.shouldContinue,
+                  index + 1 < chapters.count else { return }
+            quickSleepRemaining = decision.remaining
+            let pauseMs = ContinuousChapterPolicy.pauseMs(
+                settings: store.ttsSettings)
+            Task { @MainActor in
+                if pauseMs > 0 {
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(pauseMs) * 1_000_000)
+                }
+                guard token == quickListenToken else { return }
+                playQuickChapter(book: book, chapters: chapters,
+                                 index: index + 1, fromSentence: 0,
+                                 isAutoContinue: true)
+            }
+        }
+        store.recordListening(
+            book: book, chapterIndex: index,
+            chapterTitle: chapter.title,
+            sentenceIndex: startSentence,
+            sentenceExcerpt: plan.sentences[startSentence],
+            paragraphIndex: plan.paragraphIndices.indices
+                .contains(startSentence)
+                && plan.paragraphIndices[startSentence] >= 0
+                ? plan.paragraphIndices[startSentence] : nil)
+    }
+
     /// 长按菜单：移入分组 / 编辑书籍信息（书名作者封面分组，D-58）/ 删除
     @ViewBuilder
     private func bookContextMenu(_ book: Book) -> some View {
+        Button {
+            startQuickListen(book)
+        } label: {
+            Label(isCurrentListening(book)
+                  && ttsPlayer.state != .paused ? "暂停朗读" : "朗读",
+                  systemImage: isCurrentListening(book)
+                  && ttsPlayer.state != .paused
+                  ? "pause.fill" : "play.fill")
+        }
         Menu {
             Button {
                 store.moveBook(bookID: book.id, toGroup: nil)
@@ -1067,7 +1263,18 @@ struct HomeView: View {
         if store.shelfSettings.layout == .list {
             LazyVStack(spacing: 12) {
                 ForEach(books) { book in
-                    bookItem(book) { listCell(book) }
+                    if isSelecting {
+                        bookItem(book) { listCell(book) }
+                    } else {
+                        // 列表左滑快速朗读（D-85）：左滑
+                        // 一段出播放钮，继续滑直接朗读
+                        SwipeToListenRow(
+                            isPause: badgeIsPause(book),
+                            accent: accent,
+                            onPlay: { startQuickListen(book) }) {
+                            bookItem(book) { listCell(book) }
+                        }
+                    }
                 }
             }
         } else {
@@ -1076,6 +1283,31 @@ struct HomeView: View {
                       spacing: 20) {
                 ForEach(books) { book in
                     bookItem(book) { gridCell(book, cover: cover) }
+                        .frame(width: cover.width)
+                        .overlay(alignment: .topTrailing) {
+                            // 封面右下角播放角标（D-85）：
+                            // 放导航链接外层，点按只朗读
+                            // 不进书；多选模式不显示
+                            if !isSelecting {
+                                Button {
+                                    startQuickListen(book)
+                                } label: {
+                                    Image(systemName: badgeIsPause(book)
+                                          ? "pause.circle.fill"
+                                          : "play.circle.fill")
+                                        .font(.title2)
+                                        .foregroundStyle(accent)
+                                        .background(Circle()
+                                            .fill(pageBackground))
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.top, cover.height - 34)
+                                .padding(.trailing, 4)
+                                .accessibilityLabel(
+                                    badgeIsPause(book)
+                                    ? "暂停朗读" : "朗读")
+                            }
+                        }
                 }
             }
         }
@@ -1270,6 +1502,93 @@ struct GroupManagerView: View {
             }
             Text("删除分组不删书，组内书回到未分组。长按书架上的书可移入分组。")
                 .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// 列表左滑快速朗读行（D-85）：书架列表是
+/// LazyVStack 无系统 swipeActions，自实现——
+/// 左滑一段露出播放钮（点按朗读），继续滑过
+/// 全滑阈值松手直接朗读；纵向滚动不拦截
+/// （横向位移占优才接管），右滑/小位移回弹
+private struct SwipeToListenRow<Content: View>: View {
+    var isPause: Bool
+    var accent: Color
+    var onPlay: () -> Void
+    @ViewBuilder var content: () -> Content
+
+    @State private var offset: CGFloat = 0
+    @State private var revealed = false
+
+    private let revealWidth: CGFloat = 72
+    private let fullSwipe: CGFloat = 180
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            Button {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    offset = 0
+                    revealed = false
+                }
+                onPlay()
+            } label: {
+                VStack(spacing: 3) {
+                    Image(systemName: isPause
+                          ? "pause.fill" : "play.fill")
+                    Text(isPause ? "暂停" : "朗读").font(.caption2)
+                }
+                .foregroundStyle(.white)
+                .frame(width: revealWidth)
+                .frame(maxHeight: .infinity)
+                .background(accent,
+                            in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+            .opacity(offset < -8 ? 1 : 0)
+            content()
+                .offset(x: offset)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 18)
+                        .onChanged { value in
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            guard abs(dx) > abs(dy) else { return }
+                            let base: CGFloat = revealed
+                                ? -revealWidth : 0
+                            offset = min(0, max(-240, base + dx))
+                        }
+                        .onEnded { value in
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            guard abs(dx) > abs(dy) else {
+                                withAnimation(
+                                    .easeOut(duration: 0.18)) {
+                                    offset = revealed
+                                        ? -revealWidth : 0
+                                }
+                                return
+                            }
+                            if offset < -fullSwipe {
+                                withAnimation(
+                                    .easeOut(duration: 0.18)) {
+                                    offset = 0
+                                    revealed = false
+                                }
+                                onPlay()
+                            } else if offset < -36 {
+                                withAnimation(
+                                    .easeOut(duration: 0.18)) {
+                                    offset = -revealWidth
+                                    revealed = true
+                                }
+                            } else {
+                                withAnimation(
+                                    .easeOut(duration: 0.18)) {
+                                    offset = 0
+                                    revealed = false
+                                }
+                            }
+                        })
         }
     }
 }

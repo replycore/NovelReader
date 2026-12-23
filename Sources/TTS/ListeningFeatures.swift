@@ -190,3 +190,28 @@ enum HomeListeningBallPolicy {
             sentenceExcerpt: anchor?.sentenceExcerpt ?? "")
     }
 }
+
+/// 首页快速朗读（D-85）：列表左滑/网格角标/长按
+/// 菜单直接朗读该书。起点优先听书历史（同书、
+/// 章下标有效），无历史从当前进度章首；历史章
+/// 越界（书被覆盖变短）回落进度章，不播错章
+enum QuickListenPolicy {
+    static func startPoint(history: [ListeningHistoryEntry],
+                           bookID: UUID, currentChapter: Int,
+                           chapterCount: Int)
+        -> (chapter: Int, sentence: Int) {
+        let count = max(chapterCount, 1)
+        if let entry = history.first(where: { $0.bookID == bookID }),
+           entry.chapterIndex >= 0, entry.chapterIndex < count {
+            return (entry.chapterIndex, max(entry.sentenceIndex, 0))
+        }
+        return (min(max(currentChapter, 0), count - 1), 0)
+    }
+
+    /// 网格角标形态：正在朗读该书（播放/合成中）
+    /// 显示暂停，暂停中/未朗读显示播放
+    static func badgeIsPause(isCurrentBook: Bool,
+                             isPlayingOrSynthesizing: Bool) -> Bool {
+        isCurrentBook && isPlayingOrSynthesizing
+    }
+}
