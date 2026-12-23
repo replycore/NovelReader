@@ -71,7 +71,9 @@ struct SettingsView: View {
                     Spacer()
                     Text(store.ttsSettings.engine == .nrs
                          ? (store.selectedNRSConfig?.name ?? "未选配置")
-                         : (Keychain.loadAzureKey() == nil ? "Azure 未填密钥" : "Azure 已填密钥"))
+                         : store.ttsSettings.engine == .offline
+                             ? "离线语音"
+                             : (Keychain.loadAzureKey() == nil ? "Azure 未填密钥" : "Azure 已填密钥"))
                         .font(.caption).foregroundStyle(.secondary)
                     Image(systemName: "chevron.right")
                         .font(.caption).foregroundStyle(.tertiary)

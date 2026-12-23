@@ -34,7 +34,7 @@ enum TTSAudioCache {
     static func synthesisFingerprint(settings: TTSSettings,
                                      engineFingerprint: String) -> String {
         switch settings.engine {
-        case .nrs:
+        case .nrs, .offline:
             return engineFingerprint
         case .azure:
             let silence: String

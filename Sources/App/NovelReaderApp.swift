@@ -21,7 +21,8 @@ struct NovelReaderApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background {
                         ttsPlayer.handleEnterBackground(
-                            backgroundPlaybackEnabled: store.ttsSettings.backgroundPlayback)
+                            backgroundPlaybackEnabled: store.ttsSettings.backgroundPlayback,
+                            action: store.ttsSettings.backgroundPauseAction)
                     }
                 }
         }

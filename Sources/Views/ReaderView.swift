@@ -33,6 +33,12 @@ struct ReaderView: View {
     @State private var aaDraftState: ReaderSettingsDraft?
     @State private var aaEnabledDraft = false
     @State private var showTTS = false
+    /// 全屏听书（D-79）
+    @State private var showFullscreenListening = false
+    /// 翻页自动播放抑制：朗读跟随/自动续章引起的
+    /// 锚点/章变化不算用户翻页，不触发重播
+    @State private var suppressPageAutoPlay = false
+    @State private var pageAutoPlayTask: Task<Void, Never>?
     @State private var showPageImage = false
     @State private var viewWidth: CGFloat = 390
     @State private var sliderValue: Double = 0
@@ -426,6 +432,7 @@ struct ReaderView: View {
                         || !PagePaginator.pageContains(
                             curlPages[currentCurlPage],
                             chapter: chapterIndex, paragraph: para) {
+                        suppressPageAutoPlay = true
                         anchorParagraph = para
                         curlAnchorPara = para
                         curlAnchorChunk = 0
@@ -485,11 +492,50 @@ struct ReaderView: View {
                     preloadedPlans, current: newValue,
                     chapterCount: chapters.count)
                 checkChapterPreload()
+                // 翻章自动从当前页播放（D-79）：朗读中
+                // 用户翻到别章，从新章当前锚点段首句重播；
+                // 自动续章/跟随引起的变化被抑制标记挡住
+                if suppressPageAutoPlay {
+                    suppressPageAutoPlay = false
+                } else if store.ttsSettings.pageTurnAutoPlay,
+                          ttsPlayer.isActive,
+                          !ttsPlayer.isPreviewPlayback,
+                          listeningChapterIndex != nil,
+                          listeningChapterIndex != newValue {
+                    playChapter(fromParagraph: anchorParagraph)
+                }
             }
-            .onChange(of: anchorParagraph) { _, _ in
+            .onChange(of: anchorParagraph) { _, newAnchor in
                 readingAccumulator.interact(at: Date())
                 updateCharacterStats()
                 checkChapterPreload()
+                // 翻页自动从当前页播放（D-79）：朗读中
+                // 用户翻页后防抖 0.4 秒，从新页首段首句
+                // 重播；朗读跟随设锚点被抑制标记挡住，
+                // 当前句已在新页段内不重播
+                if suppressPageAutoPlay {
+                    suppressPageAutoPlay = false
+                    return
+                }
+                guard store.ttsSettings.pageTurnAutoPlay,
+                      ttsPlayer.isActive,
+                      !ttsPlayer.isPreviewPlayback,
+                      listeningChapterIndex == chapterIndex
+                else { return }
+                let currentPara = currentPlanParagraphIndices
+                    .indices.contains(ttsPlayer.currentSentenceIndex)
+                    ? currentPlanParagraphIndices[
+                        ttsPlayer.currentSentenceIndex] : -1
+                guard newAnchor != currentPara else { return }
+                pageAutoPlayTask?.cancel()
+                pageAutoPlayTask = Task { @MainActor in
+                    try? await Task.sleep(
+                        nanoseconds: 400_000_000)
+                    guard !Task.isCancelled,
+                          anchorParagraph == newAnchor,
+                          ttsPlayer.isActive else { return }
+                    playChapter(fromParagraph: newAnchor)
+                }
             }
             .onChange(of: visibleParagraphs) { _, _ in
                 if settings.pageTurnMode == .scroll {
@@ -522,6 +568,19 @@ struct ReaderView: View {
             .sheet(isPresented: $showTOC) { tocSheet.appAppearance() }
             .sheet(isPresented: $showTTS) {
                 TTSView(chapter: chapter) { playChapter() }.appAppearance()
+            }
+            .fullScreenCover(isPresented: $showFullscreenListening) {
+                FullscreenListeningView(
+                    bookTitle: book.title,
+                    chapterTitle: chapter?.title ?? "",
+                    onPlay: {
+                        playChapter(
+                            fromSentence: pendingResumeSentence ?? 0)
+                        pendingResumeSentence = nil
+                    },
+                    onStop: { stopPlayback() })
+                    .environmentObject(store)
+                    .environmentObject(ttsPlayer)
             }
             .sheet(isPresented: $showSearch) { searchSheet.appAppearance() }
             .sheet(isPresented: Binding(
@@ -2050,6 +2109,10 @@ struct ReaderView: View {
                 Image(systemName: "magnifyingglass")
             }
             .accessibilityLabel("全文搜索")
+            Button { showFullscreenListening = true } label: {
+                Image(systemName: "headphones")
+            }
+            .accessibilityLabel("全屏听书")
             Button { showTTS = true } label: {
                 Image(systemName: ttsPlayer.isActive ? "speaker.wave.2.fill" : "speaker.wave.2")
             }
@@ -2764,7 +2827,8 @@ struct ReaderView: View {
     /// 按设置初始化，自动续章时传入递减后的值（第十波 D-48）
     private func playChapter(remaining: Int?? = nil,
                              isAutoContinue: Bool = false,
-                             fromSentence: Int = 0) {
+                             fromSentence: Int = 0,
+                             fromParagraph: Int? = nil) {
         guard let chapter, !chapter.paragraphs.isEmpty else { return }
         ballEverListened = true
         ballDismissed = false
@@ -2801,6 +2865,7 @@ struct ReaderView: View {
                 else { return }
                 continuousTask = nil
                 pendingAnchor = 0
+                suppressPageAutoPlay = true
                 chapterIndex = next
                 playChapter(remaining: nextRemaining, isAutoContinue: true)
             }
@@ -2824,8 +2889,21 @@ struct ReaderView: View {
         }
         listeningChapterIndex = chapterIndex
         currentPlanParagraphIndices = plan.paragraphIndices
+        // 翻页自动播放（D-79）：从目标段第一句开始，
+        // 该段无句（跳过/空）取其后第一句
+        let paragraphSentence = fromParagraph.flatMap { para in
+            plan.paragraphIndices.firstIndex { $0 >= para }
+        }
         let startSentence = plan.sentences.isEmpty ? 0
-            : min(max(fromSentence, 0), plan.sentences.count - 1)
+            : min(max(paragraphSentence ?? fromSentence, 0),
+                  plan.sentences.count - 1)
+        // 听书进全屏（D-79）：手动开始朗读时进，
+        // 自动续章不重复弹；朗读面板开着先关面板
+        if store.ttsSettings.enterFullscreenOnPlay,
+           !isAutoContinue, !showFullscreenListening {
+            showTTS = false
+            showFullscreenListening = true
+        }
         ttsPlayer.play(sentences: plan.sentences, from: startSentence,
                        settings: store.ttsSettings,
                        title: book.title, chapterTitle: chapter.title,

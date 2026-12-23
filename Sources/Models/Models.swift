@@ -566,6 +566,9 @@ struct PauseSettings: Codable, Equatable {
 enum TTSEngine: String, Codable, Equatable {
     case azure
     case nrs
+    /// 离线语音驱动（D-79）：系统 AVSpeechSynthesizer，
+    /// 无需网络/密钥，音色用系统已装语音
+    case offline
 }
 
 /// 收藏音色（D-74）：Azure 音色或导入配置音色统一收藏，
@@ -656,6 +659,29 @@ struct TTSSettings: Codable, Equatable {
     /// 收藏音色（D-74）：听书页音色列表星标收藏，悬浮球
     /// 面板快捷切换；恢复默认保留（同音色选择口径）
     var favoriteVoices: [FavoriteVoice] = []
+    // MARK: 听书补全（D-79，参考爱阅记逐项真实现）
+    /// 听书独占音频：开=不混音（打断其它音频），
+    /// 关=与其它音频混音共存。默认开（与旧行为一致）
+    var exclusiveAudio: Bool = true
+    /// 听书时进入全屏听书界面（手动开始朗读时）
+    var enterFullscreenOnPlay: Bool = false
+    /// 进入全屏听书界面直接播放（未朗读时自动开始）
+    var fullscreenAutoPlay: Bool = false
+    /// 全屏听书屏幕常亮档
+    var fullscreenKeepAwake: FullscreenKeepAwake = .system
+    /// 系统控制界面（锁屏 Now Playing）显示内容档
+    var nowPlayingStyle: NowPlayingStyle = .bookChapter
+    /// 仅 WiFi 在线合成：非 WiFi 暂停在线合成，
+    /// 已缓存可播，离线引擎不受影响
+    var wifiOnlySynthesis: Bool = false
+    /// 自动过滤全角符号（合成前，中文标点保留）
+    var filterFullWidthSymbols: Bool = false
+    /// 听书时翻页/翻章自动从当前页首句播放
+    var pageTurnAutoPlay: Bool = false
+    /// 进入后台时朗读动作（不操作=跟随后台播放开关）
+    var backgroundPauseAction: BackgroundPauseAction = .none
+    /// 离线语音音色 identifier（空=系统中文默认语音）
+    var offlineVoiceID: String = ""
 
     func isFavoriteVoice(engine: TTSEngine, configID: String?,
                          voiceName: String) -> Bool {
@@ -687,6 +713,9 @@ struct TTSSettings: Codable, Equatable {
         case .azure:
             return engine == .azure
                 && effectiveVoice == favorite.voiceName
+        case .offline:
+            return engine == .offline
+                && offlineVoiceID == favorite.voiceName
         case .nrs:
             guard engine == .nrs,
                   nrsConfigID == favorite.configID else { return false }
@@ -706,6 +735,8 @@ struct TTSSettings: Codable, Equatable {
         case .azure:
             voice = favorite.voiceName
             customVoiceName = ""
+        case .offline:
+            offlineVoiceID = favorite.voiceName
         case .nrs:
             nrsConfigID = favorite.configID
             if let configID = favorite.configID {
@@ -731,7 +762,16 @@ struct TTSSettings: Codable, Equatable {
         continuousChapter = d.continuousChapter
         dialogueVoiceEnabled = d.dialogueVoiceEnabled
         autoReadOnLaunch = d.autoReadOnLaunch
-        // dialogueVoice 选择保留（同旁白音色）
+        exclusiveAudio = d.exclusiveAudio
+        enterFullscreenOnPlay = d.enterFullscreenOnPlay
+        fullscreenAutoPlay = d.fullscreenAutoPlay
+        fullscreenKeepAwake = d.fullscreenKeepAwake
+        nowPlayingStyle = d.nowPlayingStyle
+        wifiOnlySynthesis = d.wifiOnlySynthesis
+        filterFullWidthSymbols = d.filterFullWidthSymbols
+        pageTurnAutoPlay = d.pageTurnAutoPlay
+        backgroundPauseAction = d.backgroundPauseAction
+        // dialogueVoice/offlineVoiceID 选择保留（同旁白音色）
     }
 
     /// 导入配置通用占位变量：@json:/{{}} 占位映射到这里。
@@ -790,6 +830,10 @@ struct TTSSettings: Codable, Equatable {
         case backgroundPlayback, sleepMinutes, sleepChapters, sleepFadeEnabled, preCacheChars, audioCacheDays, audioCacheMaxMB, prosody
         case continuousChapter
         case dialogueVoiceEnabled, dialogueVoice, autoReadOnLaunch, favoriteVoices
+        case exclusiveAudio, enterFullscreenOnPlay, fullscreenAutoPlay
+        case fullscreenKeepAwake, nowPlayingStyle, wifiOnlySynthesis
+        case filterFullWidthSymbols, pageTurnAutoPlay
+        case backgroundPauseAction, offlineVoiceID
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -840,6 +884,35 @@ struct TTSSettings: Codable, Equatable {
         // 旧 JSON 无收藏字段取空；类型不符容错回空不丢其余设置
         favoriteVoices = c.decodeTolerant(
             [FavoriteVoice].self, forKey: .favoriteVoices) ?? []
+        // D-79 字段：旧 JSON 无则取默认，类型不符容错
+        exclusiveAudio = c.decodeTolerant(
+            Bool.self, forKey: .exclusiveAudio) ?? d.exclusiveAudio
+        enterFullscreenOnPlay = c.decodeTolerant(
+            Bool.self, forKey: .enterFullscreenOnPlay)
+            ?? d.enterFullscreenOnPlay
+        fullscreenAutoPlay = c.decodeTolerant(
+            Bool.self, forKey: .fullscreenAutoPlay)
+            ?? d.fullscreenAutoPlay
+        fullscreenKeepAwake = c.decodeTolerant(
+            FullscreenKeepAwake.self, forKey: .fullscreenKeepAwake)
+            ?? d.fullscreenKeepAwake
+        nowPlayingStyle = c.decodeTolerant(
+            NowPlayingStyle.self, forKey: .nowPlayingStyle)
+            ?? d.nowPlayingStyle
+        wifiOnlySynthesis = c.decodeTolerant(
+            Bool.self, forKey: .wifiOnlySynthesis)
+            ?? d.wifiOnlySynthesis
+        filterFullWidthSymbols = c.decodeTolerant(
+            Bool.self, forKey: .filterFullWidthSymbols)
+            ?? d.filterFullWidthSymbols
+        pageTurnAutoPlay = c.decodeTolerant(
+            Bool.self, forKey: .pageTurnAutoPlay)
+            ?? d.pageTurnAutoPlay
+        backgroundPauseAction = c.decodeTolerant(
+            BackgroundPauseAction.self, forKey: .backgroundPauseAction)
+            ?? d.backgroundPauseAction
+        offlineVoiceID = c.decodeTolerant(
+            String.self, forKey: .offlineVoiceID) ?? ""
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -868,6 +941,16 @@ struct TTSSettings: Codable, Equatable {
         try c.encode(dialogueVoice, forKey: .dialogueVoice)
         try c.encode(autoReadOnLaunch, forKey: .autoReadOnLaunch)
         try c.encode(favoriteVoices, forKey: .favoriteVoices)
+        try c.encode(exclusiveAudio, forKey: .exclusiveAudio)
+        try c.encode(enterFullscreenOnPlay, forKey: .enterFullscreenOnPlay)
+        try c.encode(fullscreenAutoPlay, forKey: .fullscreenAutoPlay)
+        try c.encode(fullscreenKeepAwake, forKey: .fullscreenKeepAwake)
+        try c.encode(nowPlayingStyle, forKey: .nowPlayingStyle)
+        try c.encode(wifiOnlySynthesis, forKey: .wifiOnlySynthesis)
+        try c.encode(filterFullWidthSymbols, forKey: .filterFullWidthSymbols)
+        try c.encode(pageTurnAutoPlay, forKey: .pageTurnAutoPlay)
+        try c.encode(backgroundPauseAction, forKey: .backgroundPauseAction)
+        try c.encode(offlineVoiceID, forKey: .offlineVoiceID)
     }
 }
 

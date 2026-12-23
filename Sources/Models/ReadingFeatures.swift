@@ -565,6 +565,7 @@ enum ChapterSentencePlanner {
         hasher.combine(settings.pauses.title)
         hasher.combine(settings.pauses.paragraph)
         hasher.combine(settings.engine.rawValue)
+        hasher.combine(settings.filterFullWidthSymbols)
         for rule in rules where rule.enabled {
             hasher.combine(rule.keyword)
             hasher.combine(rule.action.rawValue)
@@ -577,6 +578,14 @@ enum ChapterSentencePlanner {
             hasher.combine(index)
         }
         return String(hasher.finalize())
+    }
+
+    /// 全角符号过滤（D-79）：开关开时合成前过滤，
+    /// 阅读显示不受影响
+    private static func fullWidthFiltered(
+        _ text: String, settings: TTSSettings) -> String {
+        settings.filterFullWidthSymbols
+            ? FullWidthSymbolFilter.apply(text) : text
     }
 
     /// skippedParagraphs：按段跳过合成的段下标集合
@@ -593,14 +602,17 @@ enum ChapterSentencePlanner {
         if settings.prosody.enabled {
             // 自然听书（D-45）：逐段过滤后交韵律引擎分段
             let filteredTitle = FilterPipeline.apply(
-                chapter.title, rules: rules).text
+                fullWidthFiltered(chapter.title, settings: settings),
+                rules: rules).text
             // 跳过段置空：韵律引擎跳过空段且段下标
             // 锚点不移位
             let filteredParagraphs = chapter.paragraphs
                 .enumerated().map { index, paragraph in
                     skippedParagraphs.contains(index) ? ""
                         : FilterPipeline.apply(
-                            paragraph, rules: rules).text
+                            fullWidthFiltered(paragraph,
+                                              settings: settings),
+                            rules: rules).text
                 }
             let segments = ProsodyController.plan(
                 title: filteredTitle, paragraphs: filteredParagraphs,
@@ -626,7 +638,8 @@ enum ChapterSentencePlanner {
                     continue
                 }
                 let filtered = FilterPipeline.apply(
-                    segment, rules: rules).text
+                    fullWidthFiltered(segment, settings: settings),
+                    rules: rules).text
                 let segmentSentences = filtered
                     .components(separatedBy: "\n")
                     .flatMap { SentenceSplitter.split($0) }

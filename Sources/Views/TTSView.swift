@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -72,6 +73,7 @@ struct TTSView: View {
             Form {
                 managementSection
                 basicSection
+                advancedListeningSection
                 dialogueVoiceSection
                 cacheSection
                 if store.ttsSettings.engine == .azure {
@@ -83,7 +85,7 @@ struct TTSView: View {
                     } label: {
                         Label("恢复默认", systemImage: "arrow.counterclockwise")
                     }
-                    Text("语速/音调/六档停顿/自然听书/跨章连续/提前缓存/音频保留/睡眠定时与淡出/后台播放回默认；区域、音色、引擎选择、密钥与关键词过滤不动。")
+                    Text("语速/音调/六档停顿/自然听书/跨章连续/提前缓存/音频保留/睡眠定时与淡出/后台播放及听书补全项回默认；区域、音色、引擎选择、密钥与关键词过滤不动。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -260,9 +262,11 @@ struct TTSView: View {
     }
 
     private var currentEngineName: String {
-        store.ttsSettings.engine == .azure
-            ? "Azure 内置"
-            : (store.selectedNRSConfig?.name ?? "未选配置")
+        switch store.ttsSettings.engine {
+        case .azure: return "Azure 内置"
+        case .offline: return "离线语音"
+        case .nrs: return store.selectedNRSConfig?.name ?? "未选配置"
+        }
     }
 
     /// 基本：当前引擎音色/语速/音调/音量 + 后台 + 睡眠/跨章/朗读
@@ -280,9 +284,31 @@ struct TTSView: View {
                 azureVoiceRows
                 azureSliderRows
                 azureStyleRows
+            } else if store.ttsSettings.engine == .offline {
+                offlineVoiceRows
             } else {
                 nrsVoiceListRows
                 nrsEngineRows
+            }
+            Toggle("听书时独占音频",
+                   isOn: $store.ttsSettings.exclusiveAudio)
+            Text("开：朗读打断其它音频不混音。关：与其它音频混音共存。朗读中切换立即生效。")
+                .font(.caption2).foregroundStyle(.secondary)
+            Toggle("听书时进入全屏",
+                   isOn: $store.ttsSettings.enterFullscreenOnPlay)
+            Toggle("进入听书界面直接播放",
+                   isOn: $store.ttsSettings.fullscreenAutoPlay)
+            Picker("全屏听书时屏幕常亮",
+                   selection: $store.ttsSettings.fullscreenKeepAwake) {
+                ForEach(FullscreenKeepAwake.allCases, id: \.self) {
+                    Text($0.label).tag($0)
+                }
+            }
+            Picker("系统控制界面显示内容",
+                   selection: $store.ttsSettings.nowPlayingStyle) {
+                ForEach(NowPlayingStyle.allCases, id: \.self) {
+                    Text($0.label).tag($0)
+                }
             }
             Toggle("后台播放", isOn: $store.ttsSettings.backgroundPlayback)
             playbackRows
@@ -427,6 +453,89 @@ struct TTSView: View {
         }
     }
 
+    /// 高级（D-79 补全）：WiFi/全角/翻页/后台动作
+    private var advancedListeningSection: some View {
+        Section("高级") {
+            Toggle("仅在 WiFi 下进行在线合成",
+                   isOn: $store.ttsSettings.wifiOnlySynthesis)
+            Text("开：蜂窝网络暂停在线合成并明确提示，已缓存的句子可播；离线语音不受影响。")
+                .font(.caption2).foregroundStyle(.secondary)
+            Toggle("听书时自动过滤全角符号",
+                   isOn: $store.ttsSettings.filterFullWidthSymbols)
+            Text("合成前删全角装饰/运算符号、全角字母数字转半角；中文标点保留，阅读显示不受影响。")
+                .font(.caption2).foregroundStyle(.secondary)
+            Toggle("听书时翻页，自动从当前页播放",
+                   isOn: $store.ttsSettings.pageTurnAutoPlay)
+            Text("朗读中翻页/翻章后从新页首段第一句重播；朗读自动跟随翻页不触发。")
+                .font(.caption2).foregroundStyle(.secondary)
+            Picker("后台听书暂停时",
+                   selection: $store.ttsSettings.backgroundPauseAction) {
+                ForEach(BackgroundPauseAction.allCases, id: \.self) {
+                    Text($0.label).tag($0)
+                }
+            }
+            Text("不操作：跟随「后台播放」开关。暂停朗读：进后台必暂停。继续朗读：进后台不暂停（容器内取决于宿主保活）。")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    /// 离线语音驱动（D-79）：系统语音列表（中文优先），
+    /// 点选+星标收藏，语速/音调/音量同滑杆
+    @ViewBuilder
+    private var offlineVoiceRows: some View {
+        let voices = AVSpeechSynthesisVoice.speechVoices()
+            .sorted {
+                let a = $0.language.hasPrefix("zh")
+                let b = $1.language.hasPrefix("zh")
+                if a != b { return a }
+                return $0.name < $1.name
+            }
+        if voices.isEmpty {
+            Text("系统没有可用离线语音，请在 iOS 设置-辅助功能-朗读内容里下载语音。")
+                .font(.caption2).foregroundStyle(.orange)
+        }
+        ForEach(voices, id: \.identifier) { voice in
+            HStack(spacing: 6) {
+                Button {
+                    store.ttsSettings.offlineVoiceID = voice.identifier
+                } label: {
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(voice.name).foregroundStyle(.primary)
+                            Text(voice.language)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if store.ttsSettings.offlineVoiceID
+                            == voice.identifier {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                favoriteStar(FavoriteVoice(
+                    engine: .offline, configID: nil,
+                    voiceName: voice.identifier,
+                    display: voice.name))
+            }
+        }
+        Text("离线语音用系统合成，无需网络与密钥；过滤/停顿/按段跳过照常生效，睡眠淡出对系统合成器不生效。未选音色用系统中文默认语音。")
+            .font(.caption2).foregroundStyle(.secondary)
+        sliderRow("语速", value: $store.ttsSettings.rate,
+                  range: -50...100, unit: "%")
+        sliderRow("音调", value: $store.ttsSettings.pitch,
+                  range: -50...50, unit: "%")
+        sliderRow("音量", value: $store.ttsSettings.volume,
+                  range: -50...100, unit: "%")
+        Button {
+            previewVoice()
+        } label: {
+            Label("试听离线语音", systemImage: "play.circle")
+        }
+    }
+
     // MARK: - 播放
 
     @ViewBuilder
@@ -512,6 +621,11 @@ struct TTSView: View {
             engineRow(title: "Azure 内置", subtitle: "微软在线合成，自备密钥",
                       selected: store.ttsSettings.engine == .azure) {
                 store.ttsSettings.engine = .azure
+            }
+            engineRow(title: "离线语音驱动",
+                      subtitle: "系统语音，无需网络与密钥",
+                      selected: store.ttsSettings.engine == .offline) {
+                store.ttsSettings.engine = .offline
             }
             ForEach(NRSConfigGrouping.filtered(store.nrsConfigs,
                           group: configGroupFilter)) { config in
@@ -960,7 +1074,9 @@ struct TTSView: View {
             Toggle("对话单独音色",
                    isOn: $store.ttsSettings.dialogueVoiceEnabled)
             if store.ttsSettings.engine != .azure {
-                Text("当前是导入听书配置引擎，音色由配置决定，对话多音色不支持；切回 Azure 后生效。")
+                Text(store.ttsSettings.engine == .offline
+                     ? "当前是离线语音引擎，对话多音色不支持；切回 Azure 后生效。"
+                     : "当前是导入听书配置引擎，音色由配置决定，对话多音色不支持；切回 Azure 后生效。")
                     .font(.caption2).foregroundStyle(.orange)
             } else if store.ttsSettings.dialogueVoiceEnabled {
                 Button {
@@ -1129,6 +1245,8 @@ struct TTSView: View {
                 voiceMessage = "未填密钥，先保存 Azure 密钥再试听"
                 return
             }
+        } else if store.ttsSettings.engine == .offline {
+            // 离线试听无需密钥/配置
         } else {
             guard store.selectedNRSConfig != nil else {
                 voiceMessage = "未选中听书配置，先导入并点选"

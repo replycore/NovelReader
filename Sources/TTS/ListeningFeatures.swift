@@ -1,0 +1,161 @@
+import Foundation
+
+// MARK: - 听书补全（D-79，参考爱阅记听书页逐项真实现）
+
+/// 全屏听书屏幕常亮档：与系统一致（不干预）/常亮/不常亮
+enum FullscreenKeepAwake: String, Codable, Equatable, CaseIterable {
+case system, always, never
+var label: String {
+switch self {
+case.system: return "与系统一致"
+case.always: return "常亮"
+case.never: return "不常亮"
+}
+}
+/// 进入全屏时 isIdleTimerDisabled 应设的值；
+/// nil = 不干预（跟随系统自动锁屏设置）
+var idleTimerDisabled: Bool? {
+switch self {
+case.system: return nil
+case.always: return true
+case.never: return false
+}
+}
+}
+
+/// 系统控制界面（锁屏/控制中心 Now Playing）显示内容档
+enum NowPlayingStyle: String, Codable, Equatable, CaseIterable {
+/// 标题=书名，副标题=章名
+case bookChapter
+/// 标题=章名，副标题=书名
+case chapterBook
+/// 标题=当前句，副标题=书名·章名
+case currentSentence
+var label: String {
+switch self {
+case.bookChapter: return "书名+章名"
+case.chapterBook: return "章名+书名"
+case.currentSentence: return "当前句"
+}
+}
+
+/// 纯逻辑组装标题/副标题（单测覆盖）
+static func compose(style: NowPlayingStyle, book: String,
+chapter: String, sentence: String)
+-> (title: String, subtitle: String) {
+let bookTitle = book.isEmpty? "朗读": book
+switch style {
+case.bookChapter:
+return (bookTitle, chapter)
+case.chapterBook:
+return (chapter.isEmpty? bookTitle: chapter,
+chapter.isEmpty? "": bookTitle)
+case.currentSentence:
+let text = sentence.trimmingCharacters(
+in:.whitespacesAndNewlines)
+let subtitle = [bookTitle, chapter]
+.filter {!$0.isEmpty}.joined(separator: " · ")
+return (text.isEmpty? bookTitle: text, subtitle)
+}
+}
+}
+
+/// 进入后台时朗读动作：不操作=跟随「后台播放」开关；
+/// 暂停=进后台必暂停；继续=进后台不暂停
+enum BackgroundPauseAction: String, Codable, Equatable, CaseIterable {
+case none, pause, keepPlaying
+var label: String {
+switch self {
+case.none: return "不操作"
+case.pause: return "暂停朗读"
+case.keepPlaying: return "继续朗读"
+}
+}
+
+static func shouldPause(action: BackgroundPauseAction,
+backgroundPlaybackEnabled: Bool) -> Bool {
+switch action {
+case.none: return!backgroundPlaybackEnabled
+case.pause: return true
+case.keepPlaying: return false
+}
+}
+}
+
+/// 仅 WiFi 在线合成判定（纯逻辑，网络状态由播放器注入）
+enum WiFiOnlySynthesisPolicy {
+static func shouldBlock(enabled: Bool, engine: TTSEngine,
+isWiFi: Bool) -> Bool {
+// 离线引擎不联网，永不拦截；已缓存音频在
+// 播放器查缓存后才走此判定，缓存可播
+enabled && engine!=.offline &&!isWiFi
+}
+
+static let blockedMessage =
+"仅 WiFi 合成已开，当前不是 WiFi，已暂停在线合成（已缓存的句子可播；连上 WiFi 后点朗读重试，或在听书设置关闭此项）"
+}
+
+/// 离线语音（AVSpeechSynthesizer）参数映射（纯逻辑单测）
+enum OfflineVoicePolicy {
+/// 语速百分比（-50...100）→ utterance.rate
+/// （AVSpeechUtterance 默认 0.5，范围 0...1）
+static func rate(percent: Double) -> Float {
+Float(min(max(0.5 * (1 + percent / 100), 0.1), 1.0))
+}
+/// 音调百分比（-50...50）→ pitchMultiplier（0.5...2）
+static func pitch(percent: Double) -> Float {
+Float(min(max(1 + percent / 100, 0.5), 2.0))
+}
+/// 音量百分比（-50...100，0=默认满）→ 0...1
+static func volume(percent: Double) -> Float {
+Float(min(max((100 + percent) / 100, 0), 1))
+}
+}
+
+/// 自动过滤全角符号：全角字母数字转半角，全角符号
+/// （＄％＆＊＠＼＾＿｀｜～￥§¶†‡•◦※☆★○●△▲□■◇◆
+/// 等装饰/运算符号）删除；中文标点（，。！？；：、…—
+/// 「」『』《》〈〉（）""''·）保留——它们是
+/// 停顿与语义的一部分，删了会毁切句与韵律。
+enum FullWidthSymbolFilter {
+private static let keptPunctuation: Set<Character> = [
+"，", "。", "！", "？", "；", "：", "、", "…", "—",
+"「", "」", "『", "』", "《", "》", "〈", "〉",
+"【", "】", "（", "）", "“", "”", "‘", "’", "·",
+"～", // 波浪号常作语气延长，保留（合成引擎自处理）
+]
+
+static func apply(_ text: String) -> String {
+var result = ""
+result.reserveCapacity(text.count)
+for character in text {
+guard let scalar = character.unicodeScalars.first,
+character.unicodeScalars.count == 1 else {
+result.append(character)
+continue
+}
+let value = scalar.value
+switch value {
+case 0xFF10...0xFF19, 0xFF21...0xFF3A, 0xFF41...0xFF5A:
+// 全角数字/字母 → 半角
+if let half = Unicode.Scalar(value - 0xFEE0) {
+result.append(Character(half))
+}
+case 0xFF01...0xFF0F, 0xFF1A...0xFF20,
+0xFF3B...0xFF40, 0xFF5B...0xFF65,
+0x3000...0x303F, 0xFFE0...0xFFEF:
+if keptPunctuation.contains(character) {
+result.append(character)
+}
+// 其余全角符号删除
+case 0x00A7, 0x00B6, 0x2020, 0x2021, 0x2022,
+0x203B, 0x25A0...0x25FF, 0x2600...0x27BF:
+// §¶†‡•※ 几何/装饰符号删除
+break
+default:
+result.append(character)
+}
+}
+return result
+}
+}

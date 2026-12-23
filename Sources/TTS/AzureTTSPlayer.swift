@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import MediaPlayer
+import Network
 
 /// 逐句合成 + 顺序播放（D-05）：Azure REST 或爱阅记 .nrs 导入
 /// 配置（D-43）按引擎分发；按 settings.preCacheChars 提前缓存
@@ -39,6 +40,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 最近一次合成失败原因（播到失败句时明确报错，不只说 Azure）
     private var lastSynthesisError: String?
     private var player: AVAudioPlayer?
+    /// 离线语音驱动（D-79）：系统合成器逐句朗读，
+    /// 与在线引擎共用句计划/过滤/停顿间隙/高亮管线
+    private let speechSynthesizer = AVSpeechSynthesizer()
     /// Now Playing 显示（书名/章名），play 时传入
     private var nowPlayingTitle = ""
     private var nowPlayingChapter = ""
@@ -86,6 +90,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
 
     override init() {
         super.init()
+        speechSynthesizer.delegate = self
+        NetworkReachability.shared.start()
         registerRemoteCommands()
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleInterruption(_:)),
@@ -156,8 +162,12 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 进后台处理（App scenePhase 调用，D-40）：后台播放关则自动暂停，
     /// 开则不暂停——容器内能否真后台取决于宿主保活，宿主被系统
     /// 挂起时本代码不运行，救不了（设置文案已注明）。
-    func handleEnterBackground(backgroundPlaybackEnabled: Bool) {
-        guard !backgroundPlaybackEnabled else { return }
+    func handleEnterBackground(backgroundPlaybackEnabled: Bool,
+                               action: BackgroundPauseAction = .none) {
+        guard BackgroundPauseAction.shouldPause(
+            action: action,
+            backgroundPlaybackEnabled: backgroundPlaybackEnabled)
+        else { return }
         pause()
     }
 
@@ -165,6 +175,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     func jumpToSentence(_ index: Int) {
         guard isActive, sentences.indices.contains(index) else { return }
         pendingJump = index
+        if speechSynthesizer.isSpeaking {
+            speechSynthesizer.stopSpeaking(at: .immediate)
+        }
         player?.stop()
         player = nil
         playbackContinuation?.resume()
@@ -181,10 +194,16 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             return
         }
         var info: [String: Any] = [:]
-        info[MPMediaItemPropertyTitle] = nowPlayingTitle.isEmpty ? "朗读" : nowPlayingTitle
-        if !nowPlayingChapter.isEmpty {
-            info[MPMediaItemPropertyAlbumTitle] = nowPlayingChapter
-            info[MPMediaItemPropertyArtist] = nowPlayingChapter
+        // 显示内容档（D-79）：书名+章名/章名+书名/当前句
+        let composed = NowPlayingStyle.compose(
+            style: settings.nowPlayingStyle, book: nowPlayingTitle,
+            chapter: nowPlayingChapter,
+            sentence: sentences.indices.contains(currentSentenceIndex)
+                ? sentences[currentSentenceIndex] : "")
+        info[MPMediaItemPropertyTitle] = composed.title
+        if !composed.subtitle.isEmpty {
+            info[MPMediaItemPropertyAlbumTitle] = composed.subtitle
+            info[MPMediaItemPropertyArtist] = composed.subtitle
         }
         // 进度以句为单位映射：总句数作时长、当前句作已播，锁屏进度条成比例
         info[MPMediaItemPropertyPlaybackDuration] = Double(max(sentences.count, 1))
@@ -255,6 +274,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                              fadeDuration: 0)
         }
         player?.pause()
+        if speechSynthesizer.isSpeaking, !speechSynthesizer.isPaused {
+            speechSynthesizer.pauseSpeaking(at: .word)
+        }
         state = .paused
         updateNowPlaying()
         // 暂停保留缓存，预合成继续补满
@@ -264,7 +286,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         guard state == .paused else { return }
         pauseRequested = false
         configureAudioSession()
-        if player != nil {
+        if speechSynthesizer.isPaused {
+            speechSynthesizer.continueSpeaking()
+            state = .playing
+        } else if player != nil {
             player?.play()
             state = .playing
         } else {
@@ -313,6 +338,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         currentSentenceIsLast = false
         player?.stop()
         player = nil
+        if speechSynthesizer.isSpeaking {
+            speechSynthesizer.stopSpeaking(at: .immediate)
+        }
         playbackContinuation?.resume() // stop 不触发 delegate，手动放行等待中的循环
         playbackContinuation = nil
         currentSentenceIndex = -1
@@ -348,6 +376,11 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             let engineFingerprint: String
             switch s.engine {
             case .azure: engineFingerprint = "azure:\(s.region)"
+            case .offline:
+                engineFingerprint = "offline:\(s.offlineVoiceID)"
+                    + "|\(Int(s.rate.rounded()))"
+                    + "|\(Int(s.pitch.rounded()))"
+                    + "|\(Int(s.volume.rounded()))"
             case .nrs:
                 engineFingerprint = config.map {
                     Self.nrsFingerprint(config: $0, settings: s)
@@ -367,6 +400,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         let synthesisChanged = fingerprint(newSettings, nrsConfig)
             != fingerprint(settings, self.nrsConfig)
         let sleepChanged = newSettings.sleepMinutes != settings.sleepMinutes
+        let exclusiveChanged = newSettings.exclusiveAudio
+            != settings.exclusiveAudio
+        let nowPlayingChanged = newSettings.nowPlayingStyle
+            != settings.nowPlayingStyle
         let fadeChanged = newSettings.sleepFadeEnabled
             != settings.sleepFadeEnabled
         settings = newSettings
@@ -390,6 +427,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             }
         }
         self.nrsConfig = nrsConfig
+        // 独占音频/锁屏显示档朗读中改立即生效（D-79）
+        if exclusiveChanged, isActive { configureAudioSession() }
+        if nowPlayingChanged, isActive { updateNowPlaying() }
         guard isActive else { return }
         if synthesisChanged {
             clearCache()
@@ -414,6 +454,11 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     }
 
     private func publishCacheProgress() {
+        // 离线直读无合成缓存，进度清零不误报（D-79）
+        guard settings.engine != .offline else {
+            cacheProgress = SynthesisCacheProgress()
+            return
+        }
         cacheProgress = SynthesisCacheProgress.compute(
             sentenceLengths: sentences.map(\.count),
             currentIndex: currentSentenceIndex,
@@ -439,6 +484,11 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
 
     /// 按 preCacheChars 目标把后续句子排进合成队列（最多 2 并行）。
     private func refillCache() {
+        // 离线引擎逐句直读不预合成（D-79）
+        guard settings.engine != .offline else {
+            publishCacheProgress()
+            return
+        }
         guard currentSentenceIndex >= 0, !sentences.isEmpty else { return }
         let end = PreCachePlanner.cacheEndIndex(
             sentenceLengths: sentences.map(\.count),
@@ -569,6 +619,35 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             if audioCache[i] == nil, !pauseRequested { state = .synthesizing }
             updateNowPlaying()
             refillCache()
+            if settings.engine == .offline {
+                // 离线驱动（D-79）：系统合成器逐句直读，
+                // 停顿间隙/跳句/暂停与在线同口径
+                await waitIfPaused(generation: gen)
+                guard gen == generation else { return }
+                if pendingJump != nil { continue }
+                speakOffline(sentence: sentences[i])
+                state = .playing
+                updateNowPlaying()
+                await waitForPlaybackEnd(generation: gen)
+                guard gen == generation else { return }
+                if pendingJump != nil { continue }
+                let pauseMs = pauseOverrides[i]
+                    ?? pauseAfter(sentence: sentences[i])
+                if pauseMs > 0, i + 1 < sentences.count {
+                    var waited = 0
+                    while waited < pauseMs, pendingJump == nil,
+                          gen == generation {
+                        let step = min(50, pauseMs - waited)
+                        try? await Task.sleep(
+                            nanoseconds: UInt64(step) * 1_000_000)
+                        waited += step
+                    }
+                    if pendingJump != nil { continue }
+                    guard gen == generation else { return }
+                }
+                i += 1
+                continue
+            }
             let data = await audioData(for: i, generation: gen)
             guard gen == generation else { return }
             if pendingJump != nil { continue }
@@ -654,6 +733,24 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         _ = gen
     }
 
+    /// 离线逐句朗读：音色/语速/音调/音量吃设置，
+    /// 多音字走同音字/拼音文本（同导入引擎口径）；
+    /// 睡眠淡出对系统合成器无逐句音量控制，不假装
+    private func speakOffline(sentence: String) {
+        let text = TextRuleEngine.applyForImportedEngine(
+            sentence, rules: pronunciationRules)
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(
+            identifier: settings.offlineVoiceID)
+            ?? AVSpeechSynthesisVoice(language: "zh-CN")
+        utterance.rate = OfflineVoicePolicy.rate(percent: settings.rate)
+        utterance.pitchMultiplier = OfflineVoicePolicy.pitch(
+            percent: settings.pitch)
+        utterance.volume = OfflineVoicePolicy.volume(
+            percent: settings.volume)
+        speechSynthesizer.speak(utterance)
+    }
+
     private func pauseAfter(sentence: String) -> Int {
         let p = settings.pauses
         guard let last = sentence.last else { return p.sentence }
@@ -719,6 +816,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         switch settings.engine {
         case .azure:
             engineFingerprint = "azure:\(settings.region)"
+        case .offline:
+            // 离线不走音频合成管线（播放循环直读），
+            // 到这里说明调用方误入，明确报错不假装
+            return .failure("离线语音不走在线合成")
         case .nrs:
             guard let nrsConfig else {
                 return .failure("未选中听书配置，或选中的配置已被删除，请在朗读面板重新选择引擎")
@@ -741,11 +842,21 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                                            days: settings.audioCacheDays) {
             return .success(cached)
         }
+        // 仅 WiFi 合成（D-79）：缓存命中已在上面返回
+        // 可播；未缓存且非 WiFi 暂停合成明确报错
+        if WiFiOnlySynthesisPolicy.shouldBlock(
+            enabled: settings.wifiOnlySynthesis,
+            engine: settings.engine,
+            isWiFi: NetworkReachability.shared.isWiFi) {
+            return .failure(WiFiOnlySynthesisPolicy.blockedMessage)
+        }
         let result: SynthesisOutcome
         switch settings.engine {
         case .azure:
             result = await synthesizeAzure(sentence: sentence, settings: settings,
                                            pronunciation: pronunciation)
+        case .offline:
+            result = .failure("离线语音不走在线合成")
         case .nrs:
             do {
                 // 上面 switch 已 guard nrsConfig 非空，此处必有值
@@ -819,7 +930,12 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
 
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio)
+        // 独占音频（D-79）：开=不混音打断其它音频；
+        // 关=mixWithOthers 与其它音频共存
+        let options: AVAudioSession.CategoryOptions =
+            settings.exclusiveAudio ? [] : [.mixWithOthers]
+        try? session.setCategory(.playback, mode: .spokenAudio,
+                                 options: options)
         try? session.setActive(true)
     }
 
@@ -979,5 +1095,58 @@ extension AzureTTSPlayer: AVAudioPlayerDelegate {
             self.playbackContinuation?.resume()
             self.playbackContinuation = nil
         }
+    }
+}
+
+
+extension AzureTTSPlayer: AVSpeechSynthesizerDelegate {
+    nonisolated func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer,
+        didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in
+            self.playbackContinuation?.resume()
+            self.playbackContinuation = nil
+        }
+    }
+
+    nonisolated func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer,
+        didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in
+            self.playbackContinuation?.resume()
+            self.playbackContinuation = nil
+        }
+    }
+}
+
+/// 网络接口监测（D-79 仅 WiFi 合成）：NWPathMonitor
+/// 实时更新当前路径是否走 WiFi；未启动/无路径按非
+/// WiFi 处理（宁可暂停合成也不偷跑蜂窝流量）
+final class NetworkReachability: @unchecked Sendable {
+    static let shared = NetworkReachability()
+    private let monitor = NWPathMonitor()
+    private let lock = NSLock()
+    private var wifi = false
+    private var started = false
+
+    var isWiFi: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return wifi
+    }
+
+    func start() {
+        lock.lock()
+        guard !started else { lock.unlock(); return }
+        started = true
+        lock.unlock()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            self.lock.lock()
+            self.wifi = path.status == .satisfied
+                && path.usesInterfaceType(.wifi)
+            self.lock.unlock()
+        }
+        monitor.start(queue: DispatchQueue(
+            label: "NovelReader.NetworkReachability"))
     }
 }
