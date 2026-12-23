@@ -2092,3 +2092,26 @@ min/max 锁定（不再另设 lineSpacing 防双算）；
 本地攒批不推送。真机清单：楷体卷页每页填到
 近页底（至多一行空白）、末行不裁、行距观感
 不变；换宋体/系统字体同样填满。
+
+## D-80 抖+页底空根因闭环（2026-12-23 录屏帧）
+
+两修未愈逐行审计定案：SwiftUI Text 忽略
+NSParagraphStyle（行高/首行缩进/对齐/行距全不
+生效，外部文档核实），渲染行距=字体自然行高，
+测高却按显式行高+行距算，每页多算约三成，
+页底空三成（D-77 拆段、D-79 去 leading 都在
+错误口径上修）。修：正文一律 UITextView 渲染
+（选字开才 selectable），与 boundingRect 同
+TextKit 引擎，测高=渲染，缩进/对齐/行距首次
+真生效。Aa 抖：DragGesture 默认 local 坐标，
+面板底锚定改高时拖拽条随之移动，translation
+反馈振荡；改 .global，悬浮球拖拽同修。Aa 打开
+双层：withAnimation spring + .animation(value:)
++ move/opacity transition 三重动画叠加，去后
+两者只留 spring+move。悬浮窗抖：GeometryReader
+实测高回写 frame 高反馈环，改确定估算高。
+卷页背面镜像透字与正面叠成乱码（录屏），背面
+只留纸色。Wave44 单测 1 项，总计 359。本地
+攒批。真机清单：页底填满、首行缩进可见、Aa
+拖拽/打开无抖无双层、悬浮窗展开稳、卷页无
+叠字。

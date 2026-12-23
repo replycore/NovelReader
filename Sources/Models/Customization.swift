@@ -151,6 +151,15 @@ enum ReaderLayoutPolicy {
         return min(contentHeight, cap)
     }
 
+    /// 面板内容高确定估算（D-80）：标题行+控制行+
+    /// 语速行+倍速行+收藏区+定时区+间距内边距，
+    /// 不实测回写，无反馈环抖动
+    static func ballPanelContentEstimate(
+        hasFavorites: Bool) -> CGFloat {
+        let favorites: CGFloat = hasFavorites ? 58 : 66
+        return 16 + 44 + 24 + 24 + favorites + 82 + 30 + 20
+    }
+
     static func ballBottomPadding(viewHeight: CGFloat,
                                   expanded: Bool) -> CGFloat {
         guard expanded else { return ballDefaultBottomPadding }

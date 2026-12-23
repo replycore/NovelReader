@@ -11,6 +11,9 @@ enum ParagraphSelectionAction {
 
 struct SelectableParagraphView: UIViewRepresentable {
     var attributedText: NSAttributedString
+    /// false 时只渲染不选字（卷页/关选词）：仍走
+    /// UITextView，段落样式（行高/缩进/对齐）真生效
+    var selectable: Bool = true
     var onAction: (ParagraphSelectionAction, String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -18,7 +21,8 @@ struct SelectableParagraphView: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
         view.isEditable = false
-        view.isSelectable = true
+        view.isSelectable = selectable
+        view.dataDetectorTypes = []
         view.isScrollEnabled = false
         view.backgroundColor = .clear
         view.textContainerInset = .zero
@@ -30,6 +34,7 @@ struct SelectableParagraphView: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
+        view.isSelectable = selectable
         if view.attributedText != attributedText {
             let selected = view.selectedRange
             view.attributedText = attributedText

@@ -270,7 +270,7 @@ struct ReaderView: View {
         if showAa {
             aaPanel
                 .zIndex(4)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(.move(edge: .bottom))
         }
     }
 
@@ -295,7 +295,6 @@ struct ReaderView: View {
                 .ignoresSafeArea()
             }
             .animation(.easeInOut(duration: 0.2), value: showBars)
-            .animation(.spring(response: 0.35, dampingFraction: 0.85), value: showAa)
             .onChange(of: curlKey) { _, _ in refreshCurlPages() }
             .onChange(of: showAa) { _, open in
                 if open { ballExpanded = false }
@@ -311,9 +310,6 @@ struct ReaderView: View {
                     ballOffset, viewWidth: viewWidth, viewHeight: h)
             }
             .background(GeometryReader { geo in
-                // 宽高都在 body 层量（D-69 审计）：此前 viewWidth
-                // 只在文本/图片页量，卷页模式旋转后宽度停在旧值，
-                // 分页按错宽测高、横屏页不满/裁字
                 Color.clear.onAppear {
                     viewHeight = geo.size.height
                     viewWidth = geo.size.width
@@ -1145,9 +1141,10 @@ struct ReaderView: View {
             .padding(.vertical, settings.verticalMargin)
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: .topLeading)
-            // 背面透字：镜像 + 低透明（对照 omnibus 0.14 机制）
-            .scaleEffect(x: back ? -1 : 1, y: 1)
-            .opacity(back ? 0.14 : 1)
+            // 背面只留纸色不透字（D-80）：镜像透字与
+            // 正面文字叠成乱码（录屏实证），真纸透字
+            // 也远淡于可读，宁干净不乱码
+            .opacity(back ? 0 : 1)
         }
         .clipped()
     }
@@ -1638,7 +1635,8 @@ struct ReaderView: View {
                     ballExpanded.toggle()
                 }
             }
-            .simultaneousGesture(DragGesture(minimumDistance: 8)
+            .simultaneousGesture(DragGesture(minimumDistance: 8,
+                                             coordinateSpace: .global)
                 .onChanged { ballDragOffset = $0.translation }
                 .onEnded { value in
                     // 松手贴边：横向吸附到最近一侧（默认位在右下，
@@ -1664,10 +1662,9 @@ struct ReaderView: View {
         }
     }
 
-    /// 面板内容实测高（D-76 紧凑）：ScrollView 给 maxHeight
-    /// 会贪满上限，面板恒 340 高大片空白；按内容高收，
-    /// 横屏超上限才滚动
-    @State private var ballPanelContentHeight: CGFloat = 0
+    /// 面板高确定估算（D-80）：旧 GeometryReader 实测
+    /// 回写 frame 高形成反馈环，句位/缓存文案变化即
+    /// 改高抖动；按行构成估算，横屏封顶滚动
     private var ballPanel: some View {
         // 面板加收藏音色/定时后变高（D-74）：横屏可滚动，
         // 高度按屏高封顶（与 ballBottomPadding 同口径，
@@ -1675,7 +1672,7 @@ struct ReaderView: View {
         ScrollView(showsIndicators: false) {
         VStack(spacing: 6) {
             Text("第 \(max(ttsPlayer.currentSentenceIndex + 1, 1))/\(ttsPlayer.sentences.count) 句 · 已缓存 \(ttsPlayer.cacheProgress.cachedSentences)/\(ttsPlayer.cacheProgress.plannedSentences) 句")
-                .font(.caption2).monospacedDigit()
+                .font(.caption2).monospacedDigit().lineLimit(1)
             HStack(spacing: 14) {
                 ballButton("上一句", icon: "backward.fill") {
                     ttsPlayer.jumpToSentence(ttsPlayer.currentSentenceIndex - 1)
@@ -1728,23 +1725,13 @@ struct ReaderView: View {
             ballSleepTimer
         }
         .padding(10)
-        .background(GeometryReader { geo in
-            Color.clear.onAppear {
-                ballPanelContentHeight = geo.size.height
-            }
-            .onChange(of: geo.size.height) { _, h in
-                // 只在变化显著时回写（D-78）：逐帧回写
-                // 形成测高→改高→重测反馈环，展开中行残影
-                if abs(h - ballPanelContentHeight) > 1 {
-                    ballPanelContentHeight = h
-                }
-            }
-        })
         }
         .frame(height: ReaderLayoutPolicy.ballPanelHeight(
-            contentHeight: ballPanelContentHeight,
+            contentHeight: ReaderLayoutPolicy
+                .ballPanelContentEstimate(
+                    hasFavorites: !store.ttsSettings
+                        .favoriteVoices.isEmpty),
             viewHeight: viewHeight))
-        .animation(nil, value: ballPanelContentHeight)
         .foregroundStyle(displaySettings.effectiveText)
         // 不透明底、无阴影（D-78）：半透明+阴影展开
         // 动画中合成残影，与 Aa 面板同因同修
@@ -1945,7 +1932,6 @@ struct ReaderView: View {
         })
         .background(GeometryReader { geo in
             Color.clear.onAppear { viewWidth = geo.size.width }
-                // 旋转后点按区按新宽算（D-67，文本页已有）
                 .onChange(of: geo.size.width) { _, w in viewWidth = w }
         })
     }
@@ -2025,21 +2011,21 @@ struct ReaderView: View {
         // 长按选字（D-72）：开选词时用 UITextView 真选区，
         // 菜单带替换/读音/词典；卷页（alreadyDisplayed）
         // 与关选词时走普通文本+段落长按菜单
-        return Group {
-            if settings.textSelectionEnabled, !alreadyDisplayed {
-                SelectableParagraphView(
-                    attributedText: attributed,
-                    onAction: { action, selected in
-                        handleSelectionAction(action, selected: selected,
-                                              paragraphIndex: index)
-                    })
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Text(AttributedString(attributed))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.disabled)
-            }
-        }
+        // 正文一律 UITextView 渲染（D-80）：SwiftUI Text
+        // 忽略 NSParagraphStyle（行高/首行缩进/对齐/
+        // 行距全不生效），旧渲染行距是字体自然行高、
+        // 测高却按显式行高+行距算，每页多算约三成，
+        // 页底空三成两修不愈即此。UITextView 与
+        // boundingRect 同 TextKit 引擎，测高=渲染。
+        return SelectableParagraphView(
+            attributedText: attributed,
+            selectable: settings.textSelectionEnabled
+                && !alreadyDisplayed,
+            onAction: { action, selected in
+                handleSelectionAction(action, selected: selected,
+                                      paragraphIndex: index)
+            })
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func uiFont() -> UIFont {
@@ -2296,7 +2282,8 @@ struct ReaderView: View {
         .padding(.bottom, 8)
         .contentShape(Rectangle())
         // 拖拽条区域上下拖调高；拖到很低或快速下甩松手即收起
-        .gesture(DragGesture(minimumDistance: 4)
+        .gesture(DragGesture(minimumDistance: 4,
+                                 coordinateSpace: .global)
             .onChanged { value in
                 if aaDragStartHeight == nil {
                     aaDragStartHeight = aaPanelHeightResolved
