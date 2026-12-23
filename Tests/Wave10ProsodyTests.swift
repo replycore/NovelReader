@@ -135,13 +135,60 @@ final class Wave10ProsodyTests: XCTestCase {
 
     func testStrategyDifferences() {
         let paragraphs = ["他推开门。房间里空无一人。", "她站在桥上。"]
+        // D-98：Hybrid 同段多句合并一次合成，段落边界才分段
         let hybrid = plan(paragraphs, settings(.hybrid))
-        XCTAssertEqual(hybrid[0].pauseAfterMs, 0) // 句内交引擎
-        XCTAssertGreaterThan(hybrid[1].pauseAfterMs, 0) // 段落边界补
+        XCTAssertEqual(hybrid.count, 2)
+        XCTAssertEqual(hybrid[0].text, "他推开门。房间里空无一人。")
+        XCTAssertGreaterThan(hybrid[0].pauseAfterMs, 0) // 段落边界补
         let native = plan(paragraphs, settings(.native))
+        XCTAssertEqual(native.count, 2) // Native 同样整段合成
         XCTAssertTrue(native.allSatisfy { $0.pauseAfterMs == 0 })
         let manual = plan(paragraphs, settings(.manual))
         XCTAssertGreaterThan(manual[0].pauseAfterMs, 0)
+    }
+
+    // MARK: 合成单元合并（D-98）
+
+    func testHybridMergesClausesAndSentences() {
+        // 长句意群 + 后续句同段合并，停顿全 0 也不逐段合成
+        var s = settings(.hybrid)
+        s.paragraphPause = 0
+        s.dialoguePause = 0
+        s.chapterPause = 0
+        let segments = plan(
+            ["他沿着青石板路慢慢走过长长的巷子，看见两边店铺的灯火一盏接一盏亮起来，又听见远处传来隐约的钟声，心里忽然安定了许多。他停下脚步。她也停下。"],
+            s)
+        XCTAssertEqual(segments.count, 1)
+        XCTAssertTrue(segments[0].text.hasSuffix("她也停下。"))
+        XCTAssertEqual(segments[0].pauseAfterMs, 0)
+    }
+
+    func testHybridDialogueMergeRules() {
+        let text = ["他说：“你准备好了吗？”她回答：“已经准备好了。”他点了点头。"]
+        // 对话停顿 >0：对话边界保留分段
+        XCTAssertEqual(plan(text, settings(.hybrid)).count, 3)
+        // 对话停顿 0 且不换声：跨对话合并整段
+        var zero = settings(.hybrid)
+        zero.dialoguePause = 0
+        XCTAssertEqual(plan(text, zero).count, 1)
+        // 对话多音色（mergeDialogue=false）：停顿 0 也分段换声
+        let voiced = ProsodyController.plan(
+            title: nil, paragraphs: text, settings: zero,
+            capabilities: .azure, mergeDialogue: false)
+        XCTAssertEqual(voiced.count, 3)
+    }
+
+    func testMergeCapAndManualUnmerged() {
+        let sentence = "他推开门走进院子，看见月亮挂在屋檐上。"
+        let long = [String(repeating: sentence, count: 30)]
+        let hybrid = plan(long, settings(.hybrid))
+        XCTAssertGreaterThan(hybrid.count, 1)
+        XCTAssertTrue(hybrid.allSatisfy {
+            $0.text.count <= ProsodyController.maxSynthesisUnitChars
+        })
+        // Manual 逐段停顿不合并
+        XCTAssertEqual(plan(["他点头。她笑。走吧。"],
+                            settings(.manual)).count, 3)
     }
 
     func testSSMLSilenceByStrategy() {

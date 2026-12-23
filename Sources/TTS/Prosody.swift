@@ -602,7 +602,8 @@ enum ProsodyController {
     /// 不朗读，只把前一段边界升为场景切换。
     static func plan(title: String?, paragraphs: [String],
                      settings: ProsodySettings,
-                     capabilities: TTSProviderCapabilities) -> [ProsodySegment] {
+                     capabilities: TTSProviderCapabilities,
+                     mergeDialogue: Bool = true) -> [ProsodySegment] {
         var blocks: [(text: String, isTitle: Bool, isScene: Bool,
                       paragraphIndex: Int)] = []
         if let title, !TextPreprocessor.normalize(title).isEmpty {
@@ -620,7 +621,8 @@ enum ProsodyController {
                            paragraphIndex))
         }
         return plan(blocks: blocks, settings: settings,
-                    capabilities: capabilities)
+                    capabilities: capabilities,
+                    mergeDialogue: mergeDialogue)
     }
 
     /// 原始长文本入口：预处理切段落（空行分段、标题/场景识别）
@@ -639,7 +641,8 @@ enum ProsodyController {
         blocks: [(text: String, isTitle: Bool, isScene: Bool,
                   paragraphIndex: Int)],
         settings: ProsodySettings,
-        capabilities: TTSProviderCapabilities) -> [ProsodySegment] {
+        capabilities: TTSProviderCapabilities,
+        mergeDialogue: Bool = true) -> [ProsodySegment] {
         let params = ProsodyParameters.preset(settings.style)
         // 用户滑杆为基准，预设按比例缩放（小说档比例 1）
         let paragraphBase = scaled(settings.paragraphPause,
@@ -774,7 +777,63 @@ enum ProsodyController {
                 isTitle: item.isTitle,
                 paragraphIndex: item.paragraphIndex))
         }
-        return segments
+        return mergedForSynthesis(segments, settings: settings,
+                                  mergeDialogue: mergeDialogue)
+    }
+
+    /// 合成单元合并（D-98）：Hybrid/Native 句内韵律交引擎，
+    /// 若仍逐句/逐意群送合成，每段段界韵律重置（句首重音、
+    /// 句末收尾）加播放器切换，停顿全调 0 也一顿一顿。
+    /// 故非结构边界（句末/意群/短语）相邻段合并为整段/
+    /// 多句一次合成，引擎在单元内自然连读；只在结构边界
+    /// （标题/段落/场景/章节，及需停顿或换声的对话边界）
+    /// 分段，播放器间隔也只落在这些边界。Manual 系统全控
+    /// 逐段停顿，不合并。对话边界：对话停顿为 0（或
+    /// Native）且无独立对话音色（mergeDialogue）时跨界
+    /// 合并；停顿 >0 或对话多音色开启时保留分段。
+    /// 单元上限 280 字防超引擎单次合成长度，超限在句界
+    /// 断开。高亮/历史锚点按段下标映射，合并段同属一段
+    /// 不受影响；句数口径变为合成单元数。
+    static let maxSynthesisUnitChars = 280
+
+    static func mergedForSynthesis(
+        _ segments: [ProsodySegment], settings: ProsodySettings,
+        mergeDialogue: Bool = true) -> [ProsodySegment] {
+        guard settings.strategy != .manual else { return segments }
+        var merged: [ProsodySegment] = []
+        for segment in segments {
+            if var last = merged.last,
+               canMerge(last, segment, settings: settings,
+                        mergeDialogue: mergeDialogue) {
+                last.text += segment.text
+                last.originalText += segment.originalText
+                last.pauseAfterMs = segment.pauseAfterMs
+                last.boundary = segment.boundary
+                last.isDialogue = last.isDialogue || segment.isDialogue
+                merged[merged.count - 1] = last
+            } else {
+                merged.append(segment)
+            }
+        }
+        return merged
+    }
+
+    private static func canMerge(
+        _ last: ProsodySegment, _ next: ProsodySegment,
+        settings: ProsodySettings, mergeDialogue: Bool) -> Bool {
+        guard !last.isTitle, !next.isTitle,
+              last.paragraphIndex == next.paragraphIndex,
+              last.text.count + next.text.count
+                <= maxSynthesisUnitChars
+        else { return false }
+        if !last.boundary.isStructural { return true }
+        // 对话边界：无停顿需求且不换声才跨界合并
+        if last.boundary == .dialogue, mergeDialogue,
+           settings.strategy == .native
+            || settings.dialoguePause == 0 {
+            return true
+        }
+        return false
     }
 
     private static func scaled(_ userValue: Int, preset: Int,

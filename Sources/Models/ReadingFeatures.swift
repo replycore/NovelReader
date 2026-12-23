@@ -681,7 +681,9 @@ enum ChapterSentencePlanner {
                 title: filteredTitle, paragraphs: filteredParagraphs,
                 settings: settings.prosody,
                 capabilities: TTSProviderCapabilities.forEngine(
-                    settings.engine))
+                    settings.engine),
+                // 对话多音色开启时对话边界保留分段换声（D-98）
+                mergeDialogue: !settings.dialogueVoiceIsDistinct)
             sentences = segments.map(\.text)
             // 标题恒旁白（D-54 审计：带引号的章名旧实现
             // 会误用对话音色，与 D-53 声明不符）
