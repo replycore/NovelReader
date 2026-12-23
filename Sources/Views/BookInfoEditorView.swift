@@ -46,12 +46,20 @@ struct BookInfoEditorView: View {
     @State private var activeCoverSheet: CoverSheet?
     /// 待裁剪原图（相册/文件/网络三路选图后先进裁剪调整）
     @State private var cropSourceData: Data?
-    /// 选图 sheet 关闭后接续弹裁剪（onDismiss 触发）
-    @State private var pendingCrop = false
+    /// 选图 sheet 关闭后接续弹裁剪（onDismiss 触发）。
+    /// 待裁剪数据随 pending 一起带（D-83）：旧实现裁剪
+    /// sheet 内容读另一个 @State cropSourceData，该值与
+    /// 关 sheet 同一事务写入，onDismiss 重弹时内容按旧
+    /// 快照求值读到 nil，if-let 落空整屏空白（真机录屏
+    /// 实证）。数据改由 sheet item 本身携带，不再依赖
+    /// 跨呈现的状态快照。
+    @State private var pendingCropData: Data?
     @State private var errorMessage: String?
 
     enum CoverSheet: Identifiable {
-        case photo, file, search, crop
+        case photo, file, search
+        /// 裁剪数据随 item 携带（D-83），内容不读外部状态
+        case crop(Data)
         var id: String {
             switch self {
             case .photo: return "photo"
@@ -135,8 +143,10 @@ struct BookInfoEditorView: View {
                               systemImage: "magnifyingglass")
                     }
                     if case .replace = coverAction,
-                       cropSourceData != nil {
-                        Button { activeCoverSheet = .crop } label: {
+                       let cropSourceData {
+                        Button {
+                            activeCoverSheet = .crop(cropSourceData)
+                        } label: {
                             Label("调整裁剪",
                                   systemImage: "crop")
                         }
@@ -234,9 +244,9 @@ struct BookInfoEditorView: View {
                     }
                 }
                 .sheet(item: $activeCoverSheet, onDismiss: {
-                    if pendingCrop {
-                        pendingCrop = false
-                        activeCoverSheet = .crop
+                    if let pendingCropData {
+                        self.pendingCropData = nil
+                        activeCoverSheet = .crop(pendingCropData)
                     }
                 }) { sheet in
                     coverSheetContent(sheet)
@@ -269,11 +279,21 @@ struct BookInfoEditorView: View {
                     handlePickedCover(data)
                 }
                 .appAppearance()
-            case .crop:
-                if let cropSourceData,
-                   let image = UIImage(data: cropSourceData) {
+            case .crop(let data):
+                if let image = UIImage(data: data) {
                     CoverCropView(image: image) { cropped in
                         coverAction = .replace(cropped)
+                    }
+                    .appAppearance()
+                } else {
+                    // 永不空白 sheet：解码失败明示并可关闭
+                    ContentUnavailableView {
+                        Label("图片无法读取",
+                              systemImage: "photo.badge.exclamationmark")
+                    } description: {
+                        Text("这张图片无法解码，请换一张。")
+                    } actions: {
+                        Button("关闭") { activeCoverSheet = nil }
                     }
                     .appAppearance()
                 }
@@ -329,7 +349,7 @@ struct BookInfoEditorView: View {
             return
         }
         cropSourceData = data
-        pendingCrop = true
+        pendingCropData = data
         activeCoverSheet = nil
     }
 }
