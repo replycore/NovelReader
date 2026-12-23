@@ -43,19 +43,19 @@ case.currentSentence: return "当前句"
 static func compose(style: NowPlayingStyle, book: String,
 chapter: String, sentence: String)
 -> (title: String, subtitle: String) {
-let bookTitle = book.isEmpty? "朗读": book
+let bookTitle = book.isEmpty ? "朗读" : book
 switch style {
 case.bookChapter:
 return (bookTitle, chapter)
 case.chapterBook:
-return (chapter.isEmpty? bookTitle: chapter,
-chapter.isEmpty? "": bookTitle)
+return (chapter.isEmpty ? bookTitle : chapter,
+chapter.isEmpty ? "" : bookTitle)
 case.currentSentence:
 let text = sentence.trimmingCharacters(
 in:.whitespacesAndNewlines)
 let subtitle = [bookTitle, chapter]
 .filter {!$0.isEmpty}.joined(separator: " · ")
-return (text.isEmpty? bookTitle: text, subtitle)
+return (text.isEmpty ? bookTitle : text, subtitle)
 }
 }
 }
@@ -75,7 +75,7 @@ case.keepPlaying: return "继续朗读"
 static func shouldPause(action: BackgroundPauseAction,
 backgroundPlaybackEnabled: Bool) -> Bool {
 switch action {
-case.none: return!backgroundPlaybackEnabled
+case.none: return !backgroundPlaybackEnabled
 case.pause: return true
 case.keepPlaying: return false
 }
