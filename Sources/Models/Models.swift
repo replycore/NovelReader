@@ -613,17 +613,17 @@ enum SleepTimerPreset {
     }
 }
 
-/// 阅读底栏动作（D-92，srv 定）：目录/睡眠/布局/Aa。
-/// 睡眠直达定时关闭、布局直达 Aa「页面」区，与 Aa
-/// （常规区）行为不重复。纯逻辑可单测。
+/// 阅读底栏动作（D-92 定、D-93 srv 改）：目录/睡眠/布局。
+/// 布局与 Aa 重复，不要 Aa 钮——布局进 Aa 面板「页面」
+/// 区，面板内可切常规/主题等分区，功能不丢；睡眠直达
+/// 定时关闭。纯逻辑可单测。
 enum ReaderBottomBarAction: String, CaseIterable {
-    case toc = "目录", sleep = "睡眠", layout = "布局", aa = "Aa"
-    var icon: String? {
+    case toc = "目录", sleep = "睡眠", layout = "布局"
+    var icon: String {
         switch self {
         case .toc: return "list.bullet"
         case .sleep: return "moon.zzz"
         case .layout: return "rectangle.split.2x1"
-        case .aa: return nil
         }
     }
 }

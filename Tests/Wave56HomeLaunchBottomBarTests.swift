@@ -2,17 +2,17 @@ import XCTest
 @testable import NovelReader
 
 /// D-92：首页去最近听书（历史数据保留）、冷启动开关
-/// 默认开且关时不自动打开、底栏目录/睡眠/布局/Aa。
+/// 默认开且关时不自动打开；D-93：底栏目录/睡眠/布局，
+/// 不要 Aa 钮（与布局重复，布局进 Aa 面板）。
 final class Wave56HomeLaunchBottomBarTests: XCTestCase {
 
     func testBottomBarActionsOrderAndIcons() {
         XCTAssertEqual(ReaderBottomBarAction.allCases.map(\.rawValue),
-                       ["目录", "睡眠", "布局", "Aa"])
+                       ["目录", "睡眠", "布局"])
         XCTAssertEqual(ReaderBottomBarAction.toc.icon, "list.bullet")
         XCTAssertEqual(ReaderBottomBarAction.sleep.icon, "moon.zzz")
         XCTAssertEqual(ReaderBottomBarAction.layout.icon,
                        "rectangle.split.2x1")
-        XCTAssertNil(ReaderBottomBarAction.aa.icon)
     }
 
     func testColdLaunchSwitchDefaultOnAndOffStopsAutoOpen() {

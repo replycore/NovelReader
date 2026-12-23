@@ -2260,11 +2260,11 @@ struct ReaderView: View {
                     .foregroundStyle(barSecondary)
             }
             HStack {
-                // D-92 底栏：目录/睡眠/布局/Aa。睡眠直达
-                // 定时关闭设置，布局直达 Aa「页面」区，
-                // Aa 进常规区，行为不重复；翻页/主题仍在
-                // Aa 分区内，翻章走滑杆/点按/滑动，朗读
-                // 走悬浮球与顶栏，不丢功能
+                // D-93 底栏：目录/睡眠/布局，不要 Aa 钮
+                // （与布局重复）。睡眠直达定时关闭设置，
+                // 布局进 Aa 面板「页面」区，面板内可切
+                // 常规/主题等分区；翻章走滑杆/点按/滑动，
+                // 朗读走悬浮球与顶栏，不丢功能
                 barButton(ReaderBottomBarAction.toc.rawValue,
                           icon: ReaderBottomBarAction.toc.icon) {
                     showTOC = true
@@ -2281,13 +2281,6 @@ struct ReaderView: View {
                     openAaPanel(tab: .page)
                 }
                 .accessibilityLabel("布局设置")
-                Spacer()
-                // 只留文字 Aa，不再叠 textformat.size 图标（D-35）
-                barButton(ReaderBottomBarAction.aa.rawValue,
-                          icon: ReaderBottomBarAction.aa.icon) {
-                    openAaPanel()
-                }
-                .accessibilityLabel("阅读设置")
             }
         }
         .foregroundStyle(displaySettings.effectiveText)
@@ -2299,17 +2292,12 @@ struct ReaderView: View {
         }
     }
 
-    private func barButton(_ title: String, icon: String?,
+    private func barButton(_ title: String, icon: String,
                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            if let icon {
-                VStack(spacing: 3) {
-                    Image(systemName: icon)
-                    Text(title).font(.caption2)
-                }
-            } else {
-                Text(title).font(.headline)
-                    .frame(minHeight: 34)
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                Text(title).font(.caption2)
             }
         }
     }
