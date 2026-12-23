@@ -8,14 +8,15 @@ final class Wave44RenderMeasureTests: XCTestCase {
 
     func testBallPanelEstimateDeterministic() {
         XCTAssertEqual(ReaderLayoutPolicy
-            .ballPanelContentEstimate(hasFavorites: true), 298)
+            .ballPanelContentEstimate(hasFavorites: true), 244)
         XCTAssertEqual(ReaderLayoutPolicy
-            .ballPanelContentEstimate(hasFavorites: false), 306)
-        // 竖屏不封顶、横屏封顶滚动
+            .ballPanelContentEstimate(hasFavorites: false), 249)
+        // 竖屏按内容高
         XCTAssertEqual(ReaderLayoutPolicy.ballPanelHeight(
-            contentHeight: 298, viewHeight: 863), 298)
-        // 横屏 350：可用高 350-16-52-8-8=266 封顶滚动
+            contentHeight: 244, viewHeight: 863), 244)
+        // 横屏 350：可用高 266 > 内容 244，不封顶
+        // （收紧后横屏也装得下，D-84）
         XCTAssertEqual(ReaderLayoutPolicy.ballPanelHeight(
-            contentHeight: 298, viewHeight: 350), 266)
+            contentHeight: 244, viewHeight: 350), 244)
     }
 }

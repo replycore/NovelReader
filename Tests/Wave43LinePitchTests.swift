@@ -19,12 +19,12 @@ final class Wave43LinePitchTests: XCTestCase {
 
     func testUsableHeightSmallMargin() {
         XCTAssertEqual(PagePaginator.usableHeight(
-            pageHeight: 789, lineHeight: 27), 783)
+            pageHeight: 789, lineHeight: 27), 787)
         XCTAssertEqual(PagePaginator.usableHeight(
             pageHeight: 90, lineHeight: 27), 100)
     }
 
-    /// 截图页复算：可用高 783，标题块 38，段距 14，
+    /// 截图页复算：可用高 787，标题块 38，段距 14，
     /// 行高 27 时一页应装下比截图 19 行更多的行，
     /// 页底剩余不足一行+段距
     func testScreenshotPageFillsToBottom() {

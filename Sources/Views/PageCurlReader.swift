@@ -100,12 +100,20 @@ enum PagePaginator {
         ceil(ascender - descender) + lineSpacing
     }
 
-    /// 装箱可用高：D-79 测高与渲染同行高后只留 6pt
-    /// 余量防末行贴边，页底空白至多一行（旧 max(12,
-    /// 0.6 行高) 是为测高偏差留的，偏差已根除）
+    /// 装箱可用高（D-84）：测高与渲染同 TextKit 引擎
+    /// 同行高，测高不再逐段垫 +2，只留 2pt 防末行
+    /// 贴边裁切；页底空白由拆段填满至多一行
     static func usableHeight(pageHeight: Double,
                              lineHeight: Double) -> Double {
-        max(pageHeight - 6, 100)
+        max(pageHeight - 2, 100)
+    }
+
+    /// 跨页拆段门槛（D-84）：剩余高装得下一整行
+    /// 就拆一行填满页底；旧 1.5 行阈值剩余 1–1.5
+    /// 行时整段下页，页底常空一至一行半
+    static func canSplitLine(remaining: Double,
+                             lineHeight: Double) -> Bool {
+        remaining >= lineHeight
     }
 
     /// 内嵌图装箱高（D-69 图片测高）：按像素宽高比算

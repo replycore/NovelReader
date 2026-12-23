@@ -235,18 +235,13 @@ struct ReaderView: View {
 
     @ViewBuilder
     private var menuBarsLayer: some View {
-        if (showBars || ttsPlayer.isActive), !showAa {
+        // 顶部缓存条已取消（D-84 srv 定）：缓存信息只在
+        // 悬浮窗展开面板/听书页，不再占阅读页顶部
+        if showBars, !showAa {
             VStack(spacing: 0) {
-                if showBars { topBar }
-                // 缓存条贴顶栏下（D-61），不透明底（D-65）
-                if ttsPlayer.isActive {
-                    // 菜单隐藏时页眉照常显示（D-67）：缓存条
-                    // 下移页眉占位高，不再压页眉文字
-                    cacheProgressBar
-                        .padding(.top, showBars ? 0 : headerReserve)
-                }
+                topBar
                 Spacer()
-                if showBars { bottomBar }
+                bottomBar
             }
             .zIndex(2)
             .transition(.opacity)
@@ -942,9 +937,13 @@ struct ReaderView: View {
                         spacingBefore: spacingBefore))
                     used += gap + height
                     rest = ""
-                } else if remaining < lineHeight * 1.5,
+                } else if !PagePaginator.canSplitLine(
+                              remaining: remaining,
+                              lineHeight: lineHeight),
                           !pages[pages.count - 1].isEmpty {
-                    // 剩余不足两行：整段下页，不拆孤行
+                    // 剩余装不下一整行才整段下页（D-84）：
+                    // 旧 1.5 行阈值页底常空一至一行半，
+                    // 装得下一行就拆一行填满
                     newPage()
                 } else {
                     let count = PagePaginator.prefixFittingCount(
@@ -998,7 +997,7 @@ struct ReaderView: View {
                          height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin],
             attributes: [.font: font], context: nil)
-        return ceil(rect.height) + 2
+        return ceil(rect.height)
     }
 
     /// 图片测高：像素宽高比（预热图或 ImageIO 只读尺寸，
@@ -1083,7 +1082,7 @@ struct ReaderView: View {
             with: CGSize(width: width, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin],
             attributes: attrs, context: nil)
-        return ceil(rect.height) + 2
+        return ceil(rect.height)
     }
 
     private func curlItemsColumn(_ items: [CurlPageItem]) -> some View {
@@ -1559,41 +1558,8 @@ struct ReaderView: View {
         return level >= 0 ? "\(Int(level * 100))%" : "电量—"
     }
 
-    // MARK: - 合成缓存进度 + 朗读悬浮球（第十一波 D-49）
-
-    /// 顶部细条：已缓存句/总句 + 提前缓存字数进度，实时更新；
-    /// 高度小、半透明底，不截点击不挡正文
-    private var cacheProgressBar: some View {
-        let p = ttsPlayer.cacheProgress
-        return VStack(spacing: 2) {
-            HStack(spacing: 6) {
-                Image(systemName: "waveform")
-                // 窗口口径（D-52）：分母是实际规划窗口，
-                // 不是整章句数/原始目标字数
-                Text("已缓存 \(p.cachedSentences)/\(p.plannedSentences) 句")
-                    .monospacedDigit()
-                if p.plannedChars > 0 {
-                    Text("已备 \(p.cachedAheadChars)/\(p.plannedChars) 字")
-                        .monospacedDigit()
-                }
-                if p.synthesizingCount > 0 {
-                    Text("合成中 \(p.synthesizingCount)")
-                }
-                Spacer()
-                Text("第 \(max(ttsPlayer.currentSentenceIndex + 1, 1)) 句")
-                    .monospacedDigit()
-            }
-            .font(.caption2)
-            ProgressView(value: p.aheadFraction).scaleEffect(y: 0.6)
-        }
-        .foregroundStyle(displaySettings.effectiveText)
-        .padding(.horizontal, 12).padding(.vertical, 5)
-        .background(displaySettings.effectiveBackground)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(barDivider).frame(height: 0.5)
-        }
-        .allowsHitTesting(false)
-    }
+    // MARK: - 朗读悬浮球（第十一波 D-49；缓存进度
+    // 在展开面板内，D-84 取消顶部缓存条）
 
     /// 悬浮球（D-74 srv 定）：点球=开始/暂停朗读，长按展开
     /// 小面板（上下句/停止/语速/收藏音色/定时关闭），拖动
@@ -1686,10 +1652,15 @@ struct ReaderView: View {
         // 高度按屏高封顶（与 ballBottomPadding 同口径，
         // ballPanelMaxHeight），不顶出屏
         ScrollView(showsIndicators: false) {
-        VStack(spacing: 6) {
+        VStack(spacing: 5) {
             Text("第 \(max(ttsPlayer.currentSentenceIndex + 1, 1))/\(ttsPlayer.sentences.count) 句 · 已缓存 \(ttsPlayer.cacheProgress.cachedSentences)/\(ttsPlayer.cacheProgress.plannedSentences) 句")
                 .font(.caption2).monospacedDigit().lineLimit(1)
-            HStack(spacing: 14) {
+            // 缓存进度条（D-84）：顶部条取消后只在展开
+            // 面板内显示，口径同旧顶部条 aheadFraction
+            ProgressView(value: ttsPlayer.cacheProgress.aheadFraction)
+                .scaleEffect(y: 0.6)
+                .frame(maxWidth: 252)
+            HStack(spacing: 10) {
                 ballButton("上一句", icon: "backward.fill") {
                     ttsPlayer.jumpToSentence(ttsPlayer.currentSentenceIndex - 1)
                 }
@@ -1740,7 +1711,7 @@ struct ReaderView: View {
             ballFavoriteVoices
             ballSleepTimer
         }
-        .padding(10)
+        .padding(9)
         }
         .frame(height: ReaderLayoutPolicy.ballPanelHeight(
             contentHeight: ReaderLayoutPolicy
@@ -1810,14 +1781,14 @@ struct ReaderView: View {
                         }
                     }
                 }
-                .frame(maxWidth: 300)
+                .frame(maxWidth: 252)
             }
             if let ballVoiceHint {
                 Text(ballVoiceHint).font(.caption2)
                     .foregroundStyle(.orange)
             }
         }
-        .frame(maxWidth: 300, alignment: .leading)
+        .frame(maxWidth: 252, alignment: .leading)
     }
 
     private func applyFavoriteVoice(_ favorite: FavoriteVoice) {
@@ -1874,14 +1845,14 @@ struct ReaderView: View {
                 }
             }
         }
-        .frame(maxWidth: 300, alignment: .leading)
+        .frame(maxWidth: 252, alignment: .leading)
     }
 
     private func sleepChip(_ title: String, selected: Bool,
                            action: @escaping () -> Void) -> some View {
         Button(title, action: action)
             .font(.caption2)
-            .padding(.horizontal, 8).padding(.vertical, 4)
+            .padding(.horizontal, 7).padding(.vertical, 4)
             .background(selected
                         ? displaySettings.effectiveText.opacity(0.18)
                         : Color.clear, in: Capsule())
