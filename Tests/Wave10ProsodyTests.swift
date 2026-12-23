@@ -38,8 +38,8 @@ final class Wave10ProsodyTests: XCTestCase {
         XCTAssertEqual(segments.map(\.text),
                        ["真的吗？！", "他愣住了……", "然后笑了！！"])
         XCTAssertEqual(segments[1].boundary, .sentence)
-        // 省略号档 650 在 min-max 450-1000 内微变
-        XCTAssertTrue((450...1000).contains(segments[1].pauseAfterMs))
+        // 省略号档降到指南下限 450，微变不低于下限（D-97）
+        XCTAssertTrue((450...800).contains(segments[1].pauseAfterMs))
     }
 
     func testMixedChineseEnglishAndBrackets() {
@@ -66,7 +66,7 @@ final class Wave10ProsodyTests: XCTestCase {
         let segments = plan(["他推开门。房间里空无一人。他突然意识到，事情远没有结束。"])
         XCTAssertEqual(segments.count, 3)
         XCTAssertEqual(segments[0].boundary, .sentence)
-        XCTAssertTrue((320...550).contains(segments[0].pauseAfterMs))
+        XCTAssertTrue((320...450).contains(segments[0].pauseAfterMs))
     }
 
     func testLongSentenceClauseSplit() {
@@ -91,9 +91,9 @@ final class Wave10ProsodyTests: XCTestCase {
         XCTAssertEqual(segments.count, 3)
         XCTAssertTrue(segments[0].isDialogue)
         XCTAssertTrue(segments[1].isDialogue)
-        // 人物切换对话档（300 微变 ±8%）
+        // 人物切换对话档（220 微变 ±8%，D-97 调短）
         XCTAssertEqual(segments[0].boundary, .dialogue)
-        XCTAssertTrue((270...330).contains(segments[0].pauseAfterMs))
+        XCTAssertTrue((200...240).contains(segments[0].pauseAfterMs))
         XCTAssertEqual(segments[1].boundary, .dialogue)
     }
 
@@ -108,17 +108,17 @@ final class Wave10ProsodyTests: XCTestCase {
     func testParagraphBoundaryOverridesSentence() {
         let segments = plan(["第一段结束。", "第二段开始。"])
         XCTAssertEqual(segments[0].boundary, .paragraph)
-        // 段落档 650 微变，不叠加句末 400（不出现 1050 量级）
-        XCTAssertTrue((590...710).contains(segments[0].pauseAfterMs))
+        // 段落档 450 微变，不叠加句末 320（D-97 调短）
+        XCTAssertTrue((410...490).contains(segments[0].pauseAfterMs))
     }
 
     func testSceneAndChapterBoundaries() {
         let segments = plan(["场景一结束。", "***", "场景二开始。"])
         XCTAssertEqual(segments.count, 2) // 场景标记不朗读
         XCTAssertEqual(segments[0].boundary, .scene)
-        XCTAssertTrue((920...1080).contains(segments[0].pauseAfterMs))
+        XCTAssertTrue((640...760).contains(segments[0].pauseAfterMs))
         XCTAssertEqual(segments[1].boundary, .chapter)
-        XCTAssertEqual(segments[1].pauseAfterMs, 1500)
+        XCTAssertEqual(segments[1].pauseAfterMs, 1000)
     }
 
     func testRawTextParagraphsAndTitle() {
@@ -148,7 +148,7 @@ final class Wave10ProsodyTests: XCTestCase {
         var tts = TTSSettings()
         tts.prosody = settings(.manual)
         let manual = SSMLBuilder.buildSentence("灯还亮着，他说。", settings: tts)
-        XCTAssertTrue(manual.contains("Comma-exact\" value=\"180ms\""))
+        XCTAssertTrue(manual.contains("Comma-exact\" value=\"140ms\""))
         XCTAssertTrue(manual.contains("Sentenceboundary-exact\" value=\"0ms\""))
         tts.prosody = settings(.hybrid)
         let hybrid = SSMLBuilder.buildSentence("灯还亮着，他说。", settings: tts)
@@ -178,8 +178,8 @@ final class Wave10ProsodyTests: XCTestCase {
         let slow = plan(paragraphs, settings(.manual, intensity: .slow))
         XCTAssertLessThan(compact[0].pauseAfterMs, slow[0].pauseAfterMs)
         // 章节档不乘系数
-        XCTAssertEqual(compact[1].pauseAfterMs, 1500)
-        XCTAssertEqual(slow[1].pauseAfterMs, 1500)
+        XCTAssertEqual(compact[1].pauseAfterMs, 1000)
+        XCTAssertEqual(slow[1].pauseAfterMs, 1000)
     }
 
     func testVariationDeterministic() {
@@ -199,7 +199,7 @@ final class Wave10ProsodyTests: XCTestCase {
             TTSSettings.self, from: Data(old.utf8))
         XCTAssertTrue(decoded.prosody.enabled)
         XCTAssertEqual(decoded.prosody.strategy, .hybrid)
-        XCTAssertEqual(decoded.prosody.paragraphPause, 650)
+        XCTAssertEqual(decoded.prosody.paragraphPause, 450)
 
         var changed = TTSSettings()
         changed.prosody.style = .fast
@@ -232,5 +232,50 @@ final class Wave10ProsodyTests: XCTestCase {
         let original = "他说：“走吧！”雾散了……"
         let segments = plan([original])
         XCTAssertEqual(segments.map(\.text).joined(), original)
+    }
+
+    // MARK: D-97 停顿调短与防叠加
+
+    func testShortenedDefaults() {
+        let d = ProsodySettings()
+        XCTAssertEqual(d.paragraphPause, 450)
+        XCTAssertEqual(d.dialoguePause, 220)
+        XCTAssertEqual(d.chapterPause, 1000)
+        let p = ProsodyParameters.preset(.novel)
+        XCTAssertEqual(p.comma.base, 140)
+        XCTAssertEqual(p.period.base, 320)
+        XCTAssertEqual(p.sentenceEnd, 320)
+        XCTAssertEqual(p.sceneChange, 700)
+        // 预设相对次序保留：快节奏 < 小说 < 舒缓
+        XCTAssertLessThan(ProsodyParameters.preset(.fast).paragraphEnd,
+                          p.paragraphEnd)
+        XCTAssertLessThan(p.paragraphEnd,
+                          ProsodyParameters.preset(.gentle).paragraphEnd)
+    }
+
+    func testSavedPausesNotOverwritten() throws {
+        // 已存滑杆值解码原样保留，新默认只影响缺字段/新装
+        let json = #"{"paragraphPause":650,"dialoguePause":300,"chapterPause":1500}"#
+        let decoded = try JSONDecoder().decode(
+            ProsodySettings.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.paragraphPause, 650)
+        XCTAssertEqual(decoded.dialoguePause, 300)
+        XCTAssertEqual(decoded.chapterPause, 1500)
+    }
+
+    func testManualAzureClausePauseNotDoubled() {
+        // Manual+Azure 逗号段停顿已在 SSML exact 里，
+        // 播放器间隔归零防双倍；导入引擎无 SSML 仍由播放器等
+        let long = "他沿着青石板路慢慢走过长长的巷子，看见两边店铺的灯火一盏接一盏亮起来，又听见远处传来隐约的钟声，心里忽然安定了许多。"
+        let azure = ProsodyController.plan(
+            title: nil, paragraphs: [long], settings: settings(),
+            capabilities: .azure)
+        XCTAssertEqual(azure.first?.boundary, .clause)
+        XCTAssertEqual(azure.first?.pauseAfterMs, 0)
+        let imported = ProsodyController.plan(
+            title: nil, paragraphs: [long], settings: settings(),
+            capabilities: .imported)
+        XCTAssertGreaterThan(imported.first!.pauseAfterMs, 0)
+        XCTAssertLessThan(imported.first!.pauseAfterMs, 200)
     }
 }

@@ -22,7 +22,7 @@ final class Wave11ReadingFeaturesTests: XCTestCase {
     func testContinuousPauseMs() {
         var settings = TTSSettings()
         XCTAssertTrue(settings.continuousChapter) // 默认开
-        XCTAssertEqual(ContinuousChapterPolicy.pauseMs(settings: settings), 1500)
+        XCTAssertEqual(ContinuousChapterPolicy.pauseMs(settings: settings), 1000)
         settings.prosody.chapterPause = 2000
         XCTAssertEqual(ContinuousChapterPolicy.pauseMs(settings: settings), 2000)
         settings.prosody.strategy = .native

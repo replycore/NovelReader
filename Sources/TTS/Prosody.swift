@@ -14,6 +14,9 @@ import Foundation
 // 章节 > 场景 > 段落 > 对话 > 句末 > 标点 > 短语 的优先级定档。
 // 引擎原生标点停顿无法精确测量：Manual 档的配置值是系统插入
 // 的静音目标，不宣称实际总静音与配置值等值（指南 §9）。
+// D-97 真机反馈停顿太长：默认/预设整体降到指南下限附近，
+// Hybrid 结构边界是在引擎原生句末停顿之上再补的间隔，
+// 故段落/对话默认低于指南总停顿中值；已存用户滑杆值不覆盖。
 
 // MARK: 设置
 
@@ -61,11 +64,11 @@ struct ProsodySettings: Codable, Equatable {
     var strategy: ProsodyStrategy = .hybrid
     var intensity: PauseIntensity = .natural
     /// 段落停顿（用户可调，预设按比例缩放此基准）
-    var paragraphPause: Int = 650
+    var paragraphPause: Int = 450
     /// 对话轮次切换停顿（用户可调，预设按比例缩放此基准）
-    var dialoguePause: Int = 300
+    var dialoguePause: Int = 220
     /// 章节结束/切换停顿（用户可调，不乘强度系数）
-    var chapterPause: Int = 1500
+    var chapterPause: Int = 1000
 
     /// 进音频缓存键的指纹：任一韵律参数变化换键防串音
     var fingerprint: String {
@@ -152,24 +155,24 @@ enum PunctuationKind: String, Equatable {
 
 struct ProsodyParameters: Equatable {
     // 标点（指南 §3.1）
-    var comma = PauseRange(base: 180, min: 140, max: 250)
-    var enumerationComma = PauseRange(base: 100, min: 70, max: 140)
-    var semicolon = PauseRange(base: 280, min: 220, max: 380)
-    var colon = PauseRange(base: 250, min: 180, max: 350)
-    var period = PauseRange(base: 400, min: 320, max: 550)
-    var question = PauseRange(base: 450, min: 350, max: 600)
-    var exclamation = PauseRange(base: 400, min: 300, max: 550)
-    var ellipsis = PauseRange(base: 650, min: 450, max: 1000)
-    var dash = PauseRange(base: 300, min: 200, max: 450)
+    var comma = PauseRange(base: 140, min: 140, max: 220)
+    var enumerationComma = PauseRange(base: 70, min: 70, max: 120)
+    var semicolon = PauseRange(base: 220, min: 220, max: 320)
+    var colon = PauseRange(base: 180, min: 180, max: 300)
+    var period = PauseRange(base: 320, min: 320, max: 450)
+    var question = PauseRange(base: 350, min: 350, max: 500)
+    var exclamation = PauseRange(base: 300, min: 300, max: 450)
+    var ellipsis = PauseRange(base: 450, min: 450, max: 800)
+    var dash = PauseRange(base: 200, min: 200, max: 350)
     // 语义（指南 §3.2）
-    var phraseJoin = 80        // 普通短语衔接
-    var ideaShift = 160        // 意群转换
-    var breath = 220           // 长句内部换气
-    var sentenceEnd = 400      // 普通句子结束
-    var dialogueTurn = 300     // 对话轮次切换
-    var paragraphEnd = 650     // 段落结束
-    var sceneChange = 1000     // 场景切换
-    var chapterEnd = 1500      // 章节结束
+    var phraseJoin = 50        // 普通短语衔接
+    var ideaShift = 120        // 意群转换
+    var breath = 160           // 长句内部换气
+    var sentenceEnd = 320      // 普通句子结束
+    var dialogueTurn = 220     // 对话轮次切换
+    var paragraphEnd = 450     // 段落结束
+    var sceneChange = 700      // 场景切换
+    var chapterEnd = 1000      // 章节结束
     /// 悬疑预设：悬念句（问号/省略号收尾）结束留白（指南 §7.2）
     var suspenseEnd: Int?
 
@@ -196,26 +199,26 @@ struct ProsodyParameters: Equatable {
         case .novel:
             break // 指南 §7.1 即基础表
         case .suspense:
-            p.ellipsis = PauseRange(base: 850, min: 650, max: 1000)
-            p.suspenseEnd = 700
-            p.dialogueTurn = 380 // 重要信息前留白（对话切换略长）
+            p.ellipsis = PauseRange(base: 650, min: 550, max: 800)
+            p.suspenseEnd = 500
+            p.dialogueTurn = 300 // 重要信息前留白（对话切换略长）
         case .fast:
-            p.comma = PauseRange(base: 160, min: 140, max: 180)
-            p.period = PauseRange(base: 300, min: 250, max: 350)
-            p.sentenceEnd = 300
-            p.dialogueTurn = 215
-            p.paragraphEnd = 500
+            p.comma = PauseRange(base: 120, min: 100, max: 160)
+            p.period = PauseRange(base: 250, min: 250, max: 320)
+            p.sentenceEnd = 250
+            p.dialogueTurn = 160
+            p.paragraphEnd = 350
         case .gentle:
-            p.comma = PauseRange(base: 225, min: 200, max: 250)
-            p.period = PauseRange(base: 500, min: 450, max: 550)
-            p.sentenceEnd = 500
-            p.ellipsis = PauseRange(base: 900, min: 800, max: 1000)
-            p.paragraphEnd = 800
-        case .science:
-            p.sentenceEnd = 450
+            p.comma = PauseRange(base: 200, min: 180, max: 240)
             p.period = PauseRange(base: 450, min: 400, max: 500)
-            p.paragraphEnd = 725
-            p.ideaShift = 200 // 意群分隔更清晰
+            p.sentenceEnd = 450
+            p.ellipsis = PauseRange(base: 700, min: 600, max: 800)
+            p.paragraphEnd = 600
+        case .science:
+            p.sentenceEnd = 380
+            p.period = PauseRange(base: 380, min: 350, max: 450)
+            p.paragraphEnd = 550
+            p.ideaShift = 150 // 意群分隔更清晰
         }
         return p
     }
@@ -640,9 +643,9 @@ enum ProsodyController {
         let params = ProsodyParameters.preset(settings.style)
         // 用户滑杆为基准，预设按比例缩放（小说档比例 1）
         let paragraphBase = scaled(settings.paragraphPause,
-                                   preset: params.paragraphEnd, novel: 650)
+                                   preset: params.paragraphEnd, novel: 450)
         let dialogueBase = scaled(settings.dialoguePause,
-                                  preset: params.dialogueTurn, novel: 300)
+                                  preset: params.dialogueTurn, novel: 220)
 
         struct Item {
             var raw: SemanticSegmenter.RawSegment
@@ -751,8 +754,19 @@ enum ProsodyController {
             case .manual:
                 break
             }
-            _ = capabilities // 能力决定 SSML 落点（ssmlSilenceValues），
-            // 段后间隔三策略下均由播放器执行，非 SSML 引擎同理
+            // 防叠加（D-97）：Manual + Azure 时逗号/顿号/分号
+            // 已由 SSML exact silence 写进本段音频，播放器再等
+            // 同一档就是双倍停顿；句末 Sentenceboundary 已置 0，
+            // 结构边界无 SSML 落点，仍由播放器间隔执行。
+            if settings.strategy == .manual,
+               capabilities.supportsSSML, boundary == .clause {
+                switch PunctuationAnalyzer.endingKind(of: item.raw.text) {
+                case .comma, .enumerationComma, .semicolon:
+                    pause = 0
+                default:
+                    break
+                }
+            }
             segments.append(ProsodySegment(
                 text: item.raw.text, originalText: item.raw.text,
                 pauseAfterMs: pause, boundary: boundary,
