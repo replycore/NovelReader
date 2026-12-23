@@ -7,12 +7,12 @@ struct HomeView: View {
     @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
     /// 首页听书悬浮球展开态（D-82）
     @State private var homeBallExpanded = false
-    /// 首页快速朗读（D-85）：失败明示/全屏听书/续章
+    /// 首页快速朗读（D-85/D-91）：失败明示/续章。
+    /// 首页起播只播+悬浮球，不进书不弹全屏
     @State private var quickListenError: String?
     @State private var quickListenBookID: UUID?
     @State private var quickListenToken = 0
     @State private var quickSleepRemaining: Int?
-    @State private var showQuickFullscreen = false
     @Environment(\.colorScheme) private var colorScheme
 
     // 深色配色（D-41）：底/卡片/chip 按外观双色，文字走语义色，
@@ -209,21 +209,6 @@ struct HomeView: View {
                         quickListenError = message
                         quickListenBookID = nil
                     }
-                }
-                .fullScreenCover(isPresented: $showQuickFullscreen) {
-                    FullscreenListeningView(
-                        bookTitle: ttsPlayer.nowPlayingTitle,
-                        chapterTitle: ttsPlayer.nowPlayingChapter,
-                        onPlay: {
-                            if ttsPlayer.state == .paused {
-                                ttsPlayer.resume()
-                            }
-                        },
-                        onStop: {
-                            ttsPlayer.stopAndClearCallbacks()
-                        })
-                    .environmentObject(store)
-                    .environmentObject(ttsPlayer)
                 }
                 .onAppear { checkGoalAchieved() }
                 .task { await attemptAutoReadOnLaunch() }
@@ -993,13 +978,13 @@ struct HomeView: View {
             quickSleepRemaining = SleepChapterPolicy
                 .initialRemaining(
                     sleepChapters: store.ttsSettings.sleepChapters)
+            // D-91：首页起播不进书不弹全屏，只播+
+            // 悬浮球；enterFullscreenOnPlay 只管书内
+            // 起播（ReaderView），此处不消费该设置
             playQuickChapter(book: book, chapters: chapters,
                              index: start.chapter,
                              fromSentence: start.sentence,
                              isAutoContinue: false)
-            if store.ttsSettings.enterFullscreenOnPlay {
-                showQuickFullscreen = true
-            }
         }
     }
 
@@ -1444,8 +1429,9 @@ struct HomeView: View {
                     if isSelecting {
                         bookItem(book) { listCell(book) }
                     } else {
-                        // 列表左滑快速朗读（D-85）：左滑
-                        // 一段出播放钮，继续滑直接朗读
+                        // 列表左滑快速朗读（D-85/D-91）：
+                        // 第一段只露指示钮不朗读，滑到
+                        // 第二段全滑松手才开始朗读
                         SwipeToListenRow(
                             isPause: badgeIsPause(book),
                             accent: accent,
@@ -1684,10 +1670,11 @@ struct GroupManagerView: View {
     }
 }
 
-/// 列表左滑快速朗读行（D-85）：书架列表是
-/// LazyVStack 无系统 swipeActions，自实现——
-/// 左滑一段露出播放钮（点按朗读），继续滑过
-/// 全滑阈值松手直接朗读；纵向滚动不拦截
+/// 列表左滑快速朗读行（D-85/D-91）：书架列表是
+/// LazyVStack 无系统 swipeActions，自实现两段——
+/// 第一段左滑只露出指示钮（不是按钮，点按只
+/// 收起不朗读，防误触），继续滑到第二段全滑
+/// 阈值松手才开始朗读；纵向滚动不拦截
 /// （横向位移占优才接管），右滑/小位移回弹
 private struct SwipeToListenRow<Content: View>: View {
     var isPause: Bool
@@ -1698,31 +1685,32 @@ private struct SwipeToListenRow<Content: View>: View {
     @State private var offset: CGFloat = 0
     @State private var revealed = false
 
-    private let revealWidth: CGFloat = 72
-    private let fullSwipe: CGFloat = 180
+    private var revealWidth: CGFloat {
+        QuickListenPolicy.swipeRevealWidth
+    }
 
     var body: some View {
         ZStack(alignment: .trailing) {
-            Button {
+            // 指示钮只作指示（D-91）：滑满第二段才
+            // 朗读，点它只收起行，不触发朗读
+            VStack(spacing: 3) {
+                Image(systemName: isPause
+                      ? "pause.fill" : "play.fill")
+                Text(isPause ? "全滑暂停" : "全滑朗读")
+                    .font(.caption2)
+            }
+            .foregroundStyle(.white)
+            .frame(width: revealWidth)
+            .frame(maxHeight: .infinity)
+            .background(accent,
+                        in: RoundedRectangle(cornerRadius: 12))
+            .opacity(offset < -8 ? 1 : 0)
+            .onTapGesture {
                 withAnimation(.easeOut(duration: 0.18)) {
                     offset = 0
                     revealed = false
                 }
-                onPlay()
-            } label: {
-                VStack(spacing: 3) {
-                    Image(systemName: isPause
-                          ? "pause.fill" : "play.fill")
-                    Text(isPause ? "暂停" : "朗读").font(.caption2)
-                }
-                .foregroundStyle(.white)
-                .frame(width: revealWidth)
-                .frame(maxHeight: .infinity)
-                .background(accent,
-                            in: RoundedRectangle(cornerRadius: 12))
             }
-            .buttonStyle(.plain)
-            .opacity(offset < -8 ? 1 : 0)
             content()
                 .offset(x: offset)
                 .simultaneousGesture(
@@ -1746,20 +1734,24 @@ private struct SwipeToListenRow<Content: View>: View {
                                 }
                                 return
                             }
-                            if offset < -fullSwipe {
+                            // 两段判定（D-91）：只有全滑
+                            // 松手才朗读，第一段只露出
+                            switch QuickListenPolicy
+                                .swipeOutcome(offset: offset) {
+                            case .play:
                                 withAnimation(
                                     .easeOut(duration: 0.18)) {
                                     offset = 0
                                     revealed = false
                                 }
                                 onPlay()
-                            } else if offset < -36 {
+                            case .reveal:
                                 withAnimation(
                                     .easeOut(duration: 0.18)) {
                                     offset = -revealWidth
                                     revealed = true
                                 }
-                            } else {
+                            case .close:
                                 withAnimation(
                                     .easeOut(duration: 0.18)) {
                                     offset = 0

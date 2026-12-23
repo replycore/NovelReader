@@ -294,6 +294,8 @@ struct TTSView: View {
                 .font(.caption2).foregroundStyle(.secondary)
             Toggle("听书时进入全屏",
                    isOn: $store.ttsSettings.enterFullscreenOnPlay)
+            Text("仅书内开始朗读时进入全屏听书；首页快速朗读不进书、不弹全屏，只显示悬浮球。")
+                .font(.caption2).foregroundStyle(.secondary)
             Toggle("进入听书界面直接播放",
                    isOn: $store.ttsSettings.fullscreenAutoPlay)
             Picker("全屏听书时屏幕常亮",

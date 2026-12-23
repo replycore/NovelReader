@@ -214,4 +214,31 @@ enum QuickListenPolicy {
                              isPlayingOrSynthesizing: Bool) -> Bool {
         isCurrentBook && isPlayingOrSynthesizing
     }
+
+    // MARK: 列表左滑两段（D-91）
+
+    /// 第一段露出指示钮的宽度
+    static let swipeRevealWidth: CGFloat = 72
+    /// 松手停在露出态的最小左滑距离
+    static let swipeRevealThreshold: CGFloat = 36
+    /// 第二段全滑阈值：滑过才算开始朗读
+    static let swipeFullThreshold: CGFloat = 180
+
+    enum SwipeOutcome: Equatable {
+        /// 回弹关闭，不朗读
+        case close
+        /// 停在第一段露出指示钮，不朗读
+        /// （指示钮点按同样不朗读，防误触）
+        case reveal
+        /// 全滑松手，开始朗读
+        case play
+    }
+
+    /// 左滑松手判定（offset 为行位移，左滑为负）。
+    /// 只有第二段全滑才朗读；第一段只露出指示
+    static func swipeOutcome(offset: CGFloat) -> SwipeOutcome {
+        if offset < -swipeFullThreshold { return .play }
+        if offset < -swipeRevealThreshold { return .reveal }
+        return .close
+    }
 }
