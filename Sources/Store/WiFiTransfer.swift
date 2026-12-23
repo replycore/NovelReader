@@ -205,7 +205,9 @@ enum WiFiHTTP {
         var encoded = ""
         for byte in filename.utf8 {
             let scalar = UnicodeScalar(byte)
-            if CharacterSet.alphanumerics.contains(scalar)
+            // 不能只用 CharacterSet.alphanumerics：含非 ASCII 字母，
+            // UTF-8 高位字节会被当字母直通不编码（同 CoverSearch 口径）
+            if (scalar.isASCII && CharacterSet.alphanumerics.contains(scalar))
                 || "!#$&+-.^_`|~".unicodeScalars.contains(scalar) {
                 encoded.append(Character(scalar))
             } else {
