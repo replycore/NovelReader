@@ -29,6 +29,25 @@ struct HomeView: View {
                              : Color(red: 0.13, green: 0.42, blue: 0.33)
     }
     @State private var searchText = ""
+    // D-89 首页跨书全文搜索：搜全部书籍正文按书分组
+    @State private var showLibrarySearch = false
+    @State private var libraryQuery = ""
+    @State private var libraryUsedQuery = ""
+    @State private var libraryGroups: [LibrarySearchGroup] = []
+    @State private var isLibrarySearching = false
+    @State private var librarySearched = false
+    @State private var librarySearchTask: Task<Void, Never>?
+    @State private var librarySearchWorkTask:
+        Task<[LibrarySearchGroup], Never>?
+    @State private var librarySearchRoute: LibrarySearchRoute?
+
+    struct LibrarySearchRoute: Identifiable, Hashable {
+        var bookID: UUID
+        var jump: SearchJumpTarget
+        var id: String {
+            "\(bookID)-\(jump.chapterIndex)-\(jump.paragraphIndex)"
+        }
+    }
     @State private var selectedFormat: String? = nil
     @State private var showImporter = false
     @State private var showSettings = false
@@ -208,6 +227,12 @@ struct HomeView: View {
                 }
                 .onAppear { checkGoalAchieved() }
                 .task { await attemptAutoReadOnLaunch() }
+                .navigationDestination(item: $librarySearchRoute) { route in
+                    if let book = store.books.first(
+                        where: { $0.id == route.bookID }) {
+                        ReaderView(book: book, searchJump: route.jump)
+                    }
+                }
                 .navigationDestination(item: $autoReadRoute) { route in
                     if let book = store.books.first(
                         where: { $0.id == route.entry.bookID }) {
@@ -486,6 +511,9 @@ struct HomeView: View {
                 }
                 .sheet(isPresented: $showSettings) { SettingsView().appAppearance() }
                 .sheet(isPresented: $showWiFi) { WiFiTransferView().appAppearance() }
+                .sheet(isPresented: $showLibrarySearch) {
+                    librarySearchSheet.appAppearance()
+                }
                 .sheet(isPresented: $showGroupManager) { GroupManagerView().appAppearance() }
                 .sheet(item: $editTarget) { book in
                     BookInfoEditorView(book: book, isImport: false) { result in
@@ -520,17 +548,167 @@ struct HomeView: View {
 
     private var searchField: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("搜索书名或作者", text: $searchText)
-                .autocorrectionDisabled()
-            if !searchText.isEmpty {
-                Button { searchText = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("搜索书名或作者", text: $searchText)
+                    .autocorrectionDisabled()
+                if !searchText.isEmpty {
+                    Button { searchText = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(cardBackground,
+                        in: RoundedRectangle(cornerRadius: 10))
+            // 跨书全文搜索入口（D-89）：搜全部书籍正文
+            Button {
+                libraryQuery = searchText
+                showLibrarySearch = true
+            } label: {
+                Label("全文", systemImage: "text.magnifyingglass")
+                    .font(.subheadline)
+            }
+            .buttonStyle(.bordered)
+            .disabled(store.books.isEmpty)
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(cardBackground, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// 跨书全文搜索页（D-89）：结果按书分组，点结果进书
+    /// 定位章+段高亮；逐本后台加载章节扫描不卡 UI，
+    /// 新搜索取消旧任务旧结果不回填（同书内 D-53 口径）
+    private var librarySearchSheet: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("搜索全部书籍正文", text: $libraryQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                        .onSubmit { runLibrarySearch() }
+                    if isLibrarySearching {
+                        ProgressView().controlSize(.small)
+                    }
+                    Button("搜索") { runLibrarySearch() }
+                        .disabled(libraryQuery.trimmingCharacters(
+                            in: .whitespaces).isEmpty)
+                }
+                .padding(12)
+                if isLibrarySearching, libraryGroups.isEmpty {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("正在搜索全部书籍…")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if libraryGroups.isEmpty {
+                    ContentUnavailableView(
+                        librarySearched ? "没有找到" : "跨书全文搜索",
+                        systemImage: "text.magnifyingglass",
+                        description: Text(librarySearched
+                            ? "全部书籍正文都没有命中，换个关键词试试。"
+                            : "输入关键词搜索全部书籍正文，结果按书分组，点结果进书定位。"))
+                        .frame(maxHeight: .infinity)
+                } else {
+                    List {
+                        ForEach(libraryGroups) { group in
+                            Section {
+                                ForEach(group.hits) { hit in
+                                    Button {
+                                        showLibrarySearch = false
+                                        librarySearchRoute =
+                                            LibrarySearchRoute(
+                                                bookID: group.bookID,
+                                                jump: SearchJumpTarget(
+                                                    chapterIndex:
+                                                        hit.chapterIndex,
+                                                    paragraphIndex:
+                                                        hit.paragraphIndex,
+                                                    query:
+                                                        libraryUsedQuery))
+                                    } label: {
+                                        VStack(alignment: .leading,
+                                               spacing: 3) {
+                                            Text(hit.chapterTitle)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                            Text(hit.excerpt)
+                                                .font(.subheadline)
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(3)
+                                        }
+                                    }
+                                }
+                            } header: {
+                                Text("《\(group.bookTitle)》· \(group.hits.count) 处")
+                            }
+                        }
+                    }
+                    if libraryGroups.reduce(0, { $0 + $1.hits.count })
+                        >= LibrarySearchAccumulator.totalLimit {
+                        Text("只显示前 \(LibrarySearchAccumulator.totalLimit) 条，请缩小关键词。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .padding(.vertical, 6)
+                    }
+                }
+            }
+            .navigationTitle("跨书全文搜索")
+            .navigationBarTitleDisplayMode(.inline)
+            .onDisappear {
+                librarySearchTask?.cancel()
+                librarySearchWorkTask?.cancel()
+                isLibrarySearching = false
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func runLibrarySearch() {
+        librarySearchTask?.cancel()
+        librarySearchWorkTask?.cancel()
+        let query = libraryQuery
+        libraryUsedQuery = query
+        // 主线程快照：书+目录+该书显示形态（繁体按书设置，
+        // 与书内搜索同口径）；章节逐本后台加载不驻内存
+        let snapshot = store.books.map { book in
+            (book: book, dir: store.bookDir(book),
+             traditional: store.effectiveSettings(
+                bookID: book.id).traditional)
+        }
+        isLibrarySearching = true
+        librarySearched = false
+        let work = Task.detached(priority: .userInitiated) {
+            var accumulator = LibrarySearchAccumulator()
+            for entry in snapshot {
+                if Task.isCancelled { break }
+                let chapters = LibraryStore.loadChapters(
+                    book: entry.book, bookDir: entry.dir)
+                let hits = BookSearch.search(
+                    chapters: chapters, query: query,
+                    traditional: entry.traditional,
+                    limit: accumulator.nextBookLimit,
+                    shouldContinue: { !Task.isCancelled })
+                if !accumulator.add(bookID: entry.book.id,
+                                    bookTitle: entry.book.title,
+                                    hits: hits) {
+                    break
+                }
+            }
+            return accumulator.groups
+        }
+        librarySearchWorkTask = work
+        librarySearchTask = Task {
+            let groups = await work.value
+            guard !Task.isCancelled else { return }
+            libraryGroups = groups
+            isLibrarySearching = false
+            librarySearched = true
+        }
     }
 
     private func continueCard(_ book: Book) -> some View {

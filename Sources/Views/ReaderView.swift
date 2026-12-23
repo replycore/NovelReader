@@ -135,6 +135,8 @@ struct ReaderView: View {
     var resumeEntry: ListeningHistoryEntry?
     /// 冷启动自动开书入口（D-60/D-61）：只定位不自动朗读
     var isAutoReadLaunch = false
+    /// 首页跨书全文搜索入口（D-89）：进书定位章+段并高亮
+    var searchJump: SearchJumpTarget?
     @State private var didResume = false
     /// 章节后台加载中（D-53 大书打开不卡）
     @State private var isLoadingChapters = false
@@ -145,12 +147,20 @@ struct ReaderView: View {
     }
 
     init(book: Book, resumeEntry: ListeningHistoryEntry? = nil,
-         isAutoReadLaunch: Bool = false) {
+         isAutoReadLaunch: Bool = false,
+         searchJump: SearchJumpTarget? = nil) {
         self.book = book
         self.resumeEntry = resumeEntry
         self.isAutoReadLaunch = isAutoReadLaunch
-        _chapterIndex = State(initialValue: resumeEntry?.chapterIndex
+        self.searchJump = searchJump
+        _chapterIndex = State(initialValue: searchJump?.chapterIndex
+                              ?? resumeEntry?.chapterIndex
                               ?? book.currentChapter)
+        _anchorParagraph = State(
+            initialValue: searchJump?.paragraphIndex ?? 0)
+        _searchHighlightTerms = State(initialValue: searchJump.map {
+            BookSearch.queryVariants($0.query)
+        } ?? [])
     }
 
     private var settings: ReaderSettings {
@@ -369,8 +379,17 @@ struct ReaderView: View {
                         guard loadToken == chaptersLoadToken else { return }
                         chapters = loaded
                         isLoadingChapters = false
-                        chapterIndex = min(max(book.currentChapter, 0),
-                                           max(chapters.count - 1, 0))
+                        // 跨书搜索进书（D-89）：定位搜索章+段，
+                        // 不被进度章重置；pendingAnchor 防
+                        // chapterIndex onChange 把锚点清零
+                        if let searchJump {
+                            pendingAnchor = searchJump.paragraphIndex
+                            anchorParagraph = searchJump.paragraphIndex
+                        }
+                        chapterIndex = min(
+                            max(searchJump?.chapterIndex
+                                ?? book.currentChapter, 0),
+                            max(chapters.count - 1, 0))
                         sliderValue = chapters.isEmpty ? 0
                             : Double(chapterIndex)
                                 / Double(max(chapters.count - 1, 1))
@@ -662,7 +681,7 @@ struct ReaderView: View {
             refreshCurlPages()
             updateCharacterStats()
             // 听书历史一键续播（D-52）：跳到记录章、从记录句开始
-            if let resumeEntry, !didResume,
+            if searchJump == nil, let resumeEntry, !didResume,
                resumeEntry.bookID == book.id,
                chapters.indices.contains(resumeEntry.chapterIndex) {
                 didResume = true

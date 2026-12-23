@@ -133,6 +133,48 @@ enum BookSearch {
     }
 }
 
+/// 跨书全文搜索跳转目标（D-89）：首页搜全部书籍正文，
+/// 点结果进书定位章+段并高亮搜索词（简繁变体同书内口径）。
+struct SearchJumpTarget: Equatable, Hashable {
+    var chapterIndex: Int
+    var paragraphIndex: Int
+    var query: String
+}
+
+/// 跨书搜索结果按书分组（D-89）。
+struct LibrarySearchGroup: Identifiable, Equatable {
+    var bookID: UUID
+    var bookTitle: String
+    var hits: [BookSearchHit]
+    var id: UUID { bookID }
+}
+
+/// 跨书搜索累加器：逐本喂命中（调用方逐本加载章节，
+/// 不把全库章节同时驻内存），单本/总量双上限防长篇
+/// 淹没结果；达到总量上限后 add 返回 false 停扫。
+struct LibrarySearchAccumulator: Equatable {
+    static let perBookLimit = 50
+    static let totalLimit = 300
+    private(set) var groups: [LibrarySearchGroup] = []
+    private(set) var totalHits = 0
+    var reachedLimit: Bool { totalHits >= Self.totalLimit }
+    /// 本书还可取多少条（传给 BookSearch.search 的 limit）
+    var nextBookLimit: Int {
+        min(Self.perBookLimit, Self.totalLimit - totalHits)
+    }
+    @discardableResult
+    mutating func add(bookID: UUID, bookTitle: String,
+                      hits: [BookSearchHit]) -> Bool {
+        let capped = Array(hits.prefix(max(nextBookLimit, 0)))
+        if !capped.isEmpty {
+            groups.append(LibrarySearchGroup(
+                bookID: bookID, bookTitle: bookTitle, hits: capped))
+            totalHits += capped.count
+        }
+        return !reachedLimit
+    }
+}
+
 /// 阅读计时防挂机：前台停留才计时，无操作超过 idleLimit 秒后
 /// 暂停累计（操作=翻页/点按/滚动锚点变化/朗读中，ReaderView
 /// 更新 lastInteraction）。纯逻辑可单测，ReaderView 每 5 秒 tick。
