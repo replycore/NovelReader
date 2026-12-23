@@ -58,6 +58,14 @@ struct SettingsView: View {
             .pickerStyle(.segmented)
             Text(store.appearanceMode.detailText)
                 .font(.caption2).foregroundStyle(.secondary)
+            Picker("屏幕方向", selection: $store.orientationLock) {
+                ForEach(OrientationLock.allCases) {
+                    Text($0.rawValue).tag($0)
+                }
+            }
+            .pickerStyle(.segmented)
+            Text(store.orientationLock.detailText)
+                .font(.caption2).foregroundStyle(.secondary)
         }
     }
 

@@ -29,6 +29,14 @@ final class LibraryStore: ObservableObject {
     }
     /// App 外观三档（D-41），默认跟随系统
     @Published var appearanceMode: AppearanceMode = .system { didSet { saveSettings() } }
+    /// 屏幕方向锁定三档（D-88），默认跟随系统；改档
+    /// 当场应用并镜像 UserDefaults 供 delegate 查询
+    @Published var orientationLock: OrientationLock = .system {
+        didSet {
+            saveSettings()
+            OrientationLockApplier.apply(orientationLock)
+        }
+    }
     /// 爱阅记 .nrs 导入的听书配置（D-43）；本体单独存 Application
     /// Support 并排除备份——headers 里可能带 authorization token，
     /// 不进 Documents/settings.json
@@ -100,6 +108,7 @@ final class LibraryStore: ObservableObject {
         var tts: TTSSettings?
         var rules: [FilterRule]?
         var appearance: AppearanceMode?
+        var orientation: OrientationLock?
         var bookmarks: [Bookmark]?
         var notes: [HighlightNote]?
         var groups: [BookGroup]?
@@ -115,6 +124,7 @@ final class LibraryStore: ObservableObject {
              presets: [ReaderPreset]?, shelf: ShelfSettings?,
              customFonts: [CustomFont]?, tts: TTSSettings?,
              rules: [FilterRule]?, appearance: AppearanceMode?,
+             orientation: OrientationLock? = nil,
              bookmarks: [Bookmark]?, notes: [HighlightNote]?,
              groups: [BookGroup]?, dailyGoalMinutes: Int?,
              dailyLogs: [DailyReadingLog]?,
@@ -127,6 +137,7 @@ final class LibraryStore: ObservableObject {
             self.presets = presets; self.shelf = shelf
             self.customFonts = customFonts; self.tts = tts
             self.rules = rules; self.appearance = appearance
+            self.orientation = orientation
             self.bookmarks = bookmarks; self.notes = notes
             self.groups = groups; self.dailyGoalMinutes = dailyGoalMinutes
             self.dailyLogs = dailyLogs
@@ -147,6 +158,8 @@ final class LibraryStore: ObservableObject {
             tts = c.decodeTolerant(TTSSettings.self, forKey: .tts)
             rules = c.decodeTolerant([FilterRule].self, forKey: .rules)
             appearance = c.decodeTolerant(AppearanceMode.self, forKey: .appearance)
+            orientation = c.decodeTolerant(
+                OrientationLock.self, forKey: .orientation)
             bookmarks = c.decodeTolerant([Bookmark].self, forKey: .bookmarks)
             notes = c.decodeTolerant([HighlightNote].self, forKey: .notes)
             groups = c.decodeTolerant([BookGroup].self, forKey: .groups)
@@ -165,7 +178,7 @@ final class LibraryStore: ObservableObject {
         }
         private enum CodingKeys: String, CodingKey {
             case reader, resolver, presets, shelf, customFonts, tts
-            case rules, appearance, bookmarks, notes, groups
+            case rules, appearance, orientation, bookmarks, notes, groups
             case dailyGoalMinutes, dailyLogs, goalCelebratedDayKey
             case listeningHistory, replacementRules, pronunciationRules
             case paragraphSkipRules
@@ -946,6 +959,7 @@ final class LibraryStore: ObservableObject {
         ttsSettings = bundle.tts ?? TTSSettings()
         filterRules = bundle.rules ?? FilterRule.defaults
         appearanceMode = bundle.appearance ?? .system
+        orientationLock = bundle.orientation ?? .system
         bookmarks = bundle.bookmarks ?? []
         notes = bundle.notes ?? []
         groups = bundle.groups ?? []
@@ -970,6 +984,7 @@ final class LibraryStore: ObservableObject {
                                     customFonts: customFonts,
                                     tts: ttsSettings, rules: filterRules,
                                     appearance: appearanceMode,
+                                    orientation: orientationLock,
                                     bookmarks: bookmarks, notes: notes,
                                     groups: groups,
                                     dailyGoalMinutes: dailyGoalMinutes,
@@ -1172,7 +1187,8 @@ final class LibraryStore: ObservableObject {
             presets: stripped.presets,
             shelf: shelfSettings, customFonts: existingFonts,
             tts: BackupLogic.sanitizedTTS(ttsSettings), rules: filterRules,
-            appearance: appearanceMode, bookmarks: bookmarks, notes: notes,
+            appearance: appearanceMode, orientation: orientationLock,
+            bookmarks: bookmarks, notes: notes,
             groups: groups, dailyGoalMinutes: dailyGoalMinutes,
             dailyLogs: dailyLogs,
             goalCelebratedDayKey: goalCelebratedDayKey,
@@ -1349,6 +1365,9 @@ final class LibraryStore: ObservableObject {
         ttsSettings = BackupLogic.sanitizedTTS(manifest.tts)
         filterRules = manifest.rules
         if let appearance = manifest.appearance { appearanceMode = appearance }
+        if let orientation = manifest.orientation {
+            orientationLock = orientation
+        }
         // 分组/每日目标随备份恢复（旧备份无此字段保持本机值，D-50）；
         // 自定义封面文件在 Books/<id>/ 内已随目录恢复
         if let restoredGroups = manifest.groups { groups = restoredGroups }

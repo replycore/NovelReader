@@ -1,7 +1,21 @@
 import SwiftUI
+import UIKit
+
+/// 方向锁定（D-88）：系统问窗口支持方向时按当前档答，
+/// 改档经 OrientationLockApplier 请求几何更新当场转。
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        OrientationLock.mirrored.mask
+    }
+}
 
 @main
 struct NovelReaderApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self)
+    private var appDelegate
     @StateObject private var store = LibraryStore()
     @StateObject private var ttsPlayer = AzureTTSPlayer()
     @Environment(\.scenePhase) private var scenePhase

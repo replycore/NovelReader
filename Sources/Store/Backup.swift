@@ -23,6 +23,8 @@ struct BackupManifest: Codable {
     var tts: TTSSettings = TTSSettings()
     var rules: [FilterRule] = []
     var appearance: AppearanceMode?
+    /// 方向锁定（D-88，旧备份无此字段为 nil 保持本机值）
+    var orientation: OrientationLock?
     var bookmarks: [Bookmark] = []
     var notes: [HighlightNote] = []
     /// 第十二波 D-50：分组/每日目标（旧备份无此字段为 nil，
@@ -38,7 +40,7 @@ struct BackupManifest: Codable {
 
     private enum CodingKeys: String, CodingKey {
         case version, exportedAt, books, resolver, presets, shelf
-        case customFonts, tts, rules, appearance, bookmarks, notes
+        case customFonts, tts, rules, appearance, orientation, bookmarks, notes
         case groups, dailyGoalMinutes, dailyLogs, goalCelebratedDayKey
         case listeningHistory
     }
@@ -46,6 +48,7 @@ struct BackupManifest: Codable {
          presets: [ReaderPreset] = [], shelf: ShelfSettings? = nil,
          customFonts: [CustomFont] = [], tts: TTSSettings = TTSSettings(),
          rules: [FilterRule] = [], appearance: AppearanceMode? = nil,
+         orientation: OrientationLock? = nil,
          bookmarks: [Bookmark] = [], notes: [HighlightNote] = [],
          groups: [BookGroup]? = nil, dailyGoalMinutes: Int? = nil,
          dailyLogs: [DailyReadingLog]? = nil,
@@ -55,6 +58,7 @@ struct BackupManifest: Codable {
         self.presets = presets; self.shelf = shelf
         self.customFonts = customFonts; self.tts = tts
         self.rules = rules; self.appearance = appearance
+        self.orientation = orientation
         self.bookmarks = bookmarks; self.notes = notes
         self.groups = groups; self.dailyGoalMinutes = dailyGoalMinutes
         self.dailyLogs = dailyLogs
@@ -74,6 +78,8 @@ struct BackupManifest: Codable {
         tts = c.decodeTolerant(TTSSettings.self, forKey: .tts) ?? TTSSettings()
         rules = c.decodeTolerant([FilterRule].self, forKey: .rules) ?? []
         appearance = c.decodeTolerant(AppearanceMode.self, forKey: .appearance)
+        orientation = c.decodeTolerant(
+            OrientationLock.self, forKey: .orientation)
         bookmarks = c.decodeTolerant([Bookmark].self, forKey: .bookmarks) ?? []
         notes = c.decodeTolerant([HighlightNote].self, forKey: .notes) ?? []
         groups = c.decodeTolerant([BookGroup].self, forKey: .groups)

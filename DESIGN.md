@@ -2270,3 +2270,24 @@ Wave51 单测 2 项，总计 376。本地攒批（与
 D-81~D-86 同批）。真机清单：杀进程重开首次打开
 书正文直接自设字体无闪变；换未下载字体保存后
 准备提示后真字体，不先闪系统字体。
+
+## D-88 屏幕方向锁定（2026-12-24）
+
+srv：屏幕方向支持锁定。设置「外观」区加方向三档
+（跟随系统/锁定竖屏/锁定横屏），默认跟随。
+范围论证后定全局：方向是 window 级系统属性，
+逐页锁会在进出阅读页反复旋转；全局覆盖首页/
+阅读/全屏听书/设置，文案逐档明示范围，锁定
+横屏阅读页自动双页（既有横屏逻辑）。
+真实现：AppDelegate supportedInterfaceOrientations
+按当前档答掩码（跟随=竖+左右横，与 Info.plist
+一致不含倒置）；改档 OrientationLockApplier 镜像
+UserDefaults（delegate 在 store 加载前查询）+
+setNeedsUpdateOfSupportedInterfaceOrientations +
+requestGeometryUpdate 当场转到目标方向，跟随档
+只刷新不强转。持久化 settings.json（容错解码，
+旧数据默认跟随）+ 备份清单同走。容器内最终
+方向取决于宿主窗口，文案明示不假装。
+Wave52 单测 4 项，总计 380。本地攒批（与
+D-81~D-87 同批）。真机清单：锁竖屏转动不转、
+锁横屏当场横过来阅读双页、回跟随恢复转动。

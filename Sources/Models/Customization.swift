@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 // MARK: - 第六波自定义枚举（D-26）
 
@@ -24,6 +25,68 @@ enum AppearanceMode: String, Codable, CaseIterable, Identifiable {
             return "浅色：始终浅色，不随系统深色模式变化。"
         case .dark:
             return "深色：始终深色，阅读页自动夜间（可在 Aa 关）。"
+        }
+    }
+}
+
+/// 屏幕方向锁定三档（D-88）：全局生效（首页/阅读页/
+/// 全屏听书/设置同一方向），默认跟随系统。论证：方向是
+/// window 级系统属性，逐页切换会在进出阅读页时反复
+/// 旋转界面；全局一档行为可预期，界面明示范围。
+/// 真实现走 AppDelegate supportedInterfaceOrientations
+/// + requestGeometryUpdate（OrientationLockApplier），
+/// 不是假开关；在容器（如 LiveStore）内运行时最终
+/// 方向取决于宿主窗口，界面文案明示。
+enum OrientationLock: String, Codable, CaseIterable, Identifiable {
+    case system = "跟随系统", portrait = "锁定竖屏", landscape = "锁定横屏"
+    var id: String { rawValue }
+    /// 系统方向掩码：跟随=竖+左右横（与 Info.plist
+    /// UISupportedInterfaceOrientations 一致，不含倒置）
+    var mask: UIInterfaceOrientationMask {
+        switch self {
+        case .system: return [.portrait, .landscapeLeft, .landscapeRight]
+        case .portrait: return .portrait
+        case .landscape: return .landscape
+        }
+    }
+    var detailText: String {
+        switch self {
+        case .system:
+            return "跟随系统：随设备转动竖横切换，全局生效（首页/阅读/全屏听书/设置）。"
+        case .portrait:
+            return "锁定竖屏：全局保持竖屏（首页/阅读/全屏听书/设置），转动设备不旋转。在容器内运行时最终方向取决于宿主窗口。"
+        case .landscape:
+            return "锁定横屏：全局保持横屏（首页/阅读/全屏听书/设置），阅读页自动双页。在容器内运行时最终方向取决于宿主窗口。"
+        }
+    }
+    /// AppDelegate 在 store 加载前就要答方向，当前档
+    /// 镜像一份到 UserDefaults（settings.json 为准，
+    /// 镜像只供启动首帧与 delegate 查询）
+    static let defaultsKey = "orientationLock"
+    static var mirrored: OrientationLock {
+        UserDefaults.standard.string(forKey: defaultsKey)
+            .flatMap(OrientationLock.init(rawValue:)) ?? .system
+    }
+    func mirror() {
+        UserDefaults.standard.set(rawValue, forKey: Self.defaultsKey)
+    }
+}
+
+/// 方向锁定应用器（D-88）：改档当场请求系统转到
+/// 目标方向并刷新支持方向；跟随系统只刷新不强转。
+enum OrientationLockApplier {
+    @MainActor
+    static func apply(_ lock: OrientationLock) {
+        lock.mirror()
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene
+            else { continue }
+            windowScene.keyWindow?.rootViewController?
+                .setNeedsUpdateOfSupportedInterfaceOrientations()
+            if lock != .system {
+                windowScene.requestGeometryUpdate(
+                    .iOS(interfaceOrientations: lock.mask))
+            }
         }
     }
 }
