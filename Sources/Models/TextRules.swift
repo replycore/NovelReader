@@ -421,8 +421,7 @@ enum TextRuleEngine {
                     while let charRange = text.range(
                         of: rule.character, range: inner) {
                         hits.append((charRange, rule))
-                        inner = charRange.upperBound
-                            ..<found.upperBound
+                        inner = charRange.upperBound..<found.upperBound
                     }
                 }
                 search = found.upperBound..<text.endIndex
