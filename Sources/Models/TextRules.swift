@@ -488,55 +488,6 @@ enum TextRuleEngine {
         cache[pattern] = compiled
         return compiled
     }
-}
-
-enum TextRuleEngine {
-    /// 正文替换：按规则顺序字面替换（非正则），
-    /// 只应用启用且作用域匹配的规则
-    static func applyReplacements(_ text: String,
-                                  rules: [TextReplacementRule],
-                                  bookID: UUID) -> String {
-        var result = text
-        for rule in rules where rule.applies(to: bookID)
-            && !rule.source.isEmpty {
-            result = result.replacingOccurrences(
-                of: rule.source, with: rule.replacement)
-        }
-        return result
-    }
-
-    static func applicablePronunciations(
-        _ rules: [PronunciationRule], bookID: UUID
-    ) -> [PronunciationRule] {
-        rules.filter { $0.applies(to: bookID) && !$0.word.isEmpty }
-    }
-
-    /// 拼音合法性：字母/声调数字/空格（ü 写 v），
-    /// 防 SSML 属性注入；非法返回 nil 不注入
-    static func normalizedPinyin(_ raw: String) -> String? {
-        let s = raw.trimmingCharacters(in: .whitespaces)
-            .lowercased()
-            .replacingOccurrences(of: "ü", with: "v")
-        guard !s.isEmpty, s.count <= 60,
-              s.allSatisfy({ $0.isLetter && $0.isASCII
-                             || $0.isNumber || $0 == " " })
-        else { return nil }
-        return s
-    }
-
-    /// 导入引擎读音口径：有同音字换同音字，否则换拼音文本
-    static func applyForImportedEngine(
-        _ text: String, rules: [PronunciationRule]) -> String {
-        var result = text
-        for rule in rules where rule.enabled && !rule.word.isEmpty {
-            let spoken = rule.homophone.isEmpty
-                ? (normalizedPinyin(rule.pinyin) ?? rule.word)
-                : rule.homophone
-            result = result.replacingOccurrences(
-                of: rule.word, with: spoken)
-        }
-        return result
-    }
 
     /// 规则指纹（音频缓存键/句计划失效用）
     static func fingerprint(replacements: [TextReplacementRule],
