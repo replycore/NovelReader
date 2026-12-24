@@ -7,6 +7,8 @@ struct HomeView: View {
     @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
     /// 首页听书悬浮球展开态（D-82）
     @State private var homeBallExpanded = false
+    /// 首页封面球点按展开全屏听书（D-100，不进书）
+    @State private var showHomeFullscreen = false
     /// 首页快速朗读（D-85/D-91）：失败明示/续章。
     /// 首页起播只播+悬浮球，不进书不弹全屏
     @State private var quickListenError: String?
@@ -359,9 +361,12 @@ struct HomeView: View {
     /// 定位当前句），展开点外部收起；不透明底无阴影
     /// （D-78 防残影口径）
     private var homeListeningBall: some View {
-        let total = max(ttsPlayer.sentences.count, 1)
-        let fraction = Double(max(ttsPlayer.currentSentenceIndex + 1, 0))
-            / Double(total)
+        // D-100 与书内同样式：左侧圆形封面球 + 深色
+        // 胶囊条 + ×；点封面球展开全屏听书（不进书，
+        // D-91 口径不变），长按展开旧面板（回书内定位）
+        let book = store.books.first {
+            $0.id == ttsPlayer.currentBookID
+        }
         return ZStack {
             if homeBallExpanded {
                 Color.clear.contentShape(Rectangle())
@@ -371,39 +376,69 @@ struct HomeView: View {
                         }
                     }
             }
-            VStack(alignment: .trailing, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
                 if homeBallExpanded {
                     homeBallPanel.transition(.opacity)
                 }
-                ZStack {
-                    Circle().fill(pageBackground)
-                    Circle().stroke(accent.opacity(0.4), lineWidth: 0.5)
-                    Circle().trim(from: 0, to: fraction)
-                        .stroke(accent, style: StrokeStyle(
-                            lineWidth: 3, lineCap: .round))
-                        .rotationEffect(.degrees(-90)).padding(2)
-                    Image(systemName: ttsPlayer.state == .paused
-                          ? "play.fill" : "pause.fill")
-                        .font(.headline).foregroundStyle(accent)
-                }
-                .frame(width: 52, height: 52)
-                .contentShape(Circle())
-                .onTapGesture {
-                    if ttsPlayer.state == .paused {
-                        ttsPlayer.resume()
-                    } else { ttsPlayer.pause() }
-                }
-                .onLongPressGesture(minimumDuration: 0.45) {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        homeBallExpanded.toggle()
+                HStack(spacing: 10) {
+                    CoverBallView(book: book)
+                        .contentShape(Circle())
+                        .onTapGesture {
+                            homeBallExpanded = false
+                            showHomeFullscreen = true
+                        }
+                        .onLongPressGesture(minimumDuration: 0.45) {
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                homeBallExpanded.toggle()
+                            }
+                        }
+                        .accessibilityLabel(
+                            "封面球：点按展开全屏听书，长按展开控制面板")
+                    if ListeningControlPolicy.capsuleVisible(
+                        isActive: ttsPlayer.isActive) {
+                        ListeningCapsuleBar(
+                            isPlaying: ttsPlayer.state != .paused,
+                            canPrevious:
+                                ttsPlayer.currentSentenceIndex > 0,
+                            canNext: ttsPlayer.currentSentenceIndex + 1
+                                < ttsPlayer.sentences.count,
+                            onPrevious: {
+                                ttsPlayer.jumpToSentence(
+                                    ttsPlayer.currentSentenceIndex - 1)
+                            },
+                            onToggle: {
+                                if ttsPlayer.state == .paused {
+                                    ttsPlayer.resume()
+                                } else { ttsPlayer.pause() }
+                            },
+                            onNext: {
+                                ttsPlayer.jumpToSentence(
+                                    ttsPlayer.currentSentenceIndex + 1)
+                            },
+                            onClose: {
+                                homeBallExpanded = false
+                                ttsPlayer.stopAndClearCallbacks()
+                            })
                     }
                 }
-                .accessibilityLabel("听书悬浮球：点按暂停或继续，长按展开控制面板")
             }
-            .padding(.trailing, 16)
+            .padding(.leading, 16)
             .padding(.bottom, isSelecting ? 84 : 28)
             .frame(maxWidth: .infinity, maxHeight: .infinity,
-                   alignment: .bottomTrailing)
+                   alignment: .bottomLeading)
+        }
+        .fullScreenCover(isPresented: $showHomeFullscreen) {
+            FullscreenListeningView(
+                bookTitle: ttsPlayer.nowPlayingTitle,
+                chapterTitle: ttsPlayer.nowPlayingChapter,
+                onPlay: {
+                    if ttsPlayer.state == .paused {
+                        ttsPlayer.resume()
+                    }
+                },
+                onStop: { ttsPlayer.stopAndClearCallbacks() })
+                .environmentObject(store)
+                .environmentObject(ttsPlayer)
         }
     }
 

@@ -186,7 +186,7 @@ enum FooterProgressDedup {
 /// 必须按屏高封顶（可滚动），底距再按有效高度收；
 /// 旋转后旧偏移可能把球带出屏外，尺寸变化时重新夹取。
 enum ReaderLayoutPolicy {
-    static let ballDiameter: CGFloat = 52
+    static let ballDiameter: CGFloat = 56
     /// 面板自然高估算（竖屏封顶值）
     static let ballPanelHeight: CGFloat = 340
     static let ballDefaultBottomPadding: CGFloat = 110
@@ -248,9 +248,11 @@ enum ReaderLayoutPolicy {
     static func clampedBallOffset(_ offset: CGSize,
                                   viewWidth: CGFloat,
                                   viewHeight: CGFloat) -> CGSize {
-        let maxLeft = -max(viewWidth - ballDiameter - 32, 0)
+        // D-100 封面球默认左下：横向偏移为正向右，
+        // 夹在 0...屏宽-球径-边距
+        let maxRight = max(viewWidth - ballDiameter - 32, 0)
         let maxUp = -max(viewHeight - 220, 0)
-        return CGSize(width: min(max(offset.width, maxLeft), 0),
+        return CGSize(width: min(max(offset.width, 0), maxRight),
                       height: min(max(offset.height, maxUp), 0))
     }
 }

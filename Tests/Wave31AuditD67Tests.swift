@@ -32,21 +32,21 @@ final class Wave31AuditD67Tests: XCTestCase {
     }
 
     func testClampedBallOffsetAfterRotation() {
-        // 竖屏拖到左上后转横屏：偏移夹回横屏范围内
+        // D-100 封面球默认左下，横向偏移正向右：
+        // 横屏拖到右上后转竖屏，偏移夹回竖屏范围
         let clamped = ReaderLayoutPolicy.clampedBallOffset(
-            CGSize(width: -306, height: -580),
+            CGSize(width: 716, height: -580),
             viewWidth: 800, viewHeight: 350)
-        XCTAssertEqual(clamped.width, -306) // 横屏更宽，左偏合法
+        XCTAssertEqual(clamped.width, 712)
         XCTAssertEqual(clamped.height, -130)
-        // 转回竖屏：左偏超界夹回
         let back = ReaderLayoutPolicy.clampedBallOffset(
-            CGSize(width: -716, height: -130),
+            CGSize(width: 712, height: -130),
             viewWidth: 390, viewHeight: 800)
-        XCTAssertEqual(back.width, -306)
+        XCTAssertEqual(back.width, 302)
         XCTAssertEqual(back.height, -130)
-        // 正偏移（默认位右下之外）一律归零
+        // 负横偏/正纵偏（默认位之外）一律归零
         XCTAssertEqual(ReaderLayoutPolicy.clampedBallOffset(
-            CGSize(width: 50, height: 50),
+            CGSize(width: -50, height: 50),
             viewWidth: 390, viewHeight: 800), .zero)
     }
 }

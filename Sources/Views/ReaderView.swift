@@ -664,7 +664,10 @@ struct ReaderView: View {
             .fullScreenCover(isPresented: $showFullscreenListening) {
                 FullscreenListeningView(
                     bookTitle: book.title,
-                    chapterTitle: chapter?.title ?? "",
+                    chapterTitle: listeningChapterTitle,
+                    paragraphText: listeningParagraphText,
+                    paragraphReadFraction:
+                        listeningParagraphReadFraction,
                     onPlay: {
                         playChapter(
                             fromSentence: pendingResumeSentence ?? 0)
@@ -1702,13 +1705,11 @@ struct ReaderView: View {
     }
 
     private var ttsFloatingBall: some View {
-        let total = max(ttsPlayer.sentences.count, 1)
-        let fraction = Double(max(ttsPlayer.currentSentenceIndex + 1, 0))
-            / Double(total)
-        return ZStack {
-            // 展开后点外部收起（D-76）：透明捕获层垫在球/
-            // 面板之下、盖住正文与菜单栏，首点只收起不误触
-            // 翻页/菜单；面板内控件在上层照常可点
+        // D-100 抄参考样式：左侧圆形封面球 + 深色胶囊条
+        // （上一句/蓝色圆形暂停/下一句）+ × 关闭。
+        // 点封面球展开全屏听书页；长按展开旧小面板
+        // （收藏音色/定时/缓存）；拖动跟手松手贴边。
+        ZStack {
             if ballExpanded {
                 Color.clear
                     .contentShape(Rectangle())
@@ -1718,58 +1719,82 @@ struct ReaderView: View {
                         }
                     }
             }
-        VStack(alignment: .trailing, spacing: 6) {
-            if ballExpanded {
-                ballPanel.transition(.opacity)
-            }
-            ZStack {
-                Circle().fill(displaySettings.effectiveBackground)
-                Circle().stroke(barDivider, lineWidth: 0.5)
-                Circle().trim(from: 0, to: fraction)
-                    .stroke(Color.accentColor,
-                            style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .padding(2)
-                Image(systemName: ttsPlayer.isActive
-                      && ttsPlayer.state != .paused
-                      ? "pause.fill" : "play.fill")
-                    .font(.headline)
-                    .foregroundStyle(displaySettings.effectiveText)
-            }
-            .frame(width: 52, height: 52)
-            .contentShape(Circle())
-            .onTapGesture { toggleBallPlayback() }
-            .onLongPressGesture(minimumDuration: 0.45) {
-                // 只淡入淡出不 spring 布局（D-78）：spring
-                // 逐帧改面板高，ScrollView 行追赶残影
-                withAnimation(.easeOut(duration: 0.18)) {
-                    ballExpanded.toggle()
+            VStack(alignment: .leading, spacing: 6) {
+                if ballExpanded {
+                    ballPanel.transition(.opacity)
+                }
+                HStack(spacing: 10) {
+                    CoverBallView(book: book)
+                        .contentShape(Circle())
+                        .onTapGesture {
+                            ballExpanded = false
+                            showFullscreenListening = true
+                        }
+                        .onLongPressGesture(minimumDuration: 0.45) {
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                ballExpanded.toggle()
+                            }
+                        }
+                        .simultaneousGesture(DragGesture(
+                            minimumDistance: 8,
+                            coordinateSpace: .global)
+                            .onChanged {
+                                ballDragOffset = $0.translation
+                            }
+                            .onEnded { value in
+                                let maxRight = max(
+                                    viewWidth - 56 - 32, 0)
+                                let proposedX = ballOffset.width
+                                    + value.translation.width
+                                ballOffset = ReaderLayoutPolicy
+                                    .clampedBallOffset(
+                                        CGSize(
+                                            width: proposedX
+                                                > maxRight / 2
+                                                ? maxRight : 0,
+                                            height: ballOffset.height
+                                                + value.translation
+                                                    .height),
+                                        viewWidth: viewWidth,
+                                        viewHeight: viewHeight)
+                                ballDragOffset = .zero
+                            })
+                        .accessibilityLabel(
+                            "封面球：点按展开全屏听书，长按展开控制面板")
+                    if ListeningControlPolicy.capsuleVisible(
+                        isActive: ttsPlayer.isActive) {
+                        ListeningCapsuleBar(
+                            isPlaying: ttsPlayer.state != .paused,
+                            canPrevious:
+                                ttsPlayer.currentSentenceIndex > 0,
+                            canNext: ttsPlayer.currentSentenceIndex + 1
+                                < ttsPlayer.sentences.count,
+                            onPrevious: {
+                                ttsPlayer.jumpToSentence(
+                                    ttsPlayer.currentSentenceIndex - 1)
+                            },
+                            onToggle: { toggleBallPlayback() },
+                            onNext: {
+                                ttsPlayer.jumpToSentence(
+                                    ttsPlayer.currentSentenceIndex + 1)
+                            },
+                            onClose: {
+                                // × 关闭朗读并收球（本次阅读；
+                                // 下次开始朗读自动再出现 D-61）
+                                ballExpanded = false
+                                stopPlayback()
+                                ballDismissed = true
+                            })
+                    }
                 }
             }
-            .simultaneousGesture(DragGesture(minimumDistance: 8,
-                                             coordinateSpace: .global)
-                .onChanged { ballDragOffset = $0.translation }
-                .onEnded { value in
-                    // 松手贴边：横向吸附到最近一侧（默认位在右下，
-                    // 偏移下限 -(屏宽-球径-边距)），纵向夹在屏内
-                    let maxLeft = -(viewWidth - 52 - 32)
-                    let proposedX = ballOffset.width + value.translation.width
-                    ballOffset = ReaderLayoutPolicy.clampedBallOffset(
-                        CGSize(width: proposedX < maxLeft / 2 ? maxLeft : 0,
-                               height: ballOffset.height
-                                   + value.translation.height),
-                        viewWidth: viewWidth, viewHeight: viewHeight)
-                    ballDragOffset = .zero
-                })
-            .accessibilityLabel("朗读悬浮球：点按开始或暂停，长按展开控制面板")
-        }
-        .padding(.trailing, 16)
-        .padding(.bottom, ReaderLayoutPolicy.ballBottomPadding(
-            viewHeight: viewHeight, expanded: ballExpanded))
-        .frame(maxWidth: .infinity, maxHeight: .infinity,
-               alignment: .bottomTrailing)
-        .offset(x: ballOffset.width + ballDragOffset.width,
-                y: ballOffset.height + ballDragOffset.height)
+            .padding(.leading, 16)
+            .padding(.bottom, ReaderLayoutPolicy.ballBottomPadding(
+                viewHeight: viewHeight, expanded: ballExpanded))
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: .bottomLeading)
+            .offset(x: ballOffset.width + ballDragOffset.width,
+                    y: ballOffset.height + ballDragOffset.height)
         }
     }
 
@@ -2152,7 +2177,7 @@ struct ReaderView: View {
             let range = (displayText as NSString).range(of: current)
             if range.location != NSNotFound {
                 attributed.addAttribute(.backgroundColor,
-                                        value: UIColor.yellow.withAlphaComponent(0.45),
+                                        value: UIColor.systemBlue.withAlphaComponent(0.45), // D-100 当前句蓝底高亮（截图1）
                                         range: range)
             }
         }
@@ -2877,6 +2902,41 @@ struct ReaderView: View {
     /// 朗读本章：标题+段落逐段过滤切句，逐句合成播放；
     /// 标题末句后用标题档停顿、每段末句后用段落档停顿（D-40 接线，
     /// 此前两档只进缓存键、逐句管线从未生效）
+    /// 全屏听书当前段（D-100）：朗读章当前句所在段
+    /// 全文 + 句级已读比例；未朗读/段不可得为空，
+    /// 全屏页退化当前句显示
+    private var listeningChapterTitle: String {
+        if let listeningChapterIndex,
+           chapters.indices.contains(listeningChapterIndex) {
+            return chapters[listeningChapterIndex].title
+        }
+        return chapter?.title ?? ""
+    }
+
+    private var listeningParagraphIndex: Int? {
+        let index = ttsPlayer.currentSentenceIndex
+        guard currentPlanParagraphIndices.indices.contains(index)
+        else { return nil }
+        return currentPlanParagraphIndices[index]
+    }
+
+    private var listeningParagraphText: String {
+        guard let listeningChapterIndex,
+              chapters.indices.contains(listeningChapterIndex),
+              let paragraph = listeningParagraphIndex,
+              chapters[listeningChapterIndex].paragraphs.indices
+                  .contains(paragraph)
+        else { return "" }
+        return chapters[listeningChapterIndex].paragraphs[paragraph]
+    }
+
+    private var listeningParagraphReadFraction: Double {
+        ListeningControlPolicy.paragraphReadFraction(
+            sentenceLengths: ttsPlayer.sentences.map(\.count),
+            paragraphIndices: currentPlanParagraphIndices,
+            currentIndex: ttsPlayer.currentSentenceIndex)
+    }
+
     private func stopPlayback() {
         sleepChaptersRemaining = nil
         continuousToken += 1
