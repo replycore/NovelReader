@@ -393,7 +393,7 @@ struct TTSView: View {
                 }
                 ForEach(store.pronunciationRules) { rule in
                     ruleToggleRow(
-                        title: "\(rule.word) → \(rule.pinyin)",
+                        title: rule.summary,
                         subtitle: rule.scope == .allBooks
                             ? "全文（所有书）" : "指定书",
                         enabled: rule.enabled) { on in

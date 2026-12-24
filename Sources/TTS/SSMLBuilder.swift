@@ -33,31 +33,22 @@ enum SSMLBuilder {
     /// Azure zh-CN 按拼音声调发音；拼音非法不注入
     static func phonemeAnnotated(_ text: String,
                                  rules: [PronunciationRule]) -> String {
-        let usable = rules.filter {
-            $0.enabled && !$0.word.isEmpty
-                && TextRuleEngine.normalizedPinyin($0.pinyin) != nil
-        }
-        guard !usable.isEmpty else { return escapeXML(text) }
+        let hits = TextRuleEngine.pronunciationHits(
+            text, rules: rules)
+        guard !hits.isEmpty else { return escapeXML(text) }
         var result = ""
-        var rest = Substring(text)
-        while !rest.isEmpty {
-            var best: (rule: PronunciationRule, range: Range<Substring.Index>)?
-            for rule in usable {
-                if let r = rest.range(of: rule.word),
-                   best == nil || r.lowerBound < best!.range.lowerBound {
-                    best = (rule, r)
-                }
-            }
-            guard let hit = best else {
-                result += escapeXML(String(rest))
-                break
-            }
-            result += escapeXML(String(rest[..<hit.range.lowerBound]))
-            let ph = TextRuleEngine.normalizedPinyin(hit.rule.pinyin) ?? ""
+        var cursor = text.startIndex
+        for hit in hits {
+            result += escapeXML(
+                String(text[cursor..<hit.range.lowerBound]))
+            let ph = TextRuleEngine.normalizedPinyin(
+                hit.rule.pinyin) ?? ""
             result += "<phoneme alphabet=\"sapi\" ph=\"\(ph)\">"
-                + escapeXML(hit.rule.word) + "</phoneme>"
-            rest = rest[hit.range.upperBound...]
+                + escapeXML(String(text[hit.range]))
+                + "</phoneme>"
+            cursor = hit.range.upperBound
         }
+        result += escapeXML(String(text[cursor...]))
         return result
     }
 

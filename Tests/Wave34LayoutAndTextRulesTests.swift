@@ -114,7 +114,7 @@ final class Wave34LayoutAndTextRulesTests: XCTestCase {
             word: "银行", pinyin: "yin2 hang2")
         XCTAssertEqual(TextRuleEngine.applyForImportedEngine(
             "重复去银行", rules: [withHomophone, pinyinOnly]),
-            "虫复去yin2 hang2")
+            "虫复去yínháng")
     }
 
     func testSSMLPhonemeAnnotation() {

@@ -92,6 +92,7 @@ struct ReaderView: View {
     @State private var ruleSource = ""
     @State private var ruleReplacement = ""
     @State private var rulePinyin = ""
+    @State private var ruleContext = ""
     @State private var ruleHomophone = ""
     @State private var ruleScope: TextRuleScope = .book
     /// 按段过滤（D-73）编辑字段与被编辑规则 ID
@@ -101,6 +102,7 @@ struct ReaderView: View {
     @State private var skipHideInReading = false
     @State private var editingSkipRuleID: UUID?
     @State private var showRuleManager = false
+    @State private var showPronunciationManager = false
     @State private var dictionaryTerm: String?
     @State private var dictionaryMissTerm: String?
     @State private var noteDraftText = ""
@@ -683,6 +685,9 @@ struct ReaderView: View {
             }
             .sheet(isPresented: $showRuleManager) {
                 ruleManagerSheet.appAppearance()
+            }
+            .sheet(isPresented: $showPronunciationManager) {
+                pronunciationManagerSheet.appAppearance()
             }
             .sheet(isPresented: Binding(
                 get: { dictionaryTerm != nil },
@@ -2324,7 +2329,7 @@ struct ReaderView: View {
                     .foregroundStyle(barSecondary)
             }
             HStack {
-                // D-93 底栏：目录/睡眠/布局，不要 Aa 钮
+                // D-93/D-99 底栏：目录/睡眠/布局/多音字
                 // （与布局重复）。睡眠直达定时关闭设置，
                 // 布局进 Aa 面板「页面」区，面板内可切
                 // 常规/主题等分区；翻章走滑杆/点按/滑动，
@@ -2345,6 +2350,13 @@ struct ReaderView: View {
                     openAaPanel(tab: .page)
                 }
                 .accessibilityLabel("布局设置")
+                Spacer()
+                barButton(
+                    ReaderBottomBarAction.polyphone.rawValue,
+                    icon: ReaderBottomBarAction.polyphone.icon) {
+                    showPronunciationManager = true
+                }
+                .accessibilityLabel("多音字管理")
             }
         }
         .foregroundStyle(displaySettings.effectiveText)
@@ -3129,7 +3141,8 @@ extension ReaderView {
             ruleScope = .book; ruleSheetKind = .replace
         } label: { Label("替换…", systemImage: "arrow.triangle.2.circlepath") }
         Button {
-            ruleSource = ""; rulePinyin = ""; ruleHomophone = ""
+            ruleSource = ""; ruleContext = ""
+            rulePinyin = ""; ruleHomophone = ""
             ruleScope = .book; ruleSheetKind = .pronounce
         } label: { Label("读音校正…", systemImage: "speaker.wave.2") }
         Button {
@@ -3476,7 +3489,13 @@ extension ReaderView {
             ruleSource = selected; ruleReplacement = ""
             ruleScope = .book; ruleSheetKind = .replace
         case .pronounce:
-            ruleSource = selected; rulePinyin = ""; ruleHomophone = ""
+            // 选一字填多音字，选词填词条件待指定字
+            if selected.count == 1 {
+                ruleSource = selected; ruleContext = ""
+            } else {
+                ruleSource = ""; ruleContext = selected
+            }
+            rulePinyin = ""; ruleHomophone = ""
             ruleScope = .book; ruleSheetKind = .pronounce
         case .dictionary:
             lookupDictionary(selected)
@@ -3563,8 +3582,10 @@ extension ReaderView {
 
     fileprivate var pronounceRuleSection: some View {
         Section("多音字读音校正") {
-            TextField("字/词", text: $ruleSource)
-            TextField("拼音（带声调，如 chong2）",
+            TextField("多音字（单个字）", text: $ruleSource)
+            TextField("词条件（可空，须含该字）",
+                      text: $ruleContext)
+            TextField("带调拼音（如 chóng、xíng）",
                       text: $rulePinyin)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
@@ -3575,11 +3596,18 @@ extension ReaderView {
                     Text($0.rawValue).tag($0)
                 }
             }
-            Text("Azure 按拼音 phoneme 发音；导入引擎无注音能力，有同音字换同音字、否则以拼音文本合成（可能逐字母读）。显示文本不变。")
+            Text("先填多音字，再填词条件：字在词前/中/后都可以，如「重」在「重复」中读 chóng、「行」在「银行」中读 háng。词条件空时该字全书统一读音。Azure 按带调拼音注音；导入引擎有同音字换同音字。显示文本不变。")
                 .font(.caption2).foregroundStyle(.secondary)
+            if !ruleContext.isEmpty, !ruleSource.isEmpty,
+               !ruleContext.contains(
+                   ruleSource.trimmingCharacters(
+                       in: .whitespaces)) {
+                Text("词条件里没有这个多音字。")
+                    .font(.caption2).foregroundStyle(.red)
+            }
             if !rulePinyin.isEmpty,
-               TextRuleEngine.normalizedPinyin(rulePinyin) == nil {
-                Text("拼音格式不对：只用字母、声调数字与空格，如 zhong4、chong2 fu4。")
+               PinyinTone.marked(rulePinyin) == nil {
+                Text("拼音格式不对：用带调拼音，如 chóng、xíng、lǜ。")
                     .font(.caption2).foregroundStyle(.red)
             }
         }
@@ -3635,8 +3663,11 @@ extension ReaderView {
         case .replace, .dictionary:
             return !source.isEmpty
         case .pronounce:
-            return !source.isEmpty
-                && TextRuleEngine.normalizedPinyin(rulePinyin) != nil
+            let context = ruleContext.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            return source.count == 1
+                && (context.isEmpty || context.contains(source))
+                && PinyinTone.marked(rulePinyin) != nil
         case .filter:
             return draftSkipRule.isValid
         }
@@ -3667,8 +3698,10 @@ extension ReaderView {
             refreshCurlPages()
         case .pronounce:
             store.pronunciationRules.append(PronunciationRule(
-                word: source,
-                pinyin: TextRuleEngine.normalizedPinyin(rulePinyin)
+                character: source,
+                contextWord: ruleContext.trimmingCharacters(
+                    in: .whitespacesAndNewlines),
+                pinyin: PinyinTone.marked(rulePinyin)
                     ?? rulePinyin,
                 homophone: ruleHomophone
                     .trimmingCharacters(in: .whitespaces),
@@ -3714,6 +3747,39 @@ extension ReaderView {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { showRuleManager = false }
+                }
+            }
+        }
+    }
+
+    /// 多音字管理（D-99）：底栏直达，添加/启停/删除
+    fileprivate var pronunciationManagerSheet: some View {
+        NavigationStack {
+            List {
+                pronunciationRulesSection
+                Section {
+                    Button {
+                        ruleSource = ""; ruleContext = ""
+                        rulePinyin = ""; ruleHomophone = ""
+                        ruleScope = .book
+                        showPronunciationManager = false
+                        DispatchQueue.main.asyncAfter(
+                            deadline: .now() + 0.35) {
+                            ruleSheetKind = .pronounce
+                        }
+                    } label: {
+                        Label("添加多音字",
+                              systemImage: "plus.circle")
+                    }
+                }
+            }
+            .navigationTitle("多音字管理")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        showPronunciationManager = false
+                    }
                 }
             }
         }
@@ -3770,7 +3836,7 @@ extension ReaderView {
             ForEach(store.pronunciationRules) { rule in
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(rule.word) · \(rule.pinyin)"
+                        Text(rule.summary
                              + (rule.homophone.isEmpty
                                 ? "" : " · 同音 \(rule.homophone)"))
                         Text(rule.scope == .allBooks

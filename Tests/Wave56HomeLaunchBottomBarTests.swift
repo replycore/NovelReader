@@ -8,7 +8,7 @@ final class Wave56HomeLaunchBottomBarTests: XCTestCase {
 
     func testBottomBarActionsOrderAndIcons() {
         XCTAssertEqual(ReaderBottomBarAction.allCases.map(\.rawValue),
-                       ["目录", "睡眠", "布局"])
+                       ["目录", "睡眠", "布局", "多音字"])
         XCTAssertEqual(ReaderBottomBarAction.toc.icon, "list.bullet")
         XCTAssertEqual(ReaderBottomBarAction.sleep.icon, "moon.zzz")
         XCTAssertEqual(ReaderBottomBarAction.layout.icon,
