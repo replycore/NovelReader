@@ -13,10 +13,10 @@ final class Wave38PlaceholderFixTests: XCTestCase {
                 contentHeight: 260, viewHeight: 900), 260)
     }
     func testPanelHeightCappedInLandscape() {
-        // 横屏 350：封顶 = 350-16-52-8-8 = 266，内容超则封顶滚动
+        // 横屏 350：封顶 = 350-16-56-8-8 = 262，内容超则封顶滚动
         XCTAssertEqual(
             ReaderLayoutPolicy.ballPanelHeight(
-                contentHeight: 340, viewHeight: 350), 266)
+                contentHeight: 340, viewHeight: 350), 262)
     }
     func testPanelHeightUnmeasuredUsesCap() {
         XCTAssertEqual(

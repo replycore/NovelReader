@@ -180,7 +180,7 @@ enum PinyinTone {
     static func sapi(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespaces)
             .lowercased()
-        guard !s.isEmpty, s.count <= 60 else { return nil }
+        guard !s.isEmpty, s.count <= 120 else { return nil }
         for (base, markedForms) in table {
             for (index, form) in markedForms.enumerated() {
                 s = s.replacingOccurrences(
@@ -448,7 +448,8 @@ enum TextRuleEngine {
         for hit in hits {
             result += text[cursor..<hit.range.lowerBound]
             result += hit.rule.homophone.isEmpty
-                ? (PinyinTone.marked(hit.rule.pinyin)
+                ? (PinyinTone.marked(hit.rule.pinyin)?
+                    .replacingOccurrences(of: " ", with: "")
                    ?? String(text[hit.range]))
                 : hit.rule.homophone
             cursor = hit.range.upperBound
