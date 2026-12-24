@@ -592,6 +592,12 @@ enum ProsodyController {
         let unit = Double(hash % 1000) / 1000.0 // 0..<1
         var value = Double(base) * (0.92 + 0.16 * unit)
         if let range {
+            // D-97 后多档 base==min，下半微变直接钳到 min
+            // 会让同档停顿全相等（微变失效）；低于下限的
+            // 部分反射到下限上方，保下限也保微变。
+            if value < Double(range.min) {
+                value = 2 * Double(range.min) - value
+            }
             value = min(max(value, Double(range.min)), Double(range.max))
         }
         return Int(value.rounded())
