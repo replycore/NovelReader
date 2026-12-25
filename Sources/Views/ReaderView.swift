@@ -2088,64 +2088,87 @@ struct ReaderView: View {
                                  nrsConfig: store.selectedNRSConfig)
     }
 
-    /// 底栏睡眠直达（D-92）：与悬浮窗/听书页同一设置
-    /// 字段，分钟档朗读中立即重排，章数档当前章重计数
+    /// 底栏睡眠直达（D-92/D-106 紧凑重排）：芯片
+    /// 横排+定高 detent，不用 Form/.medium 留大空白；
+    /// 与悬浮窗/听书页同一设置字段，分钟档朗读中
+    /// 立即重排，章数档当前章重计数。
     private var sleepTimerSheet: some View {
-        NavigationStack {
-            Form {
-                Section("定时关闭朗读") {
-                    HStack {
-                        Text("当前")
-                        Spacer()
-                        TimelineView(.periodic(from: .now, by: 20)) { context in
-                            Text(sleepRemainingText(now: context.date))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("睡眠").font(.headline)
+                Spacer()
+                TimelineView(.periodic(from: .now, by: 20)) { context in
+                    Text(sleepRemainingText(now: context.date))
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                Button("完成") { showSleepTimer = false }
+                    .font(.subheadline.bold())
+            }
+            sleepChipRow(title: "按分钟",
+                         options: [(0, "不定时")]
+                            + SleepTimerPreset.minutes.map { ($0, "\($0) 分") },
+                         selected: store.ttsSettings.sleepMinutes) { m in
+                setSleepTimer(minutes: m,
+                              chapters: store.ttsSettings.sleepChapters)
+            }
+            sleepChipRow(title: "按章数",
+                         options: [(0, "不按章")]
+                            + SleepTimerPreset.chapters.map { ($0, "\($0) 章") },
+                         selected: store.ttsSettings.sleepChapters) { c in
+                setSleepTimer(minutes: store.ttsSettings.sleepMinutes,
+                              chapters: c)
+            }
+            HStack(spacing: 12) {
+                Toggle("到时渐弱淡出", isOn: Binding(
+                    get: { store.ttsSettings.sleepFadeEnabled },
+                    set: { store.ttsSettings.sleepFadeEnabled = $0
+                           ttsPlayer.updateSettings(
+                               store.ttsSettings,
+                               nrsConfig: store.selectedNRSConfig) }))
+                    .font(.subheadline)
+                if store.ttsSettings.sleepMinutes > 0
+                    || store.ttsSettings.sleepChapters > 0 {
+                    Button("取消定时", role: .destructive) {
+                        setSleepTimer(minutes: 0, chapters: 0)
                     }
-                    Picker("按分钟", selection: Binding(
-                        get: { store.ttsSettings.sleepMinutes },
-                        set: { setSleepTimer(minutes: $0,
-                                             chapters: store.ttsSettings.sleepChapters) })) {
-                        Text("不定时").tag(0)
-                        ForEach(SleepTimerPreset.minutes, id: \.self) { m in
-                            Text("\(m) 分钟").tag(m)
-                        }
-                    }
-                    Picker("按章数", selection: Binding(
-                        get: { store.ttsSettings.sleepChapters },
-                        set: { setSleepTimer(minutes: store.ttsSettings.sleepMinutes,
-                                             chapters: $0) })) {
-                        Text("不按章停").tag(0)
-                        ForEach(SleepTimerPreset.chapters, id: \.self) { c in
-                            Text("播完 \(c) 章停").tag(c)
-                        }
-                    }
-                    Toggle("到时渐弱淡出", isOn: Binding(
-                        get: { store.ttsSettings.sleepFadeEnabled },
-                        set: { store.ttsSettings.sleepFadeEnabled = $0
-                               ttsPlayer.updateSettings(
-                                   store.ttsSettings,
-                                   nrsConfig: store.selectedNRSConfig) }))
-                    if store.ttsSettings.sleepMinutes > 0
-                        || store.ttsSettings.sleepChapters > 0 {
-                        Button("取消定时", role: .destructive) {
-                            setSleepTimer(minutes: 0, chapters: 0)
-                        }
-                    }
-                    Text("分钟与章数任一先到先停；未朗读时下次开始生效，朗读中改分钟立即重排。")
-                        .font(.caption2).foregroundStyle(.secondary)
+                    .font(.subheadline)
                 }
             }
-            .navigationTitle("睡眠")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showSleepTimer = false }
+            Text("分钟与章数任一先到先停；未朗读时下次开始生效，朗读中改分钟立即重排。")
+                .font(.caption2).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .presentationDetents([.height(
+            ReaderLayoutPolicy.sleepSheetHeight())])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func sleepChipRow(
+        title: String, options: [(Int, String)],
+        selected: Int, onPick: @escaping (Int) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                ForEach(options, id: \.0) { option in
+                    Button { onPick(option.0) } label: {
+                        Text(option.1)
+                            .font(.subheadline)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(selected == option.0
+                                        ? Color.accentColor
+                                        : Color.secondary.opacity(0.15),
+                                        in: Capsule())
+                            .foregroundStyle(selected == option.0
+                                             ? Color.white : Color.primary)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
-        .presentationDetents([.medium])
     }
 
     private func setRate(_ rate: Double) {
@@ -3911,6 +3934,10 @@ extension ReaderView {
                 }
             }
         }
+        .presentationDetents([.height(
+            ReaderLayoutPolicy.pronunciationSheetHeight(
+                ruleCount: store.pronunciationRules.count))])
+        .presentationDragIndicator(.visible)
     }
 
     fileprivate var replacementRulesSection: some View {

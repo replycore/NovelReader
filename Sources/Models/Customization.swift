@@ -237,12 +237,22 @@ enum ReaderLayoutPolicy {
                    max(ballMinBottomPadding, fit))
     }
 
-    /// Aa 面板高钳制（D-77）：未拖过用屏高 45%，夹在
-    /// 120 到屏高 85% 之间；拖拽中逐帧直达此值不动画
+    /// Aa 面板高钳制（D-77/D-106）：未拖过用屏高
+    /// 62%（45% 时内容区只露两行、行被截断），
+    /// 夹在 300 到屏高 85% 之间；拖拽逐帧直达不动画
     static func aaPanelHeight(stored: CGFloat,
                               viewHeight: CGFloat) -> CGFloat {
-        let base = stored > 0 ? stored : viewHeight * 0.45
-        return min(max(base, 120), max(viewHeight * 0.85, 240))
+        let base = stored > 0 ? stored : viewHeight * 0.62
+        return min(max(base, 300), max(viewHeight * 0.85, 300))
+    }
+
+    /// 阅读底栏半屏紧凑定高（D-106）：睡眠芯片布局
+    /// 固定 308；多音字按规则数定高封顶 520 可滚，
+    /// 不用 .medium/全高留大空白。
+    static func sleepSheetHeight() -> CGFloat { 308 }
+    static func pronunciationSheetHeight(
+        ruleCount: Int) -> CGFloat {
+        min(max(196 + CGFloat(max(ruleCount, 0)) * 56, 252), 520)
     }
 
     static func clampedBallOffset(_ offset: CGSize,

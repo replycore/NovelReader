@@ -8,7 +8,7 @@ import XCTest
 final class Wave42PanelGhostTests: XCTestCase {
     func testAaPanelHeightClamp() {
         XCTAssertEqual(ReaderLayoutPolicy.aaPanelHeight(
-            stored: 0, viewHeight: 800), 360)
+            stored: 0, viewHeight: 800), 496)
         XCTAssertEqual(ReaderLayoutPolicy.aaPanelHeight(
             stored: 9999, viewHeight: 800), 680)
     }

@@ -65,6 +65,7 @@ struct AaView: View {
                 }
                 .denseSettingsForm()
                 .scrollContentBackground(.hidden)
+                .scrollIndicators(.visible)
                 footerBar
             }
     }

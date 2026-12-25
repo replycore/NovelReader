@@ -33,14 +33,14 @@ final class Wave39PageFillAndAaDragTests: XCTestCase {
     }
 
     func testAaPanelHeightClamp() {
-        // 未拖过：屏高 45%
+        // 未拖过：屏高 62%（D-106）
         XCTAssertEqual(ReaderLayoutPolicy.aaPanelHeight(
-            stored: 0, viewHeight: 800), 360)
-        // 拖过用记住值，夹 120...85%
+            stored: 0, viewHeight: 800), 496)
+        // 拖过用记住值，夹 300...85%
         XCTAssertEqual(ReaderLayoutPolicy.aaPanelHeight(
             stored: 500, viewHeight: 800), 500)
         XCTAssertEqual(ReaderLayoutPolicy.aaPanelHeight(
-            stored: 50, viewHeight: 800), 120)
+            stored: 50, viewHeight: 800), 300)
         XCTAssertEqual(ReaderLayoutPolicy.aaPanelHeight(
             stored: 900, viewHeight: 800), 680)
     }
