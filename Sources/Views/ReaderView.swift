@@ -224,11 +224,57 @@ struct ReaderView: View {
     }
 
     var body: some View {
-        // 修饰符分组拆分（CI 类型检查超时）：顺序与原链一致，
-        // 每组独立函数单独类型检查，行为零变化
-        readerSheetModifiers(readerProgressModifiers(readerObservationModifiers(
-            readerTeardownModifiers(readerLifecycleModifiers(
-                readerChromeModifiers(readerStack))))))
+        // 顶层 GeometryReader 测真实窗口尺寸（D-110）：
+        // 旧背景 GeometryReader 随层栈尺寸，旋转后卷页
+        // VC 旧 frame 撑住层栈，尺寸状态不更新、双页
+        // 判定停在横屏，翻一页才重算。顶层 geo 随窗口
+        // 旋转即变，尺寸/双页/分页旋转即重排，锚点靠
+        // 段+切块派生当前页不丢。
+        GeometryReader { geo in
+            // 修饰符分组拆分（CI 类型检查超时）：顺序与原链一致，
+            // 每组独立函数单独类型检查，行为零变化
+            readerSheetModifiers(readerProgressModifiers(readerObservationModifiers(
+                readerTeardownModifiers(readerLifecycleModifiers(
+                    readerChromeModifiers(readerStack))))))
+                .frame(width: geo.size.width,
+                       height: geo.size.height)
+                .onAppear { syncViewSize(geo.size) }
+                .onChange(of: geo.size) { _, size in
+                    syncViewSize(size)
+                }
+        }
+    }
+
+    /// 尺寸同步（D-110）：只认真变化，避免同值写状态
+    /// 触发无谓重排；变化后 curlKey 含尺寸+双页判定，
+    /// onChange 即重分页
+    private func syncViewSize(_ size: CGSize) {
+        guard size.width > 100, size.height > 100 else { return }
+        if abs(viewWidth - size.width) > 0.5 {
+            viewWidth = size.width
+        }
+        if abs(viewHeight - size.height) > 0.5 {
+            viewHeight = size.height
+        }
+    }
+
+    /// 窗口尺寸同步（D-110）：bounds 扣安全区与顶层
+    /// geo 同口径（安全区内尺寸），不混全屏高，
+    /// 否则分页高多算截行
+    private func syncViewSizeFromWindow() {
+        guard let window = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+            ?? UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .flatMap(\.windows).first
+        else { return }
+        let insets = window.safeAreaInsets
+        syncViewSize(CGSize(
+            width: window.bounds.width - insets.left - insets.right,
+            height: window.bounds.height - insets.top
+                - insets.bottom))
     }
 
     /// 阅读页层栈：正文/页眉页脚/菜单栏/亮度/Aa/悬浮球
@@ -368,14 +414,18 @@ struct ReaderView: View {
                 ballOffset = ReaderLayoutPolicy.clampedBallOffset(
                     ballOffset, viewWidth: viewWidth, viewHeight: h)
             }
-            .background(GeometryReader { geo in
-                Color.clear.onAppear {
-                    viewHeight = geo.size.height
-                    viewWidth = geo.size.width
+            // 旋转即重排（D-110）：方向变化后读窗口
+            // bounds 同步尺寸（通知可能早于布局完成，
+            // 延一拍再读一次），与顶层 geo 双保险；
+            // 横屏转竖屏双页判定随尺寸实时回单页
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIDevice.orientationDidChangeNotification)) { _ in
+                syncViewSizeFromWindow()
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 0.35) {
+                    syncViewSizeFromWindow()
                 }
-                .onChange(of: geo.size.height) { _, h in viewHeight = h }
-                .onChange(of: geo.size.width) { _, w in viewWidth = w }
-            })
+            }
             .statusBarHidden(!settings.statusBarAlwaysVisible
                              && !showBars && !showAa)
             .navigationBarBackButtonHidden(true)
@@ -1005,12 +1055,17 @@ struct ReaderView: View {
             if let cached = curlChapterCache[ci] {
                 pages.append(contentsOf: cached)
             } else {
-                let chapterPages = paginateChapter(
+                // 双页按栏分页再配对（D-110）：每栏按栏
+                // 可用高装箱，旧整页两倍高+字数对半分栏
+                // 左栏超高截断底行
+                let columnPages = paginateChapter(
                     ci, textWidth: textWidth,
-                    usableHeight: doublePageActive
-                        ? usableHeight * 2 : usableHeight,
+                    usableHeight: usableHeight,
                     spacing: Double(spacing),
                     lineHeight: Double(lineHeight))
+                let chapterPages = doublePageActive
+                    ? PagePaginator.pairColumns(columnPages)
+                    : columnPages
                 curlChapterCache[ci] = chapterPages
                 pages.append(contentsOf: chapterPages)
             }
@@ -1297,11 +1352,13 @@ struct ReaderView: View {
             backgroundImageLayer
             Group {
                 if doublePageActive {
-                    // 双页卷页（D-71）：一页内容按字数对半
-                    // 分左右两栏，分页容量已按两栏测高
-                    let left = ReaderPageLayoutPolicy.leftColumnCount(
-                        paragraphLengths: page.items.map {
-                            max($0.text.count, 1) })
+                    // 双页卷页（D-110）：按分页配对的栏界
+                    // 分左右栏，每栏高不超可用高不截行；
+                    // 无栏界（旧缓存形态）回退字数对半
+                    let left = page.columnBreak
+                        ?? ReaderPageLayoutPolicy.leftColumnCount(
+                            paragraphLengths: page.items.map {
+                                max($0.text.count, 1) })
                     HStack(alignment: .top,
                            spacing: settings.doublePageGap) {
                         curlItemsColumn(Array(page.items.prefix(left)))

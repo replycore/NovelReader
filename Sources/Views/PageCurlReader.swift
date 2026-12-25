@@ -27,6 +27,10 @@ struct CurlPageItem: Equatable {
 struct CurlPage: Equatable {
     var chapterIndex: Int
     var items: [CurlPageItem]
+    /// 双页左栏项数（D-110）：分页时按栏高配对定死，
+    /// 渲染按此分栏；nil 为单页。旧按字数对半分栏
+    /// 左栏可超页高截断底行（真机实证）
+    var columnBreak: Int? = nil
     var firstParagraph: Int { items.first?.paragraphIndex ?? 0 }
 }
 
@@ -106,6 +110,34 @@ enum PagePaginator {
     static func usableHeight(pageHeight: Double,
                              lineHeight: Double) -> Double {
         max(pageHeight - 2, 100)
+    }
+
+    /// 双页配对（D-110）：单栏页两两配成一双页，
+    /// 左栏=前一栏页、右栏=后一栏页，columnBreak
+    /// 记左栏项数。输入须同章（调用方逐章配对），
+    /// 奇数末页右栏空。每栏分页时已按栏可用高装箱
+    /// （扣页眉页脚/上下边距），渲染不截行。
+    static func pairColumns(_ pages: [CurlPage]) -> [CurlPage] {
+        var paired: [CurlPage] = []
+        var index = 0
+        while index < pages.count {
+            let left = pages[index]
+            if index + 1 < pages.count {
+                let right = pages[index + 1]
+                paired.append(CurlPage(
+                    chapterIndex: left.chapterIndex,
+                    items: left.items + right.items,
+                    columnBreak: left.items.count))
+                index += 2
+            } else {
+                paired.append(CurlPage(
+                    chapterIndex: left.chapterIndex,
+                    items: left.items,
+                    columnBreak: left.items.count))
+                index += 1
+            }
+        }
+        return paired
     }
 
     /// 跨页拆段门槛（D-84）：剩余高装得下一整行
