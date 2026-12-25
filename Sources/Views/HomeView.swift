@@ -315,7 +315,7 @@ struct HomeView: View {
                             .disabled(importProgressText != nil)
                             .accessibilityLabel("导入新书")
                             Button { showWiFi = true } label: {
-                                Image(systemName: "wifi")
+                                WiFiToolbarIcon(server: store.wifiServer)
                             }
                             .accessibilityLabel("WiFi 传书")
                         }
@@ -1781,6 +1781,54 @@ private struct SwipeToListenRow<Content: View>: View {
     }
 }
 
+/// WiFi 呼吸灯图标（D-102）：服务启用时透明度与
+/// 光晕脉动，停用恢复静态。减动效开启时不脉动。
+struct BreathingWiFiIcon: View {
+    var active: Bool
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+    @State private var pulsing = false
+
+    var body: some View {
+        Image(systemName: "wifi")
+            .foregroundStyle(active ? Color.green : Color.primary)
+            .opacity(active && pulsing ? 0.35 : 1)
+            .scaleEffect(active && pulsing ? 1.12 : 1)
+            .shadow(color: active
+                    ? Color.green.opacity(pulsing ? 0.9 : 0.25)
+                    : .clear,
+                    radius: active && pulsing ? 7 : 2)
+            .onAppear { updatePulse() }
+            .onChange(of: active) { _, _ in updatePulse() }
+            .onDisappear { pulsing = false }
+    }
+
+    private func updatePulse() {
+        guard active, !reduceMotion else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                pulsing = false
+            }
+            return
+        }
+        pulsing = false
+        withAnimation(.easeInOut(duration: 1.1)
+            .repeatForever(autoreverses: true)) {
+            pulsing = true
+        }
+    }
+}
+
+/// 工具栏 WiFi 图标：观察服务状态，启用时呼吸灯，
+/// 停用静态（D-102）。
+struct WiFiToolbarIcon: View {
+    @ObservedObject var server: WiFiTransferServer
+
+    var body: some View {
+        BreathingWiFiIcon(
+            active: server.isRunning || server.isStarting)
+    }
+}
+
 /// 首页 WiFi 传书状态入口（D-101）：服务运行/启动中
 /// 才显示，点进二维码页查看，右侧可直接关闭。
 /// 服务常驻 LibraryStore，离开传书页不关。
@@ -1795,8 +1843,7 @@ struct WiFiStatusEntry: View {
             HStack(spacing: 10) {
                 Button(action: onOpen) {
                     HStack(spacing: 8) {
-                        Image(systemName: "wifi")
-                            .foregroundStyle(.green)
+                        BreathingWiFiIcon(active: true)
                         Text(WiFiTransferPolicy.statusText(
                             isRunning: server.isRunning,
                             isStarting: server.isStarting,
