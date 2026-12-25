@@ -5,7 +5,7 @@ import Network
 //
 // App 内本地 HTTP 服务：同局域网浏览器打开地址上传书籍文件
 // （走现有 importBooks 管线）并管理书架（D-86：列书/下载
-// 原书/删除/改书名作者）。默认关、页面离开自动关；仅监听
+// 原书/删除/改书名作者）。默认关、D-101 起常驻手动关；仅监听
 // 本机局域网地址，无鉴权——只应在可信局域网开启，页面与
 // App 内文案均明示。HTTP/multipart 解析为纯逻辑可单测。
 
@@ -356,6 +356,26 @@ enum LocalNetworkAddress {
             if fallback == nil { fallback = ip }
         }
         return fallback
+    }
+}
+
+/// 首页状态入口口径（D-101 纯策略，单测覆盖）：
+/// 服务运行/启动中首页显示入口，可点进二维码页
+/// 查看/关闭；未启用不占首页位置。
+enum WiFiTransferPolicy {
+    static func showsHomeEntry(isRunning: Bool,
+                               isStarting: Bool) -> Bool {
+        isRunning || isStarting
+    }
+
+    static func statusText(isRunning: Bool, isStarting: Bool,
+                           address: String?) -> String {
+        if isRunning {
+            return address.map { "WiFi 传书已开启 · \($0)" }
+                ?? "WiFi 传书已开启（取不到局域网地址）"
+        }
+        if isStarting { return "WiFi 传书启动中…" }
+        return "WiFi 传书未开启"
     }
 }
 

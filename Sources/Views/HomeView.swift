@@ -283,6 +283,12 @@ struct HomeView: View {
                 // 数据保留（冷启动定位/快速朗读续句仍用）
                 VStack(alignment: .leading, spacing: 12) {
                     searchField
+                    // WiFi 传书常驻状态入口（D-101）：启用后
+                    // 离开传书页不关，首页可点进二维码页
+                    // 查看/关闭，也可直接关闭
+                    WiFiStatusEntry(server: store.wifiServer) {
+                        showWiFi = true
+                    }
                     if let current = store.continueReading, searchText.isEmpty, selectedFormat == nil, !isSelecting {
                         continueCard(current)
                     }
@@ -361,7 +367,7 @@ struct HomeView: View {
     /// 定位当前句），展开点外部收起；不透明底无阴影
     /// （D-78 防残影口径）
     private var homeListeningBall: some View {
-        // D-100 与书内同样式：左侧圆形封面球 + 深色
+        // D-100 与书内同样式：左侧圆形封面球 +
         // 胶囊条 + ×；点封面球展开全屏听书（不进书，
         // D-91 口径不变），长按展开旧面板（回书内定位）
         let book = store.books.first {
@@ -537,7 +543,10 @@ struct HomeView: View {
                     handleImport(result)
                 }
                 .sheet(isPresented: $showSettings) { SettingsView().appAppearance() }
-                .sheet(isPresented: $showWiFi) { WiFiTransferView().appAppearance() }
+                .sheet(isPresented: $showWiFi) {
+                    WiFiTransferView(server: store.wifiServer)
+                        .appAppearance()
+                }
                 .sheet(isPresented: $showLibrarySearch) {
                     librarySearchSheet.appAppearance()
                 }
@@ -1768,6 +1777,48 @@ private struct SwipeToListenRow<Content: View>: View {
                                 }
                             }
                         })
+        }
+    }
+}
+
+/// 首页 WiFi 传书状态入口（D-101）：服务运行/启动中
+/// 才显示，点进二维码页查看，右侧可直接关闭。
+/// 服务常驻 LibraryStore，离开传书页不关。
+struct WiFiStatusEntry: View {
+    @ObservedObject var server: WiFiTransferServer
+    var onOpen: () -> Void
+
+    var body: some View {
+        if WiFiTransferPolicy.showsHomeEntry(
+            isRunning: server.isRunning,
+            isStarting: server.isStarting) {
+            HStack(spacing: 10) {
+                Button(action: onOpen) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "wifi")
+                            .foregroundStyle(.green)
+                        Text(WiFiTransferPolicy.statusText(
+                            isRunning: server.isRunning,
+                            isStarting: server.isStarting,
+                            address: server.address))
+                            .font(.caption).lineLimit(1)
+                        Spacer()
+                        Text("查看二维码").font(.caption)
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Button("关闭") { server.stop() }
+                    .font(.caption)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(Color.green.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 12))
+            .accessibilityLabel("WiFi 传书已开启，点按查看二维码")
         }
     }
 }

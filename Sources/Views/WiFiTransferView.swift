@@ -1,12 +1,15 @@
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 
-/// WiFi 传书页（第十二波 D-50）：服务默认关，手动开启后同局域网
-/// 浏览器打开地址（或扫二维码）上传，离开页面自动关。
+/// WiFi 传书页（第十二波 D-50，D-101 改常驻）：服务
+/// 默认关，手动开启后同局域网浏览器打开地址（或扫
+/// 二维码）上传；服务归 LibraryStore 常驻，离开本页
+/// 不关，可回首页继续操作，手动关/杀进程才止。
 struct WiFiTransferView: View {
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var server = WiFiTransferServer()
+    /// 常驻服务（store.wifiServer），本页只观察不持有
+    @ObservedObject var server: WiFiTransferServer
 
     var body: some View {
         NavigationStack {
@@ -15,7 +18,7 @@ struct WiFiTransferView: View {
                     Toggle("WiFi 传书服务", isOn: Binding(
                         get: { server.isRunning || server.isStarting },
                         set: { $0 ? server.start() : server.stop() }))
-                    Text("开启后，同一 WiFi 下的电脑/手机浏览器打开下面地址即可上传书籍，并管理书架（下载原书、改书名/作者、删除）。服务无鉴权，局域网内任何设备都能操作，仅限可信局域网使用；离开本页自动关闭。")
+                    Text("开启后，同一 WiFi 下的电脑/手机浏览器打开下面地址即可上传书籍，并管理书架（下载原书、改书名/作者、删除）。服务无鉴权，局域网内任何设备都能操作，仅限可信局域网使用；离开本页不关闭，可回首页继续操作，手动关闭或杀进程才停止。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 if server.isRunning || server.isStarting {
@@ -48,7 +51,7 @@ struct WiFiTransferView: View {
                     }
                 }
                 if !server.uploadedMessages.isEmpty {
-                    Section("本次上传结果") {
+                    Section("最近上传结果") {
                         ForEach(Array(server.uploadedMessages.enumerated()),
                                 id: \.offset) { _, message in
                             Text(message).font(.caption)
@@ -64,78 +67,14 @@ struct WiFiTransferView: View {
                     Button("完成") { dismiss() }
                 }
             }
-            .onAppear {
-                server.onUpload = { [store] filename, data in
-                    await Self.importUploaded(
-                        filename: filename, data: data, store: store)
-                }
-                // 书架管理（D-86）：全部按书架 UUID 查书，
-                // 文件路径只由 bookDir + 净化基名拼，不吃
-                // 浏览器传来的任何路径
-                server.onListBooks = { [store] in
-                    store.books.map { book in
-                        WiFiBookEntry(
-                            id: book.id, title: book.title,
-                            author: book.author, format: book.format,
-                            sizeBytes: Self.fileSize(
-                                store: store, book: book,
-                                name: book.fileName),
-                            currentChapter: book.currentChapter,
-                            totalChapters: book.totalChapters,
-                            progress: book.progress,
-                            hasCover: book.customCoverFileName != nil)
-                    }
-                }
-                server.onDownload = { [store] id in
-                    guard let book = store.books.first(
-                        where: { $0.id == id }),
-                          let data = Self.fileData(
-                            store: store, book: book,
-                            name: book.fileName) else { return nil }
-                    return (WiFiHTTP.downloadFilename(
-                        title: book.title, format: book.format), data)
-                }
-                server.onCover = { [store] id in
-                    guard let book = store.books.first(
-                        where: { $0.id == id }),
-                          let name = book.customCoverFileName
-                    else { return nil }
-                    return Self.fileData(store: store, book: book,
-                                         name: name)
-                }
-                server.onDelete = { [store] id in
-                    guard let book = store.books.first(
-                        where: { $0.id == id }) else {
-                        return "书籍不存在，可能已被删除。"
-                    }
-                    store.deleteBooks(ids: [id])
-                    return "已删除《\(book.title)》。"
-                }
-                server.onEdit = { [store] id, title, author in
-                    guard let book = store.books.first(
-                        where: { $0.id == id }) else {
-                        return "书籍不存在，可能已被删除。"
-                    }
-                    // 分组保持不变，只改书名/作者（D-58 校验）
-                    let saved = store.updateBookInfo(
-                        bookID: id, title: title, author: author,
-                        groupID: book.groupID)
-                    if saved {
-                        let name = title.trimmingCharacters(
-                            in: .whitespaces)
-                        return "已保存《\(name)》。"
-                    }
-                    return "保存失败：书名不能为空。"
-                }
-            }
-            .onDisappear { server.stop() }
+            .onAppear { store.configureWiFiServerIfNeeded() }
         }
     }
 
     /// 上传文件落临时目录走异步导入管线（容器多书同路，
     /// 解析在后台不卡 UI，第十五波 D-54）。
     @MainActor
-    private static func importUploaded(filename: String, data: Data,
+    static func importUploaded(filename: String, data: Data,
                                        store: LibraryStore) async -> String {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("wifi-" + UUID().uuidString,
@@ -171,7 +110,7 @@ struct WiFiTransferView: View {
         return store.bookDir(book).appendingPathComponent(safe)
     }
 
-    private static func fileSize(store: LibraryStore, book: Book,
+    static func fileSize(store: LibraryStore, book: Book,
                                  name: String) -> Int64 {
         guard let url = fileURL(store: store, book: book, name: name),
               let size = try? FileManager.default.attributesOfItem(
@@ -179,7 +118,7 @@ struct WiFiTransferView: View {
         return size.int64Value
     }
 
-    private static func fileData(store: LibraryStore, book: Book,
+    static func fileData(store: LibraryStore, book: Book,
                                  name: String) -> Data? {
         guard let url = fileURL(store: store, book: book, name: name)
         else { return nil }
@@ -200,5 +139,80 @@ struct WiFiTransferView: View {
             return nil
         }
         return UIImage(cgImage: cgImage)
+    }
+}
+
+extension LibraryStore {
+    /// WiFi 回调注入（D-101）：服务常驻 store，回调
+    /// 只注入一次，弱引用 self 防 store↔服务循环。
+    /// id 只认书架内 UUID，不接受任何文件路径。
+    func configureWiFiServerIfNeeded() {
+        guard !wifiServerConfigured else { return }
+        wifiServerConfigured = true
+        wifiServer.onUpload = { [weak self] filename, data in
+            guard let self else { return "导入失败：应用已退出" }
+            return await WiFiTransferView.importUploaded(
+                filename: filename, data: data, store: self)
+        }
+        // 书架管理（D-86）：全部按书架 UUID 查书，
+        // 文件路径只由 bookDir + 净化基名拼，不吃
+        // 浏览器传来的任何路径
+        wifiServer.onListBooks = { [weak self] in
+            guard let self else { return [] }
+            return self.books.map { book in
+                WiFiBookEntry(
+                    id: book.id, title: book.title,
+                    author: book.author, format: book.format,
+                    sizeBytes: WiFiTransferView.fileSize(
+                        store: self, book: book,
+                        name: book.fileName),
+                    currentChapter: book.currentChapter,
+                    totalChapters: book.totalChapters,
+                    progress: book.progress,
+                    hasCover: book.customCoverFileName != nil)
+            }
+        }
+        wifiServer.onDownload = { [weak self] id in
+            guard let self, let book = self.books.first(
+                where: { $0.id == id }),
+                  let data = WiFiTransferView.fileData(
+                    store: self, book: book,
+                    name: book.fileName) else { return nil }
+            return (WiFiHTTP.downloadFilename(
+                title: book.title, format: book.format), data)
+        }
+        wifiServer.onCover = { [weak self] id in
+            guard let self, let book = self.books.first(
+                where: { $0.id == id }),
+                  let name = book.customCoverFileName
+            else { return nil }
+            return WiFiTransferView.fileData(store: self, book: book,
+                                 name: name)
+        }
+        wifiServer.onDelete = { [weak self] id in
+            guard let self, let book = self.books.first(
+                where: { $0.id == id }) else {
+                return "书籍不存在，可能已被删除。"
+            }
+            self.deleteBooks(ids: [id])
+            return "已删除《\(book.title)》。"
+        }
+        wifiServer.onEdit = { [weak self] id, title, author in
+            guard let self, let book = self.books.first(
+                where: { $0.id == id }) else {
+                return "书籍不存在，可能已被删除。"
+            }
+            // 分组保持不变，只改书名/作者（D-58 校验）
+            let saved = self.updateBookInfo(
+                bookID: id, title: title, author: author,
+                groupID: book.groupID)
+            if saved {
+                let name = title.trimmingCharacters(
+                    in: .whitespaces)
+                return "已保存《\(name)》。"
+            }
+            return "保存失败：书名不能为空。"
+        }
+
     }
 }

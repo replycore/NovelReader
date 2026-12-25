@@ -3,7 +3,7 @@ import UIKit
 
 /// 全屏听书页（D-100 抄参考样式）：顶栏收起箭头+
 /// 书名+阅读图标；当前段文字蓝灰渐进高亮（句级，
-/// 引擎无字级时序）；底部深色面板，大蓝色圆形
+/// 引擎无字级时序）；底部面板，大蓝色圆形
 /// 暂停居中突出、上下句两侧，底行
 /// 音色名/定时/语速/语调/音量均真生效。
 /// 关闭只退全屏不停止朗读（D-79 口径不变）。
@@ -11,6 +11,13 @@ struct FullscreenListeningView: View {
     @EnvironmentObject private var store: LibraryStore
     @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    /// 书内传阅读主题深浅，nil 按外观（D-101：
+    /// 浅色浅底深字，深色保持原样）
+    var dark: Bool? = nil
+    private var palette: ListeningPalette {
+        ListeningPalette(dark: dark ?? (colorScheme == .dark))
+    }
 
     var bookTitle: String
     var chapterTitle: String
@@ -31,7 +38,7 @@ struct FullscreenListeningView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            palette.pageBackground.ignoresSafeArea()
             VStack(spacing: 0) {
                 header
                 Spacer()
@@ -44,7 +51,8 @@ struct FullscreenListeningView: View {
                 bottomPanel
             }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(palette.primaryText)
+        .preferredColorScheme(palette.dark ? .dark : .light)
         .onAppear {
             // 屏幕常亮档（D-79）：常亮开/不常亮关/
             // 与系统一致不干预
@@ -64,6 +72,7 @@ struct FullscreenListeningView: View {
         .sheet(item: $controlSheet) { sheet in
             controlSheetView(sheet)
                 .presentationDetents([.medium])
+                .preferredColorScheme(palette.dark ? .dark : .light)
         }
     }
 
@@ -85,7 +94,7 @@ struct FullscreenListeningView: View {
             }
             .accessibilityLabel("回到阅读")
         }
-        .foregroundStyle(.white.opacity(0.85))
+        .foregroundStyle(palette.primaryText.opacity(0.85))
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
     }
@@ -105,7 +114,7 @@ struct FullscreenListeningView: View {
             if !chapterTitle.isEmpty {
                 Text(chapterTitle)
                     .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(palette.unreadText)
                     .lineLimit(1)
             }
             if !paragraphText.isEmpty {
@@ -116,8 +125,7 @@ struct FullscreenListeningView: View {
                          : "点播放开始朗读"))
                     .font(.system(size: 24, weight: .medium,
                                   design: .serif))
-                    .foregroundStyle(Color(red: 0.35, green: 0.62,
-                                           blue: 0.95))
+                    .foregroundStyle(palette.readText)
                     .multilineTextAlignment(.leading)
                     .lineSpacing(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -142,9 +150,9 @@ struct FullscreenListeningView: View {
         let read = String(chars.prefix(readCount))
         let unread = String(chars.dropFirst(readCount))
         return (Text(read)
-            .foregroundColor(Color(red: 0.35, green: 0.62, blue: 0.95))
+            .foregroundColor(palette.readText)
             + Text(unread)
-            .foregroundColor(.white.opacity(0.55)))
+            .foregroundColor(palette.unreadText))
             .font(.system(size: 24, weight: .medium, design: .serif))
             .lineSpacing(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -157,21 +165,21 @@ struct FullscreenListeningView: View {
                 ProgressView(
                     value: Double(max(currentIndex + 1, 0)),
                     total: Double(ttsPlayer.sentences.count))
-                    .tint(Color(red: 0.35, green: 0.62, blue: 0.95))
+                    .tint(palette.readText)
                 Text("第 \(max(currentIndex + 1, 0)) / "
                      + "\(ttsPlayer.sentences.count) 句"
                      + (ttsPlayer.cacheProgress.plannedSentences > 0
                         ? " · 已缓存 \(ttsPlayer.cacheProgress.cachedSentences)/\(ttsPlayer.cacheProgress.plannedSentences) 句"
                         : ""))
                     .font(.caption)
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(palette.secondaryText)
             }
             if let deadline = ttsPlayer.sleepDeadline {
                 TimelineView(.periodic(from: .now, by: 20)) { context in
                     Text(SleepTimerPreset.remainingText(
                         deadline: deadline, now: context.date))
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(palette.secondaryText)
                 }
             }
         }
@@ -231,7 +239,7 @@ struct FullscreenListeningView: View {
                 .accessibilityLabel("下一句")
                 Spacer()
             }
-            .foregroundStyle(.white.opacity(0.9))
+            .foregroundStyle(palette.primaryText.opacity(0.9))
             .padding(.top, 34)
 
             // 底行：音色名/定时/语速/语调/音量
@@ -262,7 +270,7 @@ struct FullscreenListeningView: View {
         .background {
             UnevenRoundedRectangle(
                 topLeadingRadius: 24, topTrailingRadius: 24)
-                .fill(Color(red: 0.09, green: 0.10, blue: 0.12))
+                .fill(palette.panelBackground)
                 .ignoresSafeArea(edges: .bottom)
         }
     }
@@ -275,7 +283,7 @@ struct FullscreenListeningView: View {
                 Image(systemName: icon).font(.title3)
                 Text(title).font(.caption).lineLimit(1)
             }
-            .foregroundStyle(.white.opacity(0.85))
+            .foregroundStyle(palette.primaryText.opacity(0.85))
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }

@@ -7,6 +7,11 @@ import ZIPFoundation
 /// 书库与设置持久化（D-08）：JSON 元数据 + Documents/Books/<id>/ 原书与章节缓存。
 @MainActor
 final class LibraryStore: ObservableObject {
+    /// WiFi 传书服务常驻（D-101）：归 store 所有，
+    /// 首页启用后离开传书页不关，可继续操作其它，
+    /// 手动关/杀进程才止；回调注入见 WiFiTransferView
+    let wifiServer = WiFiTransferServer()
+    var wifiServerConfigured = false
     @Published var books: [Book] = []
     /// 全局 + 每本书独立阅读设置（第六波 D-26）
     @Published var settingsResolver = ReaderSettingsResolver() { didSet { saveSettings() } }

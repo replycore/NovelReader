@@ -138,9 +138,9 @@ struct SettingsView: View {
             Button {
                 showWiFi = true
             } label: {
-                Label("开启传书服务", systemImage: "wifi")
+                Label("传书服务（二维码/开关）", systemImage: "wifi")
             }
-            Text("同一局域网浏览器上传书籍，默认关、离开页面自动关。")
+            Text("同一局域网浏览器上传书籍，默认关；开启后离开页面不关，首页有状态入口，手动关或杀进程才止。服务无鉴权，仅限可信局域网。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
     }
@@ -228,7 +228,10 @@ struct SettingsView: View {
                 .sheet(isPresented: $showTTS) {
                     TTSView(chapter: nil, onPlayChapter: nil).appAppearance()
                 }
-                .sheet(isPresented: $showWiFi) { WiFiTransferView().appAppearance() }
+                .sheet(isPresented: $showWiFi) {
+                WiFiTransferView(server: store.wifiServer)
+                    .appAppearance()
+            }
     }
 
     private func settingsBackupModifiers<Content: View>(_ content: Content) -> some View {

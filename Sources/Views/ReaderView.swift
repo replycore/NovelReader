@@ -663,6 +663,8 @@ struct ReaderView: View {
             }
             .fullScreenCover(isPresented: $showFullscreenListening) {
                 FullscreenListeningView(
+                    dark: ListeningPalette.readerDark(
+                        settings: displaySettings),
                     bookTitle: book.title,
                     chapterTitle: listeningChapterTitle,
                     paragraphText: listeningParagraphText,
@@ -1705,7 +1707,7 @@ struct ReaderView: View {
     }
 
     private var ttsFloatingBall: some View {
-        // D-100 抄参考样式：左侧圆形封面球 + 深色胶囊条
+        // D-100 抄参考样式：左侧圆形封面球 + 胶囊条（D-101 跟随主题）
         // （上一句/蓝色圆形暂停/下一句）+ × 关闭。
         // 点封面球展开全屏听书页；长按展开旧小面板
         // （收藏音色/定时/缓存）；拖动跟手松手贴边。
@@ -1724,7 +1726,10 @@ struct ReaderView: View {
                     ballPanel.transition(.opacity)
                 }
                 HStack(spacing: 10) {
-                    CoverBallView(book: book)
+                    CoverBallView(
+                        book: book,
+                        dark: ListeningPalette.readerDark(
+                            settings: displaySettings))
                         .contentShape(Circle())
                         .onTapGesture {
                             ballExpanded = false
@@ -1764,6 +1769,8 @@ struct ReaderView: View {
                     if ListeningControlPolicy.capsuleVisible(
                         isActive: ttsPlayer.isActive) {
                         ListeningCapsuleBar(
+                            dark: ListeningPalette.readerDark(
+                                settings: displaySettings),
                             isPlaying: ttsPlayer.state != .paused,
                             canPrevious:
                                 ttsPlayer.currentSentenceIndex > 0,
