@@ -71,7 +71,12 @@ struct FullscreenListeningView: View {
         }
         .sheet(item: $controlSheet) { sheet in
             controlSheetView(sheet)
-                .presentationDetents([.medium])
+                .presentationDetents([.height(
+                    ListeningControlPolicy.controlSheetHeight(
+                        kind: sheet.rawValue,
+                        favoriteCount: store.ttsSettings
+                            .favoriteVoices.count))])
+                .presentationDragIndicator(.visible)
                 .preferredColorScheme(palette.dark ? .dark : .light)
         }
     }
@@ -323,28 +328,54 @@ struct FullscreenListeningView: View {
         }
     }
 
-    // MARK: - 底行五项设置 sheet（真生效）
+    // MARK: - 底行五项设置 sheet（D-105 紧凑重排）
 
+    /// 紧凑半屏：标题+当前值醒目+完成一行，
+    /// 内容芯片横排/滑杆并排，定高按内容
+    /// （controlSheetHeight），不用 Form 半屏空白。
     @ViewBuilder
     private func controlSheetView(_ sheet: ControlSheet) -> some View {
-        NavigationStack {
-            Form {
-                switch sheet {
-                case .voice: voiceSection
-                case .sleep: sleepSection
-                case .rate: rateSection
-                case .pitch: pitchSection
-                case .volume: volumeSection
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(sheetTitle(sheet))
+                    .font(.headline)
+                Text(currentValueText(sheet))
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(palette.readText)
+                    .lineLimit(1)
+                Spacer()
+                Button("完成") { controlSheet = nil }
+                    .font(.body.weight(.semibold))
+            }
+            switch sheet {
+            case .voice: voiceContent
+            case .sleep: sleepContent
+            case .rate: rateContent
+            case .pitch: sliderContent(
+                value: store.ttsSettings.pitch, range: -50...50,
+                presets: [(-25, "-25%"), (0, "标准"), (25, "+25%")]) {
+                    store.ttsSettings.pitch =
+                        ListeningControlPolicy.adjustedPitch($0, delta: 0)
+                    pushSettings()
+                }
+            case .volume: sliderContent(
+                value: store.ttsSettings.volume, range: -50...100,
+                presets: [(-25, "-25%"), (0, "标准"),
+                          (50, "+50%"), (100, "+100%")]) {
+                    store.ttsSettings.volume =
+                        ListeningControlPolicy.adjustedVolume($0, delta: 0)
+                    pushSettings()
                 }
             }
-            .navigationTitle(sheetTitle(sheet))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { controlSheet = nil }
-                }
-            }
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 18)
+        .padding(.top, 16)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .topLeading)
+        .background(palette.panelBackground)
+        .foregroundStyle(palette.primaryText)
     }
 
     private func sheetTitle(_ sheet: ControlSheet) -> String {
@@ -357,33 +388,69 @@ struct FullscreenListeningView: View {
         }
     }
 
-    @ViewBuilder
-    private var voiceSection: some View {
-        Section("当前音色") {
-            Text(voiceDisplayName)
-            if let voiceHint {
-                Text(voiceHint).foregroundStyle(.orange)
+    private func currentValueText(_ sheet: ControlSheet) -> String {
+        switch sheet {
+        case .voice: return voiceDisplayName
+        case .sleep:
+            var parts: [String] = []
+            if store.ttsSettings.sleepMinutes > 0 {
+                parts.append("\(store.ttsSettings.sleepMinutes) 分钟")
             }
+            if store.ttsSettings.sleepChapters > 0 {
+                parts.append("播完 \(store.ttsSettings.sleepChapters) 章")
+            }
+            return parts.isEmpty ? "未设定" : parts.joined(separator: " · ")
+        case .rate:
+            let rate = Int(store.ttsSettings.rate)
+            return "\(rate > 0 ? "+" : "")\(rate)%"
+        case .pitch:
+            let pitch = Int(store.ttsSettings.pitch)
+            return "\(pitch > 0 ? "+" : "")\(pitch)%"
+        case .volume:
+            let volume = Int(store.ttsSettings.volume)
+            return "\(volume > 0 ? "+" : "")\(volume)%"
         }
-        Section("收藏音色") {
-            if store.ttsSettings.favoriteVoices.isEmpty {
-                Text("在听书页音色列表点星标收藏后，这里可快捷切换")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(store.ttsSettings.favoriteVoices) { fav in
-                    Button {
-                        applyFavoriteVoice(fav)
-                    } label: {
-                        HStack {
-                            Text(fav.display)
-                            Spacer()
-                            if store.ttsSettings
-                                .isCurrentFavorite(fav) {
-                                Image(systemName: "checkmark")
-                            }
+    }
+
+    private func chip(_ title: String, selected: Bool,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(selected ? .bold : .regular))
+                .lineLimit(1)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .foregroundStyle(selected ? .white
+                                 : palette.primaryText)
+                .background(selected ? palette.readText
+                            : palette.primaryText.opacity(0.08),
+                            in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var voiceContent: some View {
+        if let voiceHint {
+            Text(voiceHint).font(.caption)
+                .foregroundStyle(.orange)
+        }
+        if store.ttsSettings.favoriteVoices.isEmpty {
+            Text("在听书页音色列表点星标收藏后，这里可快捷切换")
+                .font(.subheadline)
+                .foregroundStyle(palette.secondaryText)
+        } else {
+            ScrollView {
+                FlowLayout(spacing: 8) {
+                    ForEach(store.ttsSettings.favoriteVoices) { fav in
+                        chip(fav.display,
+                             selected: store.ttsSettings
+                                 .isCurrentFavorite(fav)) {
+                            applyFavoriteVoice(fav)
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -403,44 +470,43 @@ struct FullscreenListeningView: View {
     }
 
     @ViewBuilder
-    private var sleepSection: some View {
-        Section("按分钟") {
+    private var sleepContent: some View {
+        HStack(spacing: 8) {
+            Text("分钟").font(.caption)
+                .foregroundStyle(palette.secondaryText)
+                .frame(width: 32, alignment: .leading)
             ForEach(SleepTimerPreset.minutes, id: \.self) { m in
-                sleepRow("\(m) 分钟",
-                         selected: store.ttsSettings.sleepMinutes == m) {
+                chip("\(m)", selected:
+                        store.ttsSettings.sleepMinutes == m) {
                     setSleep(minutes: m,
                              chapters: store.ttsSettings.sleepChapters)
                 }
             }
+            Spacer(minLength: 0)
         }
-        Section("按章数") {
+        HStack(spacing: 8) {
+            Text("章数").font(.caption)
+                .foregroundStyle(palette.secondaryText)
+                .frame(width: 32, alignment: .leading)
             ForEach(SleepTimerPreset.chapters, id: \.self) { c in
-                sleepRow("播完 \(c) 章停",
-                         selected: store.ttsSettings.sleepChapters == c) {
+                chip("\(c) 章", selected:
+                        store.ttsSettings.sleepChapters == c) {
                     setSleep(minutes: store.ttsSettings.sleepMinutes,
                              chapters: c)
                 }
             }
+            Spacer(minLength: 0)
         }
-        if store.ttsSettings.sleepMinutes > 0
-            || store.ttsSettings.sleepChapters > 0 {
-            Section {
-                Button("取消定时", role: .destructive) {
-                    setSleep(minutes: 0, chapters: 0)
-                }
+        HStack(spacing: 8) {
+            chip("取消定时", selected:
+                    store.ttsSettings.sleepMinutes == 0
+                    && store.ttsSettings.sleepChapters == 0) {
+                setSleep(minutes: 0, chapters: 0)
             }
-        }
-    }
-
-    private func sleepRow(_ title: String, selected: Bool,
-                          action: @escaping () -> Void)
-        -> some View {
-        Button(action: action) {
-            HStack {
-                Text(title)
-                Spacer()
-                if selected { Image(systemName: "checkmark") }
-            }
+            Text("分钟与章数任一先到先停")
+                .font(.caption)
+                .foregroundStyle(palette.secondaryText)
+            Spacer(minLength: 0)
         }
     }
 
@@ -452,48 +518,43 @@ struct FullscreenListeningView: View {
     }
 
     @ViewBuilder
-    private var rateSection: some View {
-        Section("语速 \(Int(store.ttsSettings.rate))%") {
-            Slider(value: Binding(
-                get: { store.ttsSettings.rate },
-                set: { setRate($0) }), in: -50...100, step: 1)
-            HStack(spacing: 6) {
-                ForEach(SpeechRatePreset.all, id: \.label) { preset in
-                    Button(preset.label) { setRate(preset.rate) }
-                        .buttonStyle(.bordered)
-                        .tint(SpeechRatePreset.isSelected(
-                            rate: store.ttsSettings.rate,
-                            preset: preset.rate) ? .blue : .gray)
+    private var rateContent: some View {
+        sliderContent(
+            value: store.ttsSettings.rate, range: -50...100,
+            presets: SpeechRatePreset.all.map { ($0.rate, $0.label) }) {
+                setRate($0)
+            }
+    }
+
+    /// 滑杆一行（减/滑杆/加并排）+ 快捷档芯片一行
+    @ViewBuilder
+    private func sliderContent(
+        value: Double, range: ClosedRange<Double>,
+        presets: [(Double, String)],
+        set: @escaping (Double) -> Void) -> some View {
+        HStack(spacing: 12) {
+            Button { set(value - 5) } label: {
+                Image(systemName: "minus.circle.fill")
+                    .font(.title3)
+            }
+            .accessibilityLabel("减小")
+            Slider(value: Binding(get: { value }, set: set),
+                   in: range, step: 1)
+                .tint(palette.readText)
+            Button { set(value + 5) } label: {
+                Image(systemName: "plus.circle.fill")
+                    .font(.title3)
+            }
+            .accessibilityLabel("增大")
+        }
+        HStack(spacing: 8) {
+            ForEach(presets, id: \.1) { preset in
+                chip(preset.1, selected:
+                        abs(value - preset.0) < 0.5) {
+                    set(preset.0)
                 }
             }
-        }
-    }
-
-    @ViewBuilder
-    private var pitchSection: some View {
-        Section("语调 \(Int(store.ttsSettings.pitch))%") {
-            Slider(value: Binding(
-                get: { store.ttsSettings.pitch },
-                set: { value in
-                    store.ttsSettings.pitch =
-                        ListeningControlPolicy.adjustedPitch(
-                            value, delta: 0)
-                    pushSettings()
-                }), in: -50...50, step: 1)
-        }
-    }
-
-    @ViewBuilder
-    private var volumeSection: some View {
-        Section("音量 \(Int(store.ttsSettings.volume))%") {
-            Slider(value: Binding(
-                get: { store.ttsSettings.volume },
-                set: { value in
-                    store.ttsSettings.volume =
-                        ListeningControlPolicy.adjustedVolume(
-                            value, delta: 0)
-                    pushSettings()
-                }), in: -50...100, step: 1)
+            Spacer(minLength: 0)
         }
     }
 

@@ -45,6 +45,21 @@ enum ListeningControlPolicy {
         return min(max(Double(read) / Double(total), 0), 1)
     }
 
+    /// 全屏底行五钮半屏紧凑定高（D-105）：按内容
+    /// 定高不用 .medium，滑杆页最矮、定时两行芯片、
+    /// 音色按收藏数夹取封顶可滚，空白不留半屏。
+    static func controlSheetHeight(kind: String,
+                                   favoriteCount: Int) -> Double {
+        switch kind {
+        case "sleep": return 232
+        case "voice":
+            if favoriteCount == 0 { return 168 }
+            let rows = Double((favoriteCount + 2) / 3)
+            return min(150 + rows * 42, 340)
+        default: return 196 // rate/pitch/volume
+        }
+    }
+
     /// 全屏底行音色名：收藏命中显示收藏名，Azure
     /// 内置表命中显示中文名，导入配置显示配置音色，
     /// 离线显示系统语音名兜底，都没有显示原始名。
