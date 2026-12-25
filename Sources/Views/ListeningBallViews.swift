@@ -60,6 +60,26 @@ enum ListeningControlPolicy {
         }
     }
 
+    /// 全屏听书下拉关闭（D-107）：只跟向下且纵向
+    /// 占优的拖动，上滑/横滑不偏移（不抢按钮与
+    /// 底行操作）；偏移 1:1 跟手。
+    static func swipeDownOffset(translationX: Double,
+                                translationY: Double) -> Double {
+        guard translationY > 0,
+              translationY > abs(translationX) else { return 0 }
+        return translationY
+    }
+
+    /// 松手判定：下拉超 120pt 收起；或已下拉超
+    /// 40pt 且预测落点超 300pt（快速下甩）收起；
+    /// 其余回弹。收起只退全屏不停朗读。
+    static func swipeDownShouldDismiss(
+        translationY: Double,
+        predictedEndY: Double) -> Bool {
+        if translationY > 120 { return true }
+        return translationY > 40 && predictedEndY > 300
+    }
+
     /// 全屏底行音色名：收藏命中显示收藏名，Azure
     /// 内置表命中显示中文名，导入配置显示配置音色，
     /// 离线显示系统语音名兜底，都没有显示原始名。

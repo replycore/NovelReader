@@ -35,21 +35,27 @@ struct FullscreenListeningView: View {
     }
     @State private var controlSheet: ControlSheet?
     @State private var voiceHint: String?
+    /// 下拉关闭跟手偏移（D-107）
+    @State private var dragOffset: CGFloat = 0
+    @State private var isDismissing = false
 
     var body: some View {
-        ZStack {
-            palette.pageBackground.ignoresSafeArea()
-            VStack(spacing: 0) {
-                header
-                Spacer()
-                paragraphArea
-                    .padding(.horizontal, 28)
-                progressArea
-                    .padding(.top, 18)
-                    .padding(.horizontal, 28)
-                Spacer(minLength: 12)
-                bottomPanel
+        GeometryReader { geo in
+            ZStack {
+                // 静止时底色与页面一致（裁剪不露异色带），
+                // 下拉时渐暗露出暗底
+                palette.pageBackground.ignoresSafeArea()
+                Color.black
+                    .opacity(0.45 * min(
+                        dragOffset / max(geo.size.height, 1), 1))
+                    .ignoresSafeArea()
+                pageContent
+                    .clipShape(RoundedRectangle(
+                        cornerRadius: dragOffset > 0 ? 24 : 0))
+                    .offset(y: dragOffset)
             }
+            .simultaneousGesture(swipeDownGesture(
+                pageHeight: geo.size.height))
         }
         .foregroundStyle(palette.primaryText)
         .preferredColorScheme(palette.dark ? .dark : .light)
@@ -79,6 +85,63 @@ struct FullscreenListeningView: View {
                 .presentationDragIndicator(.visible)
                 .preferredColorScheme(palette.dark ? .dark : .light)
         }
+    }
+
+    private var pageContent: some View {
+        ZStack {
+            palette.pageBackground.ignoresSafeArea()
+            VStack(spacing: 0) {
+                header
+                Spacer()
+                paragraphArea
+                    .padding(.horizontal, 28)
+                progressArea
+                    .padding(.top, 18)
+                    .padding(.horizontal, 28)
+                Spacer(minLength: 12)
+                bottomPanel
+            }
+        }
+    }
+
+    /// 下拉关闭（D-107）：跟手偏移，超阈值/快速
+    /// 下甩滑出后收起（不停朗读，与左上箭头同效），
+    /// 未超阈值回弹。全局坐标防偏移反馈抖动。
+    private func swipeDownGesture(pageHeight: CGFloat)
+        -> some Gesture {
+        DragGesture(minimumDistance: 12,
+                    coordinateSpace: .global)
+            .onChanged { value in
+                guard !isDismissing else { return }
+                dragOffset = ListeningControlPolicy
+                    .swipeDownOffset(
+                        translationX: value.translation.width,
+                        translationY: value.translation.height)
+            }
+            .onEnded { value in
+                guard !isDismissing else { return }
+                if ListeningControlPolicy
+                    .swipeDownShouldDismiss(
+                        translationY: value.translation.height,
+                        predictedEndY: value
+                            .predictedEndTranslation.height) {
+                    isDismissing = true
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        dragOffset = pageHeight + 120
+                    }
+                    DispatchQueue.main.asyncAfter(
+                        deadline: .now() + 0.26) {
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { dismiss() }
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.32,
+                                          dampingFraction: 0.86)) {
+                        dragOffset = 0
+                    }
+                }
+            }
     }
 
     // MARK: - 顶栏（截图2：收起箭头+书名，右阅读图标）
