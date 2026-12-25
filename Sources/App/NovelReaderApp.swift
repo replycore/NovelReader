@@ -18,6 +18,9 @@ struct NovelReaderApp: App {
     private var appDelegate
     @StateObject private var store = LibraryStore()
     @StateObject private var ttsPlayer = AzureTTSPlayer()
+    /// 灵动岛/锁屏听书同步（D-111）
+    @StateObject private var liveActivity =
+        ListeningLiveActivityManager()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -38,6 +41,19 @@ struct NovelReaderApp: App {
                             backgroundPlaybackEnabled: store.ttsSettings.backgroundPlayback,
                             action: store.ttsSettings.backgroundPauseAction)
                     }
+                }
+                .task {
+                    liveActivity.bind(player: ttsPlayer,
+                                      store: store)
+                }
+                // 灵动岛/锁屏点按（D-111）：进全屏听书，
+                // 首页/阅读页按当前所在页接（阅读页优先）
+                .onOpenURL { url in
+                    guard url.scheme == "novelreader",
+                          url.host == "listening" else { return }
+                    NotificationCenter.default.post(
+                        name: .openFullscreenListening,
+                        object: nil)
                 }
         }
     }

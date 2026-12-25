@@ -455,6 +455,15 @@ struct HomeView: View {
                    alignment: .bottomLeading)
         }
         }
+        // 灵动岛点按进全屏（D-111）：在书内时阅读页
+        // 自己接（带段落高亮），首页只在未进书时接
+        .onReceive(NotificationCenter.default.publisher(
+            for: .openFullscreenListening)) { _ in
+            if ttsPlayer.isActive, listReaderBookID == nil,
+               autoReadRoute == nil, librarySearchRoute == nil {
+                showHomeFullscreen = true
+            }
+        }
         .fullScreenCover(isPresented: $showHomeFullscreen) {
             FullscreenListeningView(
                 bookTitle: ttsPlayer.nowPlayingTitle,

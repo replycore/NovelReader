@@ -57,6 +57,9 @@ targets:
           - UnRAR/win32stm.cpp
     dependencies:
       - package: ZIPFoundation
+      # 灵动岛/锁屏 Live Activity 小组件扩展（D-111）
+      - target: NovelReaderWidgets
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.novelreader.app
@@ -82,6 +85,12 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UIBackgroundModes:
           - audio
+        # 灵动岛/锁屏听书（D-111）
+        NSSupportsLiveActivities: true
+        CFBundleURLTypes:
+          - CFBundleURLName: com.novelreader.app
+            CFBundleURLSchemes:
+              - novelreader
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -95,6 +104,33 @@ targets:
               - org.idpf.epub-container
               - com.adobe.pdf
               - public.html
+  # 灵动岛/锁屏 Live Activity 扩展（D-111）：与主 App
+  # 共享 ListeningActivity.swift（Attributes 定义），
+  # 封面小图内嵌 Attributes，不依赖 App Group。
+  # 未签名 IPA 内含 PlugIns/*.appex，侧载签名工具
+  # 须一并签名扩展（bundle id .widgets 后缀），
+  # 结构属实验，真机以签名后灵动岛是否出现为准。
+  NovelReaderWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widgets
+      - path: Sources/Models/ListeningActivity.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.novelreader.app.widgets
+        MARKETING_VERSION: "0.11.1"
+        CURRENT_PROJECT_VERSION: "18"
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1,2"
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: 书房听书
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
   NovelReaderTests:
     type: bundle.unit-test
     platform: iOS

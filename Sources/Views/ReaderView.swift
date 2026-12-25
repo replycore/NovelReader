@@ -739,6 +739,14 @@ struct ReaderView: View {
             .sheet(isPresented: $showTTS) {
                 TTSView(chapter: chapter) { playChapter() }.appAppearance()
             }
+            // 灵动岛点按进全屏（D-111）：书内带段落
+            // 高亮版，朗读中才进
+            .onReceive(NotificationCenter.default.publisher(
+                for: .openFullscreenListening)) { _ in
+                if ttsPlayer.isActive {
+                    showFullscreenListening = true
+                }
+            }
             .fullScreenCover(isPresented: $showFullscreenListening) {
                 FullscreenListeningView(
                     dark: ListeningPalette.readerDark(
