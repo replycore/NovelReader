@@ -2577,3 +2577,26 @@ srv 追加并入 0.10.9 (16)：WiFi 服务启用时
 BreathingWiFiIcon/WiFiToolbarIcon（观察服务
 isRunning/isStarting）。真机清单：开启传书首页
 入口与工具栏图标呼吸，关闭后静态、入口消失。
+
+## D-103 全文搜索点条目定位（2026-12-25）
+
+srv 报全文搜索结果点条目不跳转指定行。
+定案三处断点：①书内 jumpTo 同章只写
+anchorParagraph，卷页当前页由 curlAnchorPara
+派生，同章点结果页不走（书签/笔记同病）；
+②跨书进书章节异步加载后 chapterIndex 同值
+赋值不触发 onChange、anchor 同值不触发
+scrollTo，滚动模式停章首；③首页 sheet 关闭
+与 navigationDestination 同事务设置，导航
+可被 SwiftUI 吞掉。修：ReaderJumpPlan 纯逻辑
+同章写 anchor+curl 锚点+切块、跨章 pending
+三件套，段下标夹取；滚动定位请求段+令牌
+强制 scrollTo 命中段，消费后清防误滚；
+跨书加载分支补卷页锚点+滚动请求；首页先存
+pending route，sheet onDismiss 再导航。
+高亮链不变（searchHighlightTerms 简繁变体）。
+Wave62 +3 单测，本地 parse 检查过。本地
+攒批不推送不出包。真机清单：书内搜索同章/
+跨章点结果定位命中段高亮（卷页/滚动各验）、
+首页跨书搜索点结果进书定位、书签/笔记同章
+跳转定位。

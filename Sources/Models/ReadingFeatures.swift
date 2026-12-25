@@ -141,6 +141,36 @@ struct SearchJumpTarget: Equatable, Hashable {
     var query: String
 }
 
+/// 跳段计划（D-103）：搜索/书签/笔记点条目定位。
+/// 同章必须同时写卷页锚点（旧 jumpTo 只写
+/// anchorParagraph，卷页当前页由 curlAnchorPara
+/// 派生，同章点结果页不走）；跨章走 pending 三件套
+/// 在 chapterIndex 变更时消费。滚动定位另发请求
+/// （锚点值未变时 onChange 不触发，靠请求令牌）。
+struct ReaderJumpPlan: Equatable {
+    var anchorParagraph: Int?
+    var curlAnchorPara: Int?
+    var curlAnchorChunk: Int?
+    var pendingAnchor: Int?
+    var pendingCurlPara: Int?
+    var pendingCurlChunk: Int?
+
+    static func make(currentChapter: Int, targetChapter: Int,
+                     paragraph: Int) -> ReaderJumpPlan {
+        if targetChapter == currentChapter {
+            return ReaderJumpPlan(
+                anchorParagraph: paragraph,
+                curlAnchorPara: paragraph, curlAnchorChunk: 0,
+                pendingAnchor: nil, pendingCurlPara: nil,
+                pendingCurlChunk: nil)
+        }
+        return ReaderJumpPlan(
+            anchorParagraph: nil, curlAnchorPara: nil,
+            curlAnchorChunk: nil, pendingAnchor: paragraph,
+            pendingCurlPara: paragraph, pendingCurlChunk: 0)
+    }
+}
+
 /// 跨书搜索结果按书分组（D-89）。
 struct LibrarySearchGroup: Identifiable, Equatable {
     var bookID: UUID

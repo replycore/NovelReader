@@ -77,6 +77,12 @@ struct ReaderView: View {
     @State private var searchHighlightTerms: [String] = []
     @State private var zoomImageName: String?
     @State private var pendingAnchor: Int?
+    /// 滚动定位请求（D-103）：段+令牌。锚点值未变
+    /// （已在该段但滚走）或章节异步加载后锚点同值
+    /// 时 onChange(anchor) 不触发，靠令牌变化强制
+    /// scrollTo 命中段
+    @State private var scrollRequestPara: Int?
+    @State private var scrollRequestToken = 0
     /// 阅读位置节流保存（D-96）：滚动可见段变化频繁，
     /// 2 秒内只落盘一次，离页再无条件落盘。初值取
     /// 打开时刻：恢复定位滚动未落定前可见段是章首
@@ -403,8 +409,30 @@ struct ReaderView: View {
                         // 不被进度章重置；pendingAnchor 防
                         // chapterIndex onChange 把锚点清零
                         if let searchJump {
-                            pendingAnchor = searchJump.paragraphIndex
-                            anchorParagraph = searchJump.paragraphIndex
+                            // 卷页锚点+滚动请求一并写（D-103）：
+                            // 章号 init 已是目标章，chapterIndex
+                            // 赋值同值不触发 onChange，旧版只写
+                            // pending/anchor，滚动模式无 scrollTo
+                            // 触发、停在章首
+                            let targetChapter = min(
+                                max(searchJump.chapterIndex, 0),
+                                max(chapters.count - 1, 0))
+                            let count = chapters.indices
+                                .contains(targetChapter)
+                                ? chapters[targetChapter]
+                                    .paragraphs.count : 0
+                            let para = ReadingPositionPolicy
+                                .clampedParagraph(
+                                    saved: searchJump.paragraphIndex,
+                                    paragraphCount: count)
+                            pendingAnchor = para
+                            pendingCurlPara = para
+                            pendingCurlChunk = 0
+                            anchorParagraph = para
+                            curlAnchorPara = para
+                            curlAnchorChunk = 0
+                            scrollRequestPara = para
+                            scrollRequestToken += 1
                         } else if resumeEntry == nil {
                             // 恢复上次位置（D-96）：段锚点夹取
                             // 到本章范围，pending 防下面
@@ -1506,14 +1534,30 @@ struct ReaderView: View {
                 .padding(.horizontal, settings.horizontalMargin)
                 .padding(.vertical, settings.verticalMargin)
             }
-            .onAppear { proxy.scrollTo(anchorParagraph, anchor: .top) }
+            .onAppear {
+                proxy.scrollTo(scrollRequestPara ?? anchorParagraph,
+                               anchor: .top)
+                // 请求消费后清掉，防后续换章误滚旧段
+                scrollRequestPara = nil
+            }
             .onChange(of: anchorParagraph) { _, target in
                 withAnimation(.easeInOut(duration: 0.25)) {
                     proxy.scrollTo(target, anchor: .top)
                 }
             }
+            // 定位请求令牌（D-103）：锚点同值/章节异步
+            // 加载后强制滚到命中段
+            .onChange(of: scrollRequestToken) { _, _ in
+                if let para = scrollRequestPara {
+                    proxy.scrollTo(para, anchor: .top)
+                    scrollRequestPara = nil
+                }
+            }
             .onChange(of: chapterIndex) { _, _ in
-                proxy.scrollTo(anchorParagraph, anchor: .top)
+                // pending 未消费时用它，已消费时 anchor
+                // 已是目标段，两序都落命中段
+                proxy.scrollTo(pendingAnchor ?? anchorParagraph,
+                               anchor: .top)
             }
             .background(GeometryReader { geo in
                 Color.clear.onAppear { viewWidth = geo.size.width }
@@ -2741,14 +2785,31 @@ struct ReaderView: View {
         }
     }
 
-    /// 跳章跳段：跨章时 pendingAnchor 在 chapterIndex 变更时消费，
-    /// 避免被重置锚点的 onChange 覆盖。
+    /// 跳章跳段（D-103）：同章同步卷页锚点（旧版只写
+    /// anchorParagraph，卷页当前页不走，点搜索结果
+    /// 不定位）；跨章 pending 三件套在 chapterIndex
+    /// 变更时消费。滚动模式另发定位请求令牌。
     private func jumpTo(chapter targetChapter: Int, paragraph: Int) {
         guard chapters.indices.contains(targetChapter) else { return }
-        if targetChapter == chapterIndex {
-            anchorParagraph = paragraph
-        } else {
-            pendingAnchor = paragraph
+        let clamped = ReadingPositionPolicy.clampedParagraph(
+            saved: paragraph,
+            paragraphCount: chapters[targetChapter].paragraphs.count)
+        let plan = ReaderJumpPlan.make(
+            currentChapter: chapterIndex,
+            targetChapter: targetChapter, paragraph: clamped)
+        if let anchor = plan.anchorParagraph {
+            anchorParagraph = anchor
+        }
+        if let para = plan.curlAnchorPara { curlAnchorPara = para }
+        if let chunk = plan.curlAnchorChunk {
+            curlAnchorChunk = chunk
+        }
+        pendingAnchor = plan.pendingAnchor
+        pendingCurlPara = plan.pendingCurlPara
+        pendingCurlChunk = plan.pendingCurlChunk
+        scrollRequestPara = clamped
+        scrollRequestToken += 1
+        if targetChapter != chapterIndex {
             chapterIndex = targetChapter
         }
     }

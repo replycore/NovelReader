@@ -45,6 +45,10 @@ struct HomeView: View {
     @State private var librarySearchWorkTask:
         Task<[LibrarySearchGroup], Never>?
     @State private var librarySearchRoute: LibrarySearchRoute?
+    /// 待导航的搜索结果（D-103）：sheet 关闭与
+    /// navigationDestination 同事务设置会被 SwiftUI
+    /// 吞掉导航，先存这里，sheet onDismiss 再导航
+    @State private var pendingLibrarySearchRoute: LibrarySearchRoute?
 
     struct LibrarySearchRoute: Identifiable, Hashable {
         var bookID: UUID
@@ -547,7 +551,13 @@ struct HomeView: View {
                     WiFiTransferView(server: store.wifiServer)
                         .appAppearance()
                 }
-                .sheet(isPresented: $showLibrarySearch) {
+                .sheet(isPresented: $showLibrarySearch,
+                       onDismiss: {
+                           if let route = pendingLibrarySearchRoute {
+                               pendingLibrarySearchRoute = nil
+                               librarySearchRoute = route
+                           }
+                       }) {
                     librarySearchSheet.appAppearance()
                 }
                 .sheet(isPresented: $showGroupManager) { GroupManagerView().appAppearance() }
@@ -655,8 +665,7 @@ struct HomeView: View {
                             Section {
                                 ForEach(group.hits) { hit in
                                     Button {
-                                        showLibrarySearch = false
-                                        librarySearchRoute =
+                                        pendingLibrarySearchRoute =
                                             LibrarySearchRoute(
                                                 bookID: group.bookID,
                                                 jump: SearchJumpTarget(
@@ -666,6 +675,7 @@ struct HomeView: View {
                                                         hit.paragraphIndex,
                                                     query:
                                                         libraryUsedQuery))
+                                        showLibrarySearch = false
                                     } label: {
                                         VStack(alignment: .leading,
                                                spacing: 3) {
