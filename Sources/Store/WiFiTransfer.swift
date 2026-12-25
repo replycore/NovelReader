@@ -363,6 +363,23 @@ enum LocalNetworkAddress {
 /// 服务运行/启动中首页显示入口，可点进二维码页
 /// 查看/关闭；未启用不占首页位置。
 enum WiFiTransferPolicy {
+    /// 首页工具栏图标点按（D-104）：未启用直接开启，
+    /// 运行/启动中直接关闭，不打开传书页；二维码查看
+    /// 走开启状态横条。
+    enum ToggleAction: Equatable { case start, stop }
+
+    static func toggleAction(isRunning: Bool,
+                             isStarting: Bool) -> ToggleAction {
+        (isRunning || isStarting) ? .stop : .start
+    }
+
+    static func toolbarAccessibilityLabel(
+        isRunning: Bool, isStarting: Bool) -> String {
+        toggleAction(isRunning: isRunning,
+                     isStarting: isStarting) == .stop
+            ? "关闭 WiFi 传书" : "开启 WiFi 传书"
+    }
+
     static func showsHomeEntry(isRunning: Bool,
                                isStarting: Bool) -> Bool {
         isRunning || isStarting
@@ -456,6 +473,17 @@ final class WiFiTransferServer: ObservableObject {
         } catch {
             isStarting = false
             lastError = "服务启动失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 图标点按开关（D-104）。调用方开启前须先注入
+    /// 上传/书架回调（configureWiFiServerIfNeeded），
+    /// 否则服务起来了上传也无人处理。
+    func toggle() {
+        switch WiFiTransferPolicy.toggleAction(
+            isRunning: isRunning, isStarting: isStarting) {
+        case .start: start()
+        case .stop: stop()
         }
     }
 

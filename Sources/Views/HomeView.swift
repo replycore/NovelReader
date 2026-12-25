@@ -318,10 +318,12 @@ struct HomeView: View {
                             }
                             .disabled(importProgressText != nil)
                             .accessibilityLabel("导入新书")
-                            Button { showWiFi = true } label: {
-                                WiFiToolbarIcon(server: store.wifiServer)
+                            // 图标点按直开直关（D-104），
+                            // 不打开页面；二维码走状态横条
+                            WiFiToolbarButton(
+                                server: store.wifiServer) {
+                                store.configureWiFiServerIfNeeded()
                             }
-                            .accessibilityLabel("WiFi 传书")
                         }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
@@ -1828,14 +1830,30 @@ struct BreathingWiFiIcon: View {
     }
 }
 
-/// 工具栏 WiFi 图标：观察服务状态，启用时呼吸灯，
-/// 停用静态（D-102）。
-struct WiFiToolbarIcon: View {
+/// 工具栏 WiFi 图标按钮（D-102/D-104）：观察服务
+/// 状态，启用时呼吸灯、停用静态；点按直接开启/
+/// 关闭服务不打开页面。开启前先注入回调
+/// （onWillStart），否则上传无人处理。
+struct WiFiToolbarButton: View {
     @ObservedObject var server: WiFiTransferServer
+    var onWillStart: () -> Void
 
     var body: some View {
-        BreathingWiFiIcon(
-            active: server.isRunning || server.isStarting)
+        Button {
+            if WiFiTransferPolicy.toggleAction(
+                isRunning: server.isRunning,
+                isStarting: server.isStarting) == .start {
+                onWillStart()
+            }
+            server.toggle()
+        } label: {
+            BreathingWiFiIcon(
+                active: server.isRunning || server.isStarting)
+        }
+        .accessibilityLabel(
+            WiFiTransferPolicy.toolbarAccessibilityLabel(
+                isRunning: server.isRunning,
+                isStarting: server.isStarting))
     }
 }
 
@@ -1850,6 +1868,7 @@ struct WiFiStatusEntry: View {
         if WiFiTransferPolicy.showsHomeEntry(
             isRunning: server.isRunning,
             isStarting: server.isStarting) {
+            VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
                 Button(action: onOpen) {
                     HStack(spacing: 8) {
@@ -1871,6 +1890,13 @@ struct WiFiStatusEntry: View {
                 .buttonStyle(.plain)
                 Button("关闭") { server.stop() }
                     .font(.caption)
+            }
+            // 图标直开失败/等待网络（D-104）：错误就地
+            // 显示在横条，不用进传书页才看得到
+            if let error = server.lastError {
+                Text(error).font(.caption2)
+                    .foregroundStyle(.red)
+            }
             }
             .padding(.horizontal, 12).padding(.vertical, 9)
             .background(Color.green.opacity(0.12),
