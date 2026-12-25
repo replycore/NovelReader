@@ -255,6 +255,45 @@ enum ReaderLayoutPolicy {
         min(max(196 + CGFloat(max(ruleCount, 0)) * 56, 252), 520)
     }
 
+    /// 展开面板宽（D-108）：书内内容宽 252+内边距
+    /// 18=270，窄屏按屏宽扣左右边距收；首页 260 同口径
+    static func ballPanelWidth(viewWidth: CGFloat,
+                               natural: CGFloat = 270) -> CGFloat {
+        min(natural, max(viewWidth - 32, 0))
+    }
+
+    /// 展开面板独立夹取（D-108）：整栈随球偏移，球贴
+    /// 右边时面板（270 宽）被带出右屏（真机截图）；
+    /// 面板单独偏移夹回屏内四边留边距——横向夹在
+    /// [16, 屏宽-16-面板宽]；纵向默认在球上方，球靠
+    /// 顶上方放不下时翻到球下方，再夹上下边距。
+    /// totalOffset 为球当前总偏移（含拖动中），
+    /// bottomPadding 为整栈底距，返回面板附加偏移。
+    static func ballPanelShift(totalOffset: CGSize,
+                               panelWidth: CGFloat,
+                               panelHeight: CGFloat,
+                               viewWidth: CGFloat,
+                               viewHeight: CGFloat,
+                               bottomPadding: CGFloat) -> CGSize {
+        let panelLeft = 16 + totalOffset.width
+        let maxLeft = max(viewWidth - 16 - panelWidth, 16)
+        let clampedLeft = min(max(panelLeft, 16), maxLeft)
+        let ballTop = viewHeight - bottomPadding
+            - ballDiameter + totalOffset.height
+        var panelTop = ballTop - 6 - panelHeight
+        if panelTop < ballPanelTopMargin {
+            // 球靠顶：面板翻到球下方
+            panelTop = ballTop + ballDiameter + 6
+        }
+        let maxTop = max(viewHeight - ballPanelTopMargin
+            - panelHeight, ballPanelTopMargin)
+        let clampedTop = min(max(panelTop, ballPanelTopMargin),
+                             maxTop)
+        let naturalTop = ballTop - 6 - panelHeight
+        return CGSize(width: clampedLeft - panelLeft,
+                      height: clampedTop - naturalTop)
+    }
+
     static func clampedBallOffset(_ offset: CGSize,
                                   viewWidth: CGFloat,
                                   viewHeight: CGFloat) -> CGSize {

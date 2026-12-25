@@ -1767,7 +1767,25 @@ struct ReaderView: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 if ballExpanded {
-                    ballPanel.transition(.opacity)
+                    // 面板独立夹回屏内（D-108）：球贴右/
+                    // 靠顶展开不超屏，球本身位置不变
+                    ballPanel
+                        .offset(ReaderLayoutPolicy.ballPanelShift(
+                            totalOffset: CGSize(
+                                width: ballOffset.width
+                                    + ballDragOffset.width,
+                                height: ballOffset.height
+                                    + ballDragOffset.height),
+                            panelWidth: ReaderLayoutPolicy
+                                .ballPanelWidth(viewWidth: viewWidth),
+                            panelHeight: ballPanelRenderedHeight,
+                            viewWidth: viewWidth,
+                            viewHeight: viewHeight,
+                            bottomPadding: ReaderLayoutPolicy
+                                .ballBottomPadding(
+                                    viewHeight: viewHeight,
+                                    expanded: true)))
+                        .transition(.opacity)
                 }
                 HStack(spacing: 10) {
                     CoverBallView(
@@ -1852,6 +1870,15 @@ struct ReaderView: View {
     /// 面板高确定估算（D-80）：旧 GeometryReader 实测
     /// 回写 frame 高形成反馈环，句位/缓存文案变化即
     /// 改高抖动；按行构成估算，横屏封顶滚动
+    private var ballPanelRenderedHeight: CGFloat {
+        ReaderLayoutPolicy.ballPanelHeight(
+            contentHeight: ReaderLayoutPolicy
+                .ballPanelContentEstimate(
+                    hasFavorites: !store.ttsSettings
+                        .favoriteVoices.isEmpty),
+            viewHeight: viewHeight)
+    }
+
     private var ballPanel: some View {
         // 面板加收藏音色/定时后变高（D-74）：横屏可滚动，
         // 高度按屏高封顶（与 ballBottomPadding 同口径，
@@ -1918,12 +1945,9 @@ struct ReaderView: View {
         }
         .padding(9)
         }
-        .frame(height: ReaderLayoutPolicy.ballPanelHeight(
-            contentHeight: ReaderLayoutPolicy
-                .ballPanelContentEstimate(
-                    hasFavorites: !store.ttsSettings
-                        .favoriteVoices.isEmpty),
-            viewHeight: viewHeight))
+        .frame(width: ReaderLayoutPolicy.ballPanelWidth(
+                    viewWidth: viewWidth),
+               height: ballPanelRenderedHeight)
         .foregroundStyle(displaySettings.effectiveText)
         // 不透明底、无阴影（D-78）：半透明+阴影展开
         // 动画中合成残影，与 Aa 面板同因同修

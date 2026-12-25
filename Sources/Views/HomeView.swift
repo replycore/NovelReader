@@ -379,7 +379,8 @@ struct HomeView: View {
         let book = store.books.first {
             $0.id == ttsPlayer.currentBookID
         }
-        return ZStack {
+        return GeometryReader { geo in
+        ZStack {
             if homeBallExpanded {
                 Color.clear.contentShape(Rectangle())
                     .onTapGesture {
@@ -390,7 +391,21 @@ struct HomeView: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 if homeBallExpanded {
-                    homeBallPanel.transition(.opacity)
+                    // 面板夹回屏内（D-108，与书内同口径）
+                    homeBallPanel(width: ReaderLayoutPolicy
+                        .ballPanelWidth(viewWidth: geo.size.width,
+                                        natural: 260))
+                        .offset(ReaderLayoutPolicy.ballPanelShift(
+                            totalOffset: .zero,
+                            panelWidth: ReaderLayoutPolicy
+                                .ballPanelWidth(
+                                    viewWidth: geo.size.width,
+                                    natural: 260),
+                            panelHeight: 160,
+                            viewWidth: geo.size.width,
+                            viewHeight: geo.size.height,
+                            bottomPadding: isSelecting ? 84 : 28))
+                        .transition(.opacity)
                 }
                 HStack(spacing: 10) {
                     CoverBallView(book: book)
@@ -439,6 +454,7 @@ struct HomeView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: .bottomLeading)
         }
+        }
         .fullScreenCover(isPresented: $showHomeFullscreen) {
             FullscreenListeningView(
                 bookTitle: ttsPlayer.nowPlayingTitle,
@@ -454,7 +470,7 @@ struct HomeView: View {
         }
     }
 
-    private var homeBallPanel: some View {
+    private func homeBallPanel(width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
                 // 回书内定位当前句：只定位不重播，
@@ -509,7 +525,7 @@ struct HomeView: View {
             }
         }
         .padding(12)
-        .frame(width: 260, alignment: .leading)
+        .frame(width: width, alignment: .leading)
         .background(pageBackground,
                     in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16)
