@@ -1278,7 +1278,8 @@ struct ReaderView: View {
                         .opacity(skipSet.contains(item.paragraphIndex)
                                  ? 0.35 : 1)
                         .contextMenu {
-                            paragraphMenu(index: item.paragraphIndex)
+                            paragraphMenu(index: item.paragraphIndex,
+                                          chapter: item.chapterIndex)
                         }
                 }
                 }
@@ -3190,7 +3191,8 @@ struct ReaderView: View {
     private func playChapter(remaining: Int?? = nil,
                              isAutoContinue: Bool = false,
                              fromSentence: Int = 0,
-                             fromParagraph: Int? = nil) {
+                             fromParagraph: Int? = nil,
+                             selectedText: String? = nil) {
         guard let chapter, !chapter.paragraphs.isEmpty else { return }
         ballEverListened = true
         ballDismissed = false
@@ -3251,10 +3253,14 @@ struct ReaderView: View {
         }
         listeningChapterIndex = chapterIndex
         currentPlanParagraphIndices = plan.paragraphIndices
-        // 翻页自动播放（D-79）：从目标段第一句开始，
+        // 翻页自动播放（D-79）/从此处朗读（D-109）：
+        // 从目标段第一句开始，选字时取选中文本所在句，
         // 该段无句（跳过/空）取其后第一句
         let paragraphSentence = fromParagraph.flatMap { para in
-            plan.paragraphIndices.firstIndex { $0 >= para }
+            ReadFromHerePolicy.sentenceIndex(
+                sentences: plan.sentences,
+                paragraphIndices: plan.paragraphIndices,
+                paragraph: para, selectedText: selectedText)
         }
         let startSentence = plan.sentences.isEmpty ? 0
             : min(max(paragraphSentence ?? fromSentence, 0),
@@ -3306,9 +3312,35 @@ extension HighlightColor {
 }
 
 extension ReaderView {
+    /// 从此处朗读（D-109）：段落长按从该段首句、
+    /// 选字从选中文本所在句开始；卷页相邻章页先切到
+    /// 该章再播，锚点落目标段。手动开始口径同悬浮球
+    /// （睡眠按设置初始化、听书进全屏设置照常生效）。
+    fileprivate func readFromHere(paragraphIndex: Int,
+                                  chapter targetChapter: Int? = nil,
+                                  selectedText: String? = nil) {
+        if let targetChapter, targetChapter != chapterIndex,
+           chapters.indices.contains(targetChapter) {
+            pendingAnchor = paragraphIndex
+            pendingCurlPara = paragraphIndex
+            pendingCurlChunk = 0
+            suppressPageAutoPlay = true
+            chapterIndex = targetChapter
+        }
+        playChapter(fromParagraph: paragraphIndex,
+                    selectedText: selectedText)
+    }
+
     /// 长按段落菜单（第十波）：划线选色/写笔记/取消划线
     @ViewBuilder
-    fileprivate func paragraphMenu(index: Int) -> some View {
+    fileprivate func paragraphMenu(index: Int,
+                                   chapter menuChapter: Int? = nil)
+        -> some View {
+        // 从此处朗读（D-109）第一项
+        Button {
+            readFromHere(paragraphIndex: index,
+                         chapter: menuChapter)
+        } label: { Label("从此处朗读", systemImage: "play.circle") }
         // 正文替换/读音/词典（D-72）：段落长按入口，
         // 选字菜单同功能带选中文本直达
         Button {
@@ -3660,6 +3692,9 @@ extension ReaderView {
         _ action: ParagraphSelectionAction, selected: String,
         paragraphIndex: Int) {
         switch action {
+        case .readFromHere:
+            readFromHere(paragraphIndex: paragraphIndex,
+                         selectedText: selected)
         case .replace:
             ruleSource = selected; ruleReplacement = ""
             ruleScope = .book; ruleSheetKind = .replace

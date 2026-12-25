@@ -636,6 +636,41 @@ struct ChapterSentencePlan: Equatable {
     var inlineImageFileNames: [String]
 }
 
+/// 从此处朗读定位（D-109）：长按段落取该段首句，
+/// 长按选字取选中文本所在句；该段被按段过滤跳过
+/// （无句）取其后第一句，全章其后无句返回 nil
+/// 由调用方回退章首。选中文本与句计划文本口径
+/// 可能差关键词过滤/全角处理，匹配不到回退段首句，
+/// 不猜位置。
+enum ReadFromHerePolicy {
+    static func sentenceIndex(sentences: [String],
+                              paragraphIndices: [Int],
+                              paragraph: Int,
+                              selectedText: String? = nil) -> Int? {
+        let candidates = paragraphIndices.indices.filter {
+            paragraphIndices[$0] == paragraph
+        }
+        guard let first = candidates.first else {
+            return paragraphIndices.firstIndex { $0 > paragraph }
+        }
+        guard let selectedText else { return first }
+        let needle = normalized(selectedText)
+        guard needle.count >= 2 else { return first }
+        for index in candidates where sentences.indices.contains(index) {
+            let sentence = normalized(sentences[index])
+            if sentence.contains(needle)
+                || (sentence.count >= 2 && needle.contains(sentence)) {
+                return index
+            }
+        }
+        return first
+    }
+
+    private static func normalized(_ text: String) -> String {
+        text.filter { !$0.isWhitespace }
+    }
+}
+
 enum ChapterSentencePlanner {
     static func fingerprint(chapter: Chapter, settings: TTSSettings,
                             rules: [FilterRule],

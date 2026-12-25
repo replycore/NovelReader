@@ -6,7 +6,8 @@ import UIKit
 /// 直达回调。SwiftUI Text 选区不回传选中内容，故用
 /// UITextView（不造轮子，系统选字+系统菜单）。
 enum ParagraphSelectionAction {
-    case replace, pronounce, dictionary, note, favorite, filter
+    case readFromHere, replace, pronounce, dictionary, note,
+         favorite, filter
 }
 
 struct SelectableParagraphView: UIViewRepresentable {
@@ -79,6 +80,7 @@ struct SelectableParagraphView: UIViewRepresentable {
                 }
             }
             let custom = UIMenu(options: .displayInline, children: [
+                action("从此处朗读", "play.circle", .readFromHere),
                 action("替换", "arrow.triangle.2.circlepath", .replace),
                 action("读音", "speaker.wave.2", .pronounce),
                 action("词典", "character.book.closed", .dictionary),
