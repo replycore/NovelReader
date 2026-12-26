@@ -9,7 +9,8 @@ final class Wave78SelectionToolbarTests: XCTestCase {
             selectionRect: CGRect(x: 100, y: 200, width: 80, height: 30),
             screen: CGSize(width: 390, height: 800), toolbarWidth: 360)
         XCTAssertGreaterThan(center.y, 230)
-        XCTAssertEqual(center.x, 195, accuracy: 0.5)
+        // 选区中心 140，工具条宽 360 夹边距 8：中心夹到 188
+        XCTAssertEqual(center.x, 188, accuracy: 0.5)
     }
 
     func testToolbarAboveWhenNearBottomAndClamped() {
