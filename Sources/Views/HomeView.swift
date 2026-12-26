@@ -519,7 +519,7 @@ struct HomeView: View {
                 }
             }
             .buttonStyle(.plain)
-            Text("第 \(max(ttsPlayer.currentSentenceIndex + 1, 1))/\(ttsPlayer.sentences.count) 句 · 已缓存 \(ttsPlayer.cacheProgress.cachedSentences)/\(ttsPlayer.cacheProgress.plannedSentences) 句 · 点书名回书内")
+            Text("第 \(max(ttsPlayer.currentSentenceIndex + 1, 1))/\(ttsPlayer.sentences.count) 句\(ttsPlayer.isNetworkFallbackOffline ? " · 本地语音（网络恢复后自动切回）" : "") · 已缓存 \(ttsPlayer.cacheProgress.cachedSentences)/\(ttsPlayer.cacheProgress.plannedSentences) 句 · 点书名回书内")
                 .font(.caption2).monospacedDigit()
                 .foregroundStyle(.secondary)
             // 缓存进度条（D-84）：与书内展开面板同口径

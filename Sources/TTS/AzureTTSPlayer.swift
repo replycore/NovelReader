@@ -39,6 +39,20 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     private var pronunciationRules: [PronunciationRule] = []
     /// 最近一次合成失败原因（播到失败句时明确报错，不只说 Azure）
     private var lastSynthesisError: String?
+    /// 最近失败是否网络类可重试（D-121 降级判定）
+    private var lastSynthesisRetryable = false
+    /// 网络降级本地语音中（D-121）：在线引擎不变，
+    /// 当前句走系统合成，探活补缓存满窗口后下一句恢复在线
+    @Published private(set) var isNetworkFallbackOffline = false
+    private var warnedLastCachedIndex: Int?
+    private var recoveryAnnounced = false
+    private var fallbackProbeTask: Task<Void, Never>?
+    private var warnWatchTask: Task<Void, Never>?
+    /// 混音提醒专用合成器（D-121）：与朗读合成器分离，
+    /// 不设 delegate，提醒结束不误放行播放循环
+    private let promptSynthesizer = AVSpeechSynthesizer()
+    private var promptPlayer: AVAudioPlayer?
+    private var promptTask: Task<Void, Never>?
     private var player: AVAudioPlayer?
     /// 离线语音驱动（D-79）：系统合成器逐句朗读，
     /// 与在线引擎共用句计划/过滤/停顿间隙/高亮管线
@@ -231,19 +245,29 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         // 自动续章保留原睡眠截止（H1）；试听清回调防误续章（H2）
         let preservedDeadline = (resetSleepTimer || isPreview)
             ? nil : sleepDeadline
+        // 跨章连续时网络降级状态保留（D-121），
+        // 新章首句继续本地、探活补满后恢复在线
+        let preservedFallback = !isPreview && isNetworkFallbackOffline
         stop()
+        isNetworkFallbackOffline = preservedFallback
         self.isFinalSleepChapter = isPreview ? false : isFinalSleepChapter
         isPreviewPlayback = isPreview
         if isPreview {
             onNaturalFinish = nil
             sleepDeadline = nil
         }
-        guard !sentences.isEmpty else { return }
+        guard !sentences.isEmpty else {
+            isNetworkFallbackOffline = false
+            return
+        }
         self.sentences = sentences
         self.settings = settings
         self.nrsConfig = nrsConfig
         self.pronunciationRules = pronunciationRules
         lastSynthesisError = nil
+        lastSynthesisRetryable = false
+        warnedLastCachedIndex = nil
+        recoveryAnnounced = false
         nowPlayingTitle = title
         nowPlayingChapter = chapterTitle
         currentBookID = isPreview ? nil : bookID
@@ -300,6 +324,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         } else if player != nil {
             player?.play()
             state = .playing
+            startWarnWatch(index: currentSentenceIndex,
+                           generation: generation)
         } else {
             state = .synthesizing
         }
@@ -335,6 +361,16 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
 
     func stop() {
         generation += 1
+        fallbackProbeTask?.cancel(); fallbackProbeTask = nil
+        warnWatchTask?.cancel(); warnWatchTask = nil
+        promptTask?.cancel(); promptTask = nil
+        promptPlayer?.stop(); promptPlayer = nil
+        if promptSynthesizer.isSpeaking {
+            promptSynthesizer.stopSpeaking(at: .immediate)
+        }
+        isNetworkFallbackOffline = false
+        warnedLastCachedIndex = nil
+        recoveryAnnounced = false
         clearCache()
         sleepTask?.cancel()
         sleepTask = nil
@@ -443,6 +479,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         guard isActive else { return }
         if synthesisChanged {
             clearCache()
+            // 换引擎/音色后降级状态作废，按新设置重新判定
+            isNetworkFallbackOffline = false
+            recoveryAnnounced = false
+            fallbackProbeTask?.cancel(); fallbackProbeTask = nil
         }
         refillCache()
     }
@@ -562,10 +602,14 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             switch result {
             case .success(let data):
                 audioCache[index] = data
-            case .failure(let message, _):
+                if !isNetworkFallbackOffline {
+                    lastSynthesisRetryable = false
+                }
+            case .failure(let message, let retryable):
                 // 预合成失败先记账：已缓存的继续播，播到该句再明确报错
                 failedIndices.insert(index)
                 lastSynthesisError = message
+                lastSynthesisRetryable = retryable
             }
         }
         pumpQueue()
@@ -624,18 +668,28 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 i = jump
                 continue
             }
+            // 恢复在线（D-121）：探活已宣布且本句已缓存，
+            // 本句起在线读——即本地已读句的下一句，不重复
+            if isNetworkFallbackOffline, recoveryAnnounced,
+               audioCache[i] != nil {
+                isNetworkFallbackOffline = false
+                recoveryAnnounced = false
+                fallbackProbeTask?.cancel(); fallbackProbeTask = nil
+                lastSynthesisRetryable = false
+            }
             currentSentenceIndex = i
             publishCacheProgress()
             if audioCache[i] == nil, !pauseRequested { state = .synthesizing }
             updateNowPlaying()
             refillCache()
-            if settings.engine == .offline {
+            if settings.engine == .offline || isNetworkFallbackOffline {
                 // 离线驱动（D-79）：系统合成器逐句直读，
                 // 停顿间隙/跳句/暂停与在线同口径
                 await waitIfPaused(generation: gen)
                 guard gen == generation else { return }
                 if pendingJump != nil { continue }
                 speakOffline(sentence: sentences[i])
+                if isNetworkFallbackOffline { startFallbackProbe() }
                 state = .playing
                 updateNowPlaying()
                 await waitForPlaybackEnd(generation: gen)
@@ -662,6 +716,15 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             guard gen == generation else { return }
             if pendingJump != nil { continue }
             guard let data else {
+                // 网络类失败降级本地（D-121）：本句改本地读，
+                // 不跳句不重复上一句；配置错误仍明确报错
+                if NetworkFallbackPolicy.shouldFallbackToOffline(
+                    lastFailureRetryable: lastSynthesisRetryable,
+                    isPreview: isPreviewPlayback) {
+                    isNetworkFallbackOffline = true
+                    recoveryAnnounced = false
+                    continue
+                }
                 state = .failed("第 \(i + 1) 句合成失败："
                     + (lastSynthesisError ?? "请检查引擎配置与网络"))
                 updateNowPlaying()
@@ -687,6 +750,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                                audioRemaining: audioPlayer.duration)
                 audioPlayer.play()
                 state = .playing
+                startWarnWatch(index: i, generation: gen)
                 updateNowPlaying()
             } catch {
                 state = .failed("音频播放失败：\(error.localizedDescription)")
@@ -696,6 +760,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             // 播放期间持续补缓存（已播句的缓存随后淘汰）
             refillCache()
             await waitForPlaybackEnd(generation: gen)
+            warnWatchTask?.cancel(); warnWatchTask = nil
             guard gen == generation else { return }
             player = nil
             if pendingJump != nil { continue }
@@ -936,6 +1001,146 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             return .failure("Azure 网络失败：\(error.localizedDescription)",
                             retryable: true)
         }
+    }
+
+
+    // MARK: - 网络降级/恢复（D-121）
+
+    /// 最后一句缓存提醒守望：本句播放期间下一句合成
+    /// 失败（网络类）即混音提醒一次；下一句赶在句末前
+    /// 缓存好则不提醒。
+    private func startWarnWatch(index: Int, generation gen: Int) {
+        warnWatchTask?.cancel()
+        guard settings.engine != .offline, !isPreviewPlayback,
+              !isNetworkFallbackOffline else { return }
+        warnWatchTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, gen == self.generation,
+                      self.currentSentenceIndex == index,
+                      self.state == .playing else { return }
+                if self.warnedLastCachedIndex != index,
+                   NetworkFallbackPolicy.shouldWarnLastCached(
+                       currentIndex: index,
+                       sentenceCount: self.sentences.count,
+                       cachedIndices: Set(self.audioCache.keys),
+                       failedIndices: self.failedIndices,
+                       lastFailureRetryable:
+                           self.lastSynthesisRetryable) {
+                    self.warnedLastCachedIndex = index
+                    self.playMixedPrompt(
+                        text: "网络不稳定，即将切换本地语音",
+                        ascending: false)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+    }
+
+    /// 降级探活：每 3 秒清失败记账重试补缓存（窗口
+    /// preCacheChars）；补满后在当前本地句上混音提醒，
+    /// 下一句恢复在线（resumeOnlineIndex，不重复已读句）。
+    private func startFallbackProbe() {
+        guard fallbackProbeTask == nil else { return }
+        let gen = generation
+        fallbackProbeTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, gen == self.generation,
+                      self.isNetworkFallbackOffline else { return }
+                self.failedIndices = self.failedIndices.filter {
+                    $0 <= self.currentSentenceIndex
+                }
+                self.retriedIndices = self.retriedIndices.filter {
+                    $0 <= self.currentSentenceIndex
+                }
+                self.refillCache()
+                if !self.recoveryAnnounced, self.state == .playing,
+                   NetworkFallbackPolicy.recoveryReady(
+                       sentenceLengths: self.sentences.map(\.count),
+                       currentIndex: self.currentSentenceIndex,
+                       cachedIndices: Set(self.audioCache.keys),
+                       targetChars: self.settings.preCacheChars) {
+                    self.recoveryAnnounced = true
+                    self.playMixedPrompt(
+                        text: "网络已恢复，恢复在线语音",
+                        ascending: true)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+        }
+    }
+
+    /// 混音提醒：双音提示（降=警告/升=恢复）+ 短语音，
+    /// 在线句播放器压低音量混播，提醒后恢复原音量口径；
+    /// 本地句系统合成器无中途音量控制，提醒直接混入。
+    private func playMixedPrompt(text: String, ascending: Bool) {
+        promptTask?.cancel()
+        let mainPlayer = player
+        let restoreVolume = Float(currentMinuteFadeVolume())
+        mainPlayer?.setVolume(restoreVolume * 0.25,
+                              fadeDuration: 0.25)
+        if let data = Self.chimeData(ascending: ascending),
+           let chime = try? AVAudioPlayer(data: data) {
+            promptPlayer = chime
+            chime.volume = 0.5
+            chime.prepareToPlay()
+            chime.play()
+        }
+        promptTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled, let self else { return }
+            let utterance = AVSpeechUtterance(string: text)
+            utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+            utterance.volume = 1
+            self.promptSynthesizer.speak(utterance)
+            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            guard !Task.isCancelled else { return }
+            mainPlayer?.setVolume(restoreVolume, fadeDuration: 0.3)
+        }
+    }
+
+    /// 双音提示 WAV（程序生成，无音频资源文件）：
+    /// 警告 880→660Hz，恢复 660→880Hz，各 0.22 秒正弦包络。
+    private nonisolated static func chimeData(ascending: Bool) -> Data? {
+        let sampleRate = 44_100
+        let toneSeconds = 0.22
+        let gapSeconds = 0.05
+        let freqs = ascending ? [660.0, 880.0] : [880.0, 660.0]
+        var samples: [Int16] = []
+        for (idx, freq) in freqs.enumerated() {
+            if idx > 0 {
+                samples += [Int16](repeating: 0,
+                                    count: Int(gapSeconds
+                                               * Double(sampleRate)))
+            }
+            let count = Int(toneSeconds * Double(sampleRate))
+            for n in 0..<count {
+                let t = Double(n) / Double(sampleRate)
+                let envelope = pow(sin(Double.pi * t / toneSeconds), 2)
+                let value = 0.35 * envelope
+                    * sin(2 * Double.pi * freq * t)
+                samples.append(Int16(value * 32_767))
+            }
+        }
+        var data = Data()
+        let byteCount = samples.count * 2
+        func append32(_ v: UInt32) {
+            var x = v.littleEndian
+            data.append(Data(bytes: &x, count: 4))
+        }
+        func append16(_ v: UInt16) {
+            var x = v.littleEndian
+            data.append(Data(bytes: &x, count: 2))
+        }
+        data.append(Data("RIFF".utf8)); append32(UInt32(36 + byteCount))
+        data.append(Data("WAVEfmt ".utf8)); append32(16)
+        append16(1); append16(1)
+        append32(UInt32(sampleRate)); append32(UInt32(sampleRate * 2))
+        append16(2); append16(16)
+        data.append(Data("data".utf8)); append32(UInt32(byteCount))
+        for sample in samples { append16(UInt16(bitPattern: sample)) }
+        return data
     }
 
     private func configureAudioSession() {
