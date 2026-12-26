@@ -8,9 +8,9 @@ final class Wave44RenderMeasureTests: XCTestCase {
 
     func testBallPanelEstimateDeterministic() {
         XCTAssertEqual(ReaderLayoutPolicy
-            .ballPanelContentEstimate(hasFavorites: true), 244)
+            .ballPanelContentEstimate(hasFavorites: true), 207)
         XCTAssertEqual(ReaderLayoutPolicy
-            .ballPanelContentEstimate(hasFavorites: false), 249)
+            .ballPanelContentEstimate(hasFavorites: false), 212)
         // 竖屏按内容高
         XCTAssertEqual(ReaderLayoutPolicy.ballPanelHeight(
             contentHeight: 244, viewHeight: 863), 244)

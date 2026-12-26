@@ -1811,7 +1811,7 @@ struct ReaderView: View {
     // 在展开面板内，D-84 取消顶部缓存条）
 
     /// 悬浮球（D-74 srv 定）：点球=开始/暂停朗读，长按展开
-    /// 小面板（上下句/停止/语速/收藏音色/定时关闭），拖动
+    /// 小面板（上下句/停止/语速/收藏音色/进入配置），拖动
     /// 跟手、松手贴最近左右边，三手势不冲突（拖动最小
     /// 距离 8pt，长按 0.45s，点按不被长按吞）。
     private var ballVisible: Bool {
@@ -1825,7 +1825,7 @@ struct ReaderView: View {
         // D-100 抄参考样式：左侧圆形封面球 + 胶囊条（D-101 跟随主题）
         // （上一句/蓝色圆形暂停/下一句）+ × 关闭。
         // 点封面球展开全屏听书页；长按展开旧小面板
-        // （收藏音色/定时/缓存）；拖动跟手松手贴边。
+        // （收藏音色/缓存/进入配置）；拖动跟手松手贴边。
         ZStack {
             if ballExpanded {
                 Color.clear
@@ -1869,6 +1869,7 @@ struct ReaderView: View {
                             showFullscreenListening = true
                         }
                         .onLongPressGesture(minimumDuration: 0.45) {
+                            ListeningBallHaptics.expand()
                             withAnimation(.easeOut(duration: 0.18)) {
                                 ballExpanded.toggle()
                             }
@@ -2012,7 +2013,20 @@ struct ReaderView: View {
                 }
             }
             ballFavoriteVoices
-            ballSleepTimer
+            // 进入配置（D-114）：面板删定时区，
+            // 直达听书配置页（定时在底栏睡眠/听书页）
+            Button {
+                ballExpanded = false
+                showTTS = true
+            } label: {
+                Label("进入配置", systemImage: "gearshape")
+                    .font(.caption)
+                    .frame(maxWidth: 252)
+                    .padding(.vertical, 6)
+                    .background(displaySettings.effectiveText
+                        .opacity(0.10), in: Capsule())
+            }
+            .buttonStyle(.plain)
         }
         .padding(9)
         }
@@ -2103,60 +2117,6 @@ struct ReaderView: View {
         store.ttsSettings.applyFavoriteVoice(favorite)
         ttsPlayer.updateSettings(store.ttsSettings,
                                  nrsConfig: store.selectedNRSConfig)
-    }
-
-    /// 定时关闭朗读（D-74）：分钟/章数快捷档与听书页同一
-    /// 设置，显示剩余，取消清两路。分钟档朗读中立即重排
-    /// （updateSettings），未朗读时下次开始生效；章数档
-    /// 经 ReaderView onChange 以当前章重新计数（D-54）
-    private var ballSleepTimer: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text("定时关闭").font(.caption2)
-                TimelineView(.periodic(from: .now, by: 20)) { context in
-                    Text(sleepRemainingText(now: context.date))
-                        .font(.caption2).opacity(0.7)
-                        .monospacedDigit()
-                }
-                Spacer()
-                if store.ttsSettings.sleepMinutes > 0
-                    || store.ttsSettings.sleepChapters > 0 {
-                    Button("取消") { setSleepTimer(minutes: 0, chapters: 0) }
-                        .font(.caption2)
-                }
-            }
-            HStack(spacing: 6) {
-                ForEach(SleepTimerPreset.minutes, id: \.self) { m in
-                    sleepChip("\(m) 分钟",
-                              selected: store.ttsSettings.sleepMinutes == m) {
-                        setSleepTimer(minutes: m,
-                                      chapters: store.ttsSettings.sleepChapters)
-                    }
-                }
-            }
-            HStack(spacing: 6) {
-                ForEach(SleepTimerPreset.chapters, id: \.self) { c in
-                    sleepChip("\(c) 章",
-                              selected: store.ttsSettings.sleepChapters == c) {
-                        setSleepTimer(
-                            minutes: store.ttsSettings.sleepMinutes,
-                            chapters: c)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: 252, alignment: .leading)
-    }
-
-    private func sleepChip(_ title: String, selected: Bool,
-                           action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(.caption2)
-            .padding(.horizontal, 7).padding(.vertical, 4)
-            .background(selected
-                        ? displaySettings.effectiveText.opacity(0.18)
-                        : Color.clear, in: Capsule())
-            .overlay(Capsule().stroke(barDivider, lineWidth: 0.5))
     }
 
     private func sleepRemainingText(now: Date) -> String {

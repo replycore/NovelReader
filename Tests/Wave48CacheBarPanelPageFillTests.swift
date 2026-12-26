@@ -31,9 +31,9 @@ final class Wave48CacheBarPanelPageFillTests: XCTestCase {
         // 旧估算 298/306 面板下半空白；新估算含
         // 缓存条行仍比旧小 50 以上
         XCTAssertEqual(ReaderLayoutPolicy
-            .ballPanelContentEstimate(hasFavorites: true), 244)
+            .ballPanelContentEstimate(hasFavorites: true), 207)
         XCTAssertEqual(ReaderLayoutPolicy
-            .ballPanelContentEstimate(hasFavorites: false), 249)
+            .ballPanelContentEstimate(hasFavorites: false), 212)
         XCTAssertLessThan(ReaderLayoutPolicy
             .ballPanelContentEstimate(hasFavorites: false), 260)
     }

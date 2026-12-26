@@ -9,6 +9,8 @@ struct HomeView: View {
     @State private var homeBallExpanded = false
     /// 首页封面球点按展开全屏听书（D-100，不进书）
     @State private var showHomeFullscreen = false
+    /// 首页球面板进入配置（D-114）
+    @State private var showHomeTTS = false
     /// 首页快速朗读（D-85/D-91）：失败明示/续章。
     /// 首页起播只播+悬浮球，不进书不弹全屏
     @State private var quickListenError: String?
@@ -401,7 +403,7 @@ struct HomeView: View {
                                 .ballPanelWidth(
                                     viewWidth: geo.size.width,
                                     natural: 260),
-                            panelHeight: 160,
+                            panelHeight: 196,
                             viewWidth: geo.size.width,
                             viewHeight: geo.size.height,
                             bottomPadding: isSelecting ? 84 : 28))
@@ -415,6 +417,7 @@ struct HomeView: View {
                             showHomeFullscreen = true
                         }
                         .onLongPressGesture(minimumDuration: 0.45) {
+                            ListeningBallHaptics.expand()
                             withAnimation(.easeOut(duration: 0.18)) {
                                 homeBallExpanded.toggle()
                             }
@@ -477,6 +480,10 @@ struct HomeView: View {
                 .environmentObject(store)
                 .environmentObject(ttsPlayer)
         }
+        .sheet(isPresented: $showHomeTTS) {
+            TTSView(chapter: nil, onPlayChapter: nil)
+                .appAppearance()
+        }
     }
 
     private func homeBallPanel(width: CGFloat) -> some View {
@@ -532,6 +539,19 @@ struct HomeView: View {
                     ttsPlayer.stopAndClearCallbacks()
                 }
             }
+            // 进入配置（D-114）：直达听书配置页
+            Button {
+                homeBallExpanded = false
+                showHomeTTS = true
+            } label: {
+                Label("进入配置", systemImage: "gearshape")
+                    .font(.caption)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(accent.opacity(0.12),
+                                in: Capsule())
+            }
+            .buttonStyle(.plain)
         }
         .padding(12)
         .frame(width: width, alignment: .leading)

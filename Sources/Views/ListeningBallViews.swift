@@ -4,10 +4,19 @@ import UIKit
 /// 悬浮球抄参考样式（D-100）：左侧圆形封面球 +
 /// 胶囊条（上一句/蓝色圆形暂停/下一句）+ ×。
 /// 点封面球展开全屏听书页；长按仍展开旧小面板
-/// （收藏音色/定时/缓存，功能不丢）。
+/// （收藏音色/缓存/进入配置）。
 
 /// 纯策略（单测覆盖）：胶囊显隐、语速/语调/音量
 /// 调整夹取、当前段已读比例、音色显示名。
+/// 长按展开振动（D-114）：书内/首页共用，
+/// 展开瞬间中强度冲击反馈
+enum ListeningBallHaptics {
+    static func expand() {
+        UIImpactFeedbackGenerator(style: .medium)
+            .impactOccurred()
+    }
+}
+
 enum ListeningControlPolicy {
     /// 胶囊条只在朗读进行中（含暂停/合成）显示，
     /// 未朗读只剩封面球（点按进全屏开始）。
