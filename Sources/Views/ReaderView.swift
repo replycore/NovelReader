@@ -107,6 +107,8 @@ struct ReaderView: View {
     @State private var skipIsRegex = false
     @State private var skipHideInReading = false
     @State private var editingSkipRuleID: UUID?
+    /// 多音字编辑（D-117）被编辑规则 ID，nil=新增
+    @State private var editingPronunciationRuleID: UUID?
     @State private var showRuleManager = false
     @State private var showPronunciationManager = false
     @State private var dictionaryTerm: String?
@@ -3405,6 +3407,7 @@ extension ReaderView {
         Button {
             ruleSource = ""; ruleContext = ""
             rulePinyin = ""; ruleHomophone = ""
+            editingPronunciationRuleID = nil
             ruleScope = .book; ruleSheetKind = .pronounce
         } label: { Label("读音校正…", systemImage: "speaker.wave.2") }
         Button {
@@ -3768,6 +3771,7 @@ extension ReaderView {
                 ruleSource = ""; ruleContext = selected
             }
             rulePinyin = ""; ruleHomophone = ""
+            editingPronunciationRuleID = nil
             ruleScope = .book; ruleSheetKind = .pronounce
         case .dictionary:
             lookupDictionary(selected)
@@ -3821,12 +3825,17 @@ extension ReaderView {
             }
             .readerMenuList(menuPalette)
             .navigationTitle(kind == .replace ? "替换"
-                             : kind == .pronounce ? "读音校正"
+                             : kind == .pronounce
+                                 ? (editingPronunciationRuleID == nil
+                                    ? "读音校正" : "修改读音")
                              : kind == .filter ? "按段过滤" : "词典")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { ruleSheetKind = nil }
+                    Button("取消") {
+                        editingPronunciationRuleID = nil
+                        ruleSheetKind = nil
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(kind == .dictionary ? "查询" : "保存") {
@@ -3975,16 +3984,39 @@ extension ReaderView {
             preloadedPlans = [:]
             refreshCurlPages()
         case .pronounce:
-            store.pronunciationRules.append(PronunciationRule(
-                character: source,
-                contextWord: ruleContext.trimmingCharacters(
-                    in: .whitespacesAndNewlines),
-                pinyin: PinyinTone.marked(rulePinyin)
-                    ?? rulePinyin,
-                homophone: ruleHomophone
-                    .trimmingCharacters(in: .whitespaces),
-                scope: ruleScope,
-                bookID: ruleScope == .book ? book.id : nil))
+            let context = ruleContext.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            let pinyin = PinyinTone.marked(rulePinyin)
+                ?? rulePinyin
+            let homophone = ruleHomophone
+                .trimmingCharacters(in: .whitespaces)
+            if let editingPronunciationRuleID,
+               let i = store.pronunciationRules.firstIndex(
+                   where: {
+                       $0.id == editingPronunciationRuleID }) {
+                // 原位修改保留 ID/启停/本书归属；
+                // onChange 同步播放器失效缓存，
+                // 后续句按新读音合成
+                store.pronunciationRules[i] =
+                    store.pronunciationRules[i].edited(
+                        character: source,
+                        contextWord: context,
+                        pinyin: pinyin,
+                        homophone: homophone,
+                        scope: ruleScope,
+                        currentBookID: book.id)
+            } else {
+                store.pronunciationRules.append(
+                    PronunciationRule(
+                        character: source,
+                        contextWord: context,
+                        pinyin: pinyin,
+                        homophone: homophone,
+                        scope: ruleScope,
+                        bookID: ruleScope == .book
+                            ? book.id : nil))
+            }
+            editingPronunciationRuleID = nil
         case .filter:
             var rule = draftSkipRule
             if let editingSkipRuleID,
@@ -4032,7 +4064,8 @@ extension ReaderView {
         .readerMenuSheet(menuPalette)
     }
 
-    /// 多音字管理（D-99）：底栏直达，添加/启停/删除
+    /// 多音字管理（D-99/D-117）：底栏直达，
+    /// 点行修改、添加/启停/删除
     fileprivate var pronunciationManagerSheet: some View {
         NavigationStack {
             List {
@@ -4041,6 +4074,7 @@ extension ReaderView {
                     Button {
                         ruleSource = ""; ruleContext = ""
                         rulePinyin = ""; ruleHomophone = ""
+                        editingPronunciationRuleID = nil
                         ruleScope = .book
                         showPronunciationManager = false
                         DispatchQueue.main.asyncAfter(
@@ -4120,16 +4154,37 @@ extension ReaderView {
             }
             ForEach(store.pronunciationRules) { rule in
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(rule.summary
-                             + (rule.homophone.isEmpty
-                                ? "" : " · 同音 \(rule.homophone)"))
-                        Text(rule.scope == .allBooks
-                             ? "全文（所有书）"
-                             : rule.bookID == book.id
-                                 ? "本书" : "其它书")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                    Button {
+                        // 点行修改（D-117）：预填字/词
+                        // 条件/拼音/同音字/范围，先关
+                        // 管理页再开编辑防双 sheet 串开
+                        ruleSource = rule.character
+                        ruleContext = rule.contextWord
+                        rulePinyin = rule.pinyin
+                        ruleHomophone = rule.homophone
+                        ruleScope = rule.scope
+                        editingPronunciationRuleID = rule.id
+                        showPronunciationManager = false
+                        showRuleManager = false
+                        DispatchQueue.main.asyncAfter(
+                            deadline: .now() + 0.35) {
+                            ruleSheetKind = .pronounce
+                        }
+                    } label: {
+                        VStack(alignment: .leading,
+                               spacing: 2) {
+                            Text(rule.summary
+                                 + (rule.homophone.isEmpty
+                                    ? ""
+                                    : " · 同音 \(rule.homophone)"))
+                                .foregroundStyle(.primary)
+                            Text(rule.scope == .allBooks
+                                 ? "全文（所有书）"
+                                 : rule.bookID == book.id
+                                     ? "本书" : "其它书")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                     Toggle("", isOn: Binding(

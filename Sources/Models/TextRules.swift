@@ -117,6 +117,24 @@ struct PronunciationRule: Identifiable, Codable, Equatable {
     func applies(to bookID: UUID) -> Bool {
         enabled && (scope == .allBooks || self.bookID == bookID)
     }
+
+    /// 编辑已添加规则（D-117）：保留 ID 与启停；
+    /// 本书范围原归属不变（在别书打开管理页改
+    /// 其它书规则不搬家），全文改本书才归当前书
+    func edited(character: String, contextWord: String,
+                pinyin: String, homophone: String,
+                scope: TextRuleScope,
+                currentBookID: UUID) -> PronunciationRule {
+        PronunciationRule(
+            id: id, character: character,
+            contextWord: contextWord, pinyin: pinyin,
+            homophone: homophone, scope: scope,
+            bookID: scope == .allBooks ? nil
+                : (self.scope == .book
+                    ? (bookID ?? currentBookID)
+                    : currentBookID),
+            enabled: enabled)
+    }
 }
 
 /// 带调拼音与数字调互转（D-99）：覆盖
