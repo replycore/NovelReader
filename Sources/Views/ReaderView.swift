@@ -378,9 +378,20 @@ struct ReaderView: View {
     @ViewBuilder
     private var aaLayer: some View {
         if showAa {
-            aaPanel
-                .zIndex(4)
-                .transition(.move(edge: .bottom))
+            ZStack {
+                // 点外收起捕获层（D-116）：面板外露出
+                // 正文处点按只收起面板，该次点击被吞、
+                // 不翻页不触发正文，与目录/睡眠/多音字
+                // sheet 点外收起同口径；面板在捕获层
+                // 之上，面板内点按照常
+                Color.clear
+                    .contentShape(Rectangle())
+                    .ignoresSafeArea()
+                    .onTapGesture { closeAaPanel() }
+                aaPanel
+            }
+            .zIndex(4)
+            .transition(.move(edge: .bottom))
         }
     }
 
@@ -2546,10 +2557,9 @@ struct ReaderView: View {
                                          viewHeight: viewHeight)
     }
 
-    /// 底部悬浮卡片：主题配色半透明底、圆角阴影，内部 Aa 表单
-    /// 自行滚动；卡片外无遮罩层，正文可见且点按/滚动/滑动手势
-    /// 照常到达正文（手势挂 ScrollView，卡片 frame 之外不截）。
-    /// 面板内手势只落在卡片上，不触发翻页。
+    /// 底部悬浮卡片：主题配色底、圆角描边，内部 Aa 表单
+    /// 自行滚动；卡片外正文可见，点按由捕获层吞掉只收起
+    /// 面板不翻页（D-116）。面板内手势不触发翻页。
     private var aaPanel: some View {
         VStack(spacing: 0) {
             aaPanelHeader
@@ -2986,17 +2996,13 @@ struct ReaderView: View {
 
     private func performTap(x: CGFloat) {
         let zone = viewWidth * CGFloat(settings.tapZoneRatio)
-        // Aa 面板打开时（D-38）：面板外左右点按照常翻页（当场看
-        // 新排版），中央点按收起面板、菜单栏恢复；非点按模式下
-        // 面板外点按只收面板，不动菜单栏显隐状态
-        if showAa {
-            if settings.pageTurnMode == .tapStep, x < zone {
-                pageStep(-1)
-            } else if settings.pageTurnMode == .tapStep, x > viewWidth - zone {
-                pageStep(1)
-            } else {
-                closeAaPanel()
-            }
+        // Aa 面板打开时（D-116，取代 D-38 面板外左右
+        // 翻页）：面板外点按只收起面板，该次点击不翻页
+        // 不触发正文，与目录/睡眠/多音字 sheet 点外
+        // 收起统一；捕获层已吞点击，此处同口径兜底
+        if ReaderLayoutPolicy.bottomMenuOutsideTap(
+            menuOpen: showAa) == .dismissOnly {
+            closeAaPanel()
             return
         }
         guard settings.pageTurnMode == .tapStep else {

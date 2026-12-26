@@ -243,6 +243,22 @@ enum ReaderLayoutPolicy {
     /// 至屏高 85%），关掉重开回紧凑，不记住展开高。
     static let bottomMenuCompactHeight: CGFloat = 308
 
+    /// 底栏菜单点外收起（D-116）：菜单打开时点窗口
+    /// 外露出正文只收起菜单，该次点击不翻页、不触发
+    /// 正文任何动作；菜单未打开时点按照常走正文。
+    /// 目录/睡眠/多音字是系统 sheet，模态层点外系统
+    /// 收起且点不到正文；布局 Aa 是悬浮面板，靠捕获
+    /// 层 + 本判定统一同一口径。
+    enum BottomMenuOutsideTap: Equatable {
+        case dismissOnly
+        case passToBody
+    }
+
+    static func bottomMenuOutsideTap(
+        menuOpen: Bool) -> BottomMenuOutsideTap {
+        menuOpen ? .dismissOnly : .passToBody
+    }
+
     /// Aa 面板高钳制（D-77/D-115）：未拖过用统一
     /// 紧凑高 308，拖拽临时上拉夹在 300 到屏高
     /// 85% 之间；拖拽逐帧直达不动画
