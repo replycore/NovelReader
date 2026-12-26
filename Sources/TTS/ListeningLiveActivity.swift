@@ -18,6 +18,11 @@ extension Notification.Name {
 /// 取决于签名工具对 appex 的处理，属实验结构。
 @MainActor
 final class ListeningLiveActivityManager: ObservableObject {
+    /// 判别诊断（D-112）：真机封面/灵动岛没生效时
+    /// 在听书页高级区直接看卡在哪一环——未授权、
+    /// 请求失败（含系统错误）、已启动但占位原因。
+    /// 旧版三处全静默，无从判别。
+    @Published private(set) var statusText = "未朗读"
     private var cancellables: Set<AnyCancellable> = []
     private var bound = false
     private var currentBookTitle = ""
@@ -29,8 +34,6 @@ final class ListeningLiveActivityManager: ObservableObject {
             player.$state, player.$nowPlayingTitle,
             player.$nowPlayingChapter,
             player.$currentSentenceIndex)
-            .debounce(for: .milliseconds(400),
-                      scheduler: RunLoop.main)
             .sink { [weak self, weak player, weak store] _ in
                 guard let self, let player, let store else { return }
                 self.sync(player: player, store: store)
@@ -41,11 +44,19 @@ final class ListeningLiveActivityManager: ObservableObject {
     private func sync(player: AzureTTSPlayer,
                       store: LibraryStore) {
         guard ActivityAuthorizationInfo()
-            .areActivitiesEnabled else { return }
+            .areActivitiesEnabled else {
+            // 容器内运行/扩展未被系统注册、或系统设置
+            // 关了实时活动，都会停在这一环
+            statusText = "系统未授权实时活动（设置›书房›"
+                + "实时活动；容器内运行或签名未含扩展时"
+                + "系统不注册，也会停在这里）"
+            return
+        }
         let activities = Activity<ListeningActivityAttributes>
             .activities
         guard player.isActive, !player.isPreviewPlayback,
               !player.nowPlayingTitle.isEmpty else {
+            statusText = "未朗读"
             currentBookTitle = ""
             for activity in activities {
                 Task { await activity.end(nil,
@@ -75,33 +86,58 @@ final class ListeningLiveActivityManager: ObservableObject {
         let book = player.currentBookID.flatMap { id in
             store.books.first { $0.id == id }
         }
+        let cover = book.flatMap {
+            Self.coverThumbnail(store: store, book: $0)
+        }
         let attributes = ListeningActivityAttributes(
             bookTitle: player.nowPlayingTitle,
             coverSeed: book?.coverSeed ?? 0,
-            coverJPEG: book.flatMap {
-                Self.coverThumbnail(store: store, book: $0)
-            })
+            coverJPEG: cover?.data)
         do {
             _ = try Activity.request(attributes: attributes,
                                      content: content,
                                      pushType: nil)
+            statusText = "已启动 · " + (cover?.note
+                ?? "无自定义封面，色块首字占位")
         } catch {
-            // 授权/配额等失败不影响朗读，下次状态变化重试
+            // 失败不影响朗读，下次状态变化重试；
+            // 错误原文进诊断（D-112）不再静默
+            statusText = "启动失败：\(error.localizedDescription)"
+                + "（容器内运行/扩展未签名注册时常见）"
             currentBookTitle = ""
         }
     }
 
-    private static func coverThumbnail(store: LibraryStore,
-                                       book: Book) -> Data? {
+    /// 阶梯压缩（D-112）：逐档降质/缩小直到进
+    /// 字节上限；note 说明封面档位或占位原因
+    private static func coverThumbnail(
+        store: LibraryStore, book: Book
+    ) -> (data: Data?, note: String)? {
         guard let image = store.customCoverImage(for: book)
         else { return nil }
-        let size = CGSize(width: ListeningCoverPolicy.width,
-                          height: ListeningCoverPolicy.height)
-        let renderer = UIGraphicsImageRenderer(size: size)
-        let thumb = renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: size))
+        var datas: [Data?] = []
+        for step in ListeningCoverPolicy.ladder {
+            let size = CGSize(width: step.width,
+                              height: step.height)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            let thumb = renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero,
+                                      size: size))
+            }
+            datas.append(thumb.jpegData(
+                compressionQuality: step.quality))
+            if let last = datas.last ?? nil,
+               last.count <= ListeningCoverPolicy.maxBytes {
+                break
+            }
         }
-        return ListeningCoverPolicy.accepted(
-            thumb.jpegData(compressionQuality: 0.55))
+        guard let index = ListeningCoverPolicy.pickLadder(
+            sizes: datas.map { $0?.count }),
+              let data = datas[index] else {
+            return (nil, "封面压缩后仍超 "
+                    + "\(ListeningCoverPolicy.maxBytes) 字节，"
+                    + "色块首字占位")
+        }
+        return (data, "封面图 \(data.count) 字节")
     }
 }

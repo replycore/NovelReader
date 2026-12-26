@@ -203,6 +203,11 @@ struct ReaderView: View {
     private var displaySettings: ReaderSettings {
         settings.displaySettings(colorScheme: colorScheme)
     }
+    /// 底栏菜单统一配色（D-112 C 版渐变浮层）
+    private var menuPalette: ReaderMenuPalette {
+        ReaderMenuPalette(settings: displaySettings)
+    }
+
     private var chapter: Chapter? {
         chapters.indices.contains(chapterIndex) ? chapters[chapterIndex] : nil
     }
@@ -732,9 +737,9 @@ struct ReaderView: View {
 
     private func readerSheetModifiers<Content: View>(_ content: Content) -> some View {
         content
-            .sheet(isPresented: $showTOC) { tocSheet.appAppearance() }
+            .sheet(isPresented: $showTOC) { tocSheet }
             .sheet(isPresented: $showSleepTimer) {
-                sleepTimerSheet.appAppearance()
+                sleepTimerSheet
             }
             .sheet(isPresented: $showTTS) {
                 TTSView(chapter: chapter) { playChapter() }.appAppearance()
@@ -765,20 +770,20 @@ struct ReaderView: View {
                     .environmentObject(store)
                     .environmentObject(ttsPlayer)
             }
-            .sheet(isPresented: $showSearch) { searchSheet.appAppearance() }
+            .sheet(isPresented: $showSearch) { searchSheet }
             .sheet(isPresented: Binding(
                 get: { editingNoteParagraph != nil },
                 set: { if !$0 { editingNoteParagraph = nil } })) {
-                noteEditorSheet.appAppearance()
+                noteEditorSheet
             }
             .sheet(item: $ruleSheetKind) { kind in
-                ruleEditorSheet(kind).appAppearance()
+                ruleEditorSheet(kind)
             }
             .sheet(isPresented: $showRuleManager) {
-                ruleManagerSheet.appAppearance()
+                ruleManagerSheet
             }
             .sheet(isPresented: $showPronunciationManager) {
-                pronunciationManagerSheet.appAppearance()
+                pronunciationManagerSheet
             }
             .sheet(isPresented: Binding(
                 get: { dictionaryTerm != nil },
@@ -2231,6 +2236,10 @@ struct ReaderView: View {
             Spacer(minLength: 0)
         }
         .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .topLeading)
+        .readerMenuSurface(menuPalette)
+        .presentationBackground { menuPalette.gradient }
         .presentationDetents([.height(
             ReaderLayoutPolicy.sleepSheetHeight())])
         .presentationDragIndicator(.visible)
@@ -2250,10 +2259,11 @@ struct ReaderView: View {
                             .padding(.vertical, 7)
                             .background(selected == option.0
                                         ? Color.accentColor
-                                        : Color.secondary.opacity(0.15),
+                                        : menuPalette.chip,
                                         in: Capsule())
                             .foregroundStyle(selected == option.0
-                                             ? Color.white : Color.primary)
+                                             ? Color.white
+                                             : menuPalette.foreground)
                     }
                     .buttonStyle(.plain)
                 }
@@ -2585,6 +2595,7 @@ struct ReaderView: View {
             aaPanelHeader
             Divider().overlay(barDivider)
             AaView(book: book, initialTab: aaInitialTab,
+                   palette: menuPalette,
                    draft: Binding(
                        get: { aaDraftState?.draft ?? settings },
                        set: { aaDraftState?.draft = $0 }),
@@ -2605,7 +2616,7 @@ struct ReaderView: View {
         // 底色不透明、无阴影（D-78）：半透明 0.97 +
         // radius 18 阴影在 frame 高逐帧变化时合成残影，
         // D-77 只禁动画未去合成源；不透明+描边同系统 sheet
-        .background(displaySettings.effectiveBackground)
+        .background(menuPalette.gradient)
         .clipShape(UnevenRoundedRectangle(
             topLeadingRadius: 20, bottomLeadingRadius: 20,
             bottomTrailingRadius: 20, topTrailingRadius: 20,
@@ -2730,6 +2741,7 @@ struct ReaderView: View {
             .navigationTitle("目录（\(chapters.count) 章）")
             .navigationBarTitleDisplayMode(.inline)
         }
+        .readerMenuSheet(menuPalette)
         .presentationDetents([.medium, .large])
         .fileExporter(
             isPresented: $showNotesExporter,
@@ -2815,7 +2827,12 @@ struct ReaderView: View {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
                     TextField("搜索本书全文", text: $searchQuery)
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(menuPalette.chip,
+                                    in: RoundedRectangle(
+                                        cornerRadius: 9))
                         .submitLabel(.search)
                         .onSubmit { runSearch() }
                     if isSearching {
@@ -2869,6 +2886,7 @@ struct ReaderView: View {
             .navigationTitle("全文搜索")
             .navigationBarTitleDisplayMode(.inline)
         }
+        .readerMenuSheet(menuPalette)
         .presentationDetents([.medium, .large])
     }
 
@@ -3525,9 +3543,11 @@ extension ReaderView {
                 }
                 Section("笔记") {
                     TextEditor(text: $noteDraftText)
+                        .scrollContentBackground(.hidden)
                         .frame(minHeight: 110)
                 }
             }
+            .readerMenuList(menuPalette)
             .navigationTitle("划线笔记")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -3549,6 +3569,7 @@ extension ReaderView {
                 }
             }
         }
+        .readerMenuSheet(menuPalette)
         .presentationDetents([.medium, .large])
     }
 
@@ -3822,6 +3843,7 @@ extension ReaderView {
                     dictionaryRuleSection
                 }
             }
+            .readerMenuList(menuPalette)
             .navigationTitle(kind == .replace ? "替换"
                              : kind == .pronounce ? "读音校正"
                              : kind == .filter ? "按段过滤" : "词典")
@@ -3838,6 +3860,7 @@ extension ReaderView {
                 }
             }
         }
+        .readerMenuSheet(menuPalette)
         .presentationDetents([.medium])
     }
 
@@ -4017,6 +4040,7 @@ extension ReaderView {
                     pronunciationRulesSection
                     paragraphSkipRulesSection
             }
+            .readerMenuList(menuPalette)
             .navigationTitle("替换/读音/过滤规则")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -4025,6 +4049,7 @@ extension ReaderView {
                 }
             }
         }
+        .readerMenuSheet(menuPalette)
     }
 
     /// 多音字管理（D-99）：底栏直达，添加/启停/删除
@@ -4048,6 +4073,7 @@ extension ReaderView {
                     }
                 }
             }
+            .readerMenuList(menuPalette)
             .navigationTitle("多音字管理")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -4058,6 +4084,7 @@ extension ReaderView {
                 }
             }
         }
+        .readerMenuSheet(menuPalette)
         .presentationDetents([.height(
             ReaderLayoutPolicy.pronunciationSheetHeight(
                 ruleCount: store.pronunciationRules.count))])

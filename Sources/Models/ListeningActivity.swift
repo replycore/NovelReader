@@ -35,6 +35,27 @@ enum ListeningCoverPolicy {
         return data
     }
 
+    /// 封面压缩阶梯（D-112）：54x72 q0.55 细节封面
+    /// 常超 3000 字节上限，旧版一超就丢图走占位
+    /// （真机「封面没生效」嫌疑一）。逐档降质/缩小
+    /// 直到进上限，保住真封面。
+    static let ladder: [(width: Double, height: Double,
+                         quality: Double)] = [
+        (54, 72, 0.55), (54, 72, 0.35), (45, 60, 0.40),
+        (36, 48, 0.40), (30, 40, 0.35),
+    ]
+
+    /// 按阶梯产出字节数选档：首个进上限者；
+    /// 全超限返回 nil（走占位并报诊断）
+    static func pickLadder(sizes: [Int?]) -> Int? {
+        for (index, size) in sizes.enumerated() {
+            if let size, size > 0, size <= maxBytes {
+                return index
+            }
+        }
+        return nil
+    }
+
     /// 默认封面色板（与书架 BookCoverView 同六色，
     /// RGB 分量共享给小组件占位）
     static let palette: [(r: Double, g: Double, b: Double)] = [

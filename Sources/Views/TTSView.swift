@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 struct TTSView: View {
     @EnvironmentObject private var store: LibraryStore
     @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
+    @EnvironmentObject private var liveActivity:
+        ListeningLiveActivityManager
     @Environment(\.dismiss) private var dismiss
 
     /// 当前章节（从阅读页打开时传入，用于「朗读本章」与 SSML 预览正文）
@@ -475,6 +477,15 @@ struct TTSView: View {
                 }
             }
             Text("不操作：跟随「后台播放」开关。暂停朗读：进后台必暂停。继续朗读：进后台不暂停（容器内取决于宿主保活）。")
+                .font(.caption2).foregroundStyle(.secondary)
+            HStack {
+                Text("灵动岛/锁屏")
+                Spacer()
+                Text(liveActivity.statusText)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+            Text("朗读时显示封面+书名章名。需独立签名安装且签名工具一并签名小组件扩展；容器内运行系统不注册扩展，无法显示。状态行会写明卡在哪一环。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
     }

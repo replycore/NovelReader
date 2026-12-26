@@ -14,6 +14,8 @@ struct AaView: View {
     var book: Book?
     /// 打开时定位的分区（D-90 底栏翻页/主题入口直达）
     var initialTab: AaTab = .general
+    /// 底栏菜单统一配色（D-112）：行卡/标签芯片同色系
+    var palette: ReaderMenuPalette
     /// 草稿绑定（ReaderView 持有，改动即预览）
     @Binding var draft: ReaderSettings
     /// 打开面板时的生效设置（取消恢复/背景图记账基准）
@@ -64,7 +66,7 @@ struct AaView: View {
                     }
                 }
                 .denseSettingsForm()
-                .scrollContentBackground(.hidden)
+                .readerMenuList(palette)
                 .scrollIndicators(.visible)
                 footerBar
             }
@@ -139,9 +141,9 @@ struct AaView: View {
                     .padding(.horizontal, 12).padding(.vertical, 6)
                     .background(tab == item
                                 ? Color.accentColor.opacity(0.20)
-                                : Color.secondary.opacity(0.10),
+                                : palette.chip,
                                 in: Capsule())
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(palette.foreground)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -165,6 +167,7 @@ struct AaView: View {
                 .buttonStyle(.borderedProminent)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
+        .tint(palette.foreground)
     }
 
     private var exportedJSON: String {
@@ -439,7 +442,7 @@ struct AaView: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
             .background(selected ? Color.accentColor.opacity(0.18)
-                                 : Color.secondary.opacity(0.10),
+                                 : palette.chip,
                         in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10)
                 .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5))
@@ -465,7 +468,7 @@ struct AaView: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
             .background(selected ? Color.accentColor.opacity(0.18)
-                                 : Color.secondary.opacity(0.10),
+                                 : palette.chip,
                         in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10)
                 .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5))

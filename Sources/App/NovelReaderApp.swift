@@ -28,6 +28,7 @@ struct NovelReaderApp: App {
             HomeView()
                 .environmentObject(store)
                 .environmentObject(ttsPlayer)
+                .environmentObject(liveActivity)
                 // 外观三档（D-41 撤 D-33 锁定浅色）：跟随系统（nil）/
                 // 浅色/深色，用户在设置页选，默认跟随系统。各页已
                 // 语义化配色，深色下不再白底白字；阅读页深色自动
