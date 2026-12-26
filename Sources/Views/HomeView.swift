@@ -84,10 +84,19 @@ struct HomeView: View {
     @State private var pendingImports: [Book] = []
     @State private var pendingImportTotal = 0
     @State private var pendingImportErrors: [String] = []
-    // D-60 启动自动阅读：冷启动一次性标记，从后台回前台/
-    // 阅读页返回都不重复触发；route 非空即导航到阅读页续播
-    private static var didAttemptAutoRead = false
+    // D-118 冷启动直达：初始 route 由 App 在首帧前
+    // 注入（store 同步载入后算目标），NavigationStack
+    // 首帧即呈现阅读页，不再先闪首页等 300ms 再推入；
+    // 返回首页 route 清空，@State 保留不重开，后台回
+    // 前台同样不重复触发。首页球回书内仍写此 route
     @State private var autoReadRoute: AutoReadRoute?
+
+    init(initialAutoReadEntry: ListeningHistoryEntry? = nil) {
+        _autoReadRoute = State(initialValue:
+            initialAutoReadEntry.map {
+                AutoReadRoute(entry: $0)
+            })
+    }
 
     struct AutoReadRoute: Identifiable, Hashable {
         var entry: ListeningHistoryEntry
@@ -222,7 +231,6 @@ struct HomeView: View {
                     }
                 }
                 .onAppear { checkGoalAchieved() }
-                .task { await attemptAutoReadOnLaunch() }
                 .navigationDestination(item: $librarySearchRoute) { route in
                     if let book = store.books.first(
                         where: { $0.id == route.bookID }) {
@@ -912,26 +920,6 @@ struct HomeView: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .background(cardBackground, in: RoundedRectangle(cornerRadius: 14))
-    }
-
-    /// 启动自动阅读（D-60）：仅冷启动首次尝试一次。开关
-    /// 关/无听书记录与在读书则停首页；有目标自动打开阅读
-    /// 页从记录句朗读，合成失败由阅读页弹窗说明不卡死。
-    private func attemptAutoReadOnLaunch() async {
-        guard !Self.didAttemptAutoRead else { return }
-        Self.didAttemptAutoRead = true
-        // 等首页首帧稳定再导航，避免冷启动与导航栈竞态
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        // 用户已先打开设置/导入等弹窗则不抢导航（审计 D-61）
-        guard !Task.isCancelled, !showSettings, !showImporter,
-              !showWiFi, !showGroupManager, editTarget == nil,
-              pendingImports.isEmpty, importProgressText == nil,
-              let entry = AutoReadOnLaunchPolicy.target(
-                enabled: store.ttsSettings.autoReadOnLaunch,
-                history: store.listeningHistory,
-                books: store.books)
-        else { return }
-        autoReadRoute = AutoReadRoute(entry: entry)
     }
 
     /// 达成提示：同一天只弹一次（goalCelebratedDayKey 持久化）

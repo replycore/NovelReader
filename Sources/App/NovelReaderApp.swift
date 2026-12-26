@@ -25,7 +25,15 @@ struct NovelReaderApp: App {
 
     var body: some Scene {
         WindowGroup {
-            HomeView()
+            // 冷启动直达阅读页（D-118）：store 在首帧前
+            // 已同步载入，目标在此算好注入 HomeView
+            // 初始导航状态，首帧即阅读页不闪首页；
+            // 关开关/无目标传 nil 停首页
+            HomeView(initialAutoReadEntry:
+                AutoReadOnLaunchPolicy.target(
+                    enabled: store.ttsSettings.autoReadOnLaunch,
+                    history: store.listeningHistory,
+                    books: store.books))
                 .environmentObject(store)
                 .environmentObject(ttsPlayer)
                 .environmentObject(liveActivity)
