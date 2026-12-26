@@ -1,4 +1,5 @@
 import SwiftUI
+import Translation
 import UIKit
 
 /// 长按选字段落（D-72/D-119）：UITextView 真选区
