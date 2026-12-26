@@ -99,6 +99,17 @@ extension View {
             .environment(\.colorScheme, palette.colorScheme)
     }
 
+    /// 底栏菜单两档高度（D-115）：打开统一紧凑高
+    /// 308（同睡眠），上拉临时展开 .large 显示更多，
+    /// 下拉回紧凑/关闭；目录、多音字共用
+    func readerMenuDetents() -> some View {
+        self
+            .presentationDetents(
+                [.height(ReaderLayoutPolicy
+                    .bottomMenuCompactHeight), .large])
+            .presentationDragIndicator(.visible)
+    }
+
     /// Form/List 容器（D-112/D-113）：只藏系统分组底
     /// 露出渐变。行背景是行修饰符，挂容器不向行传播
     /// （D-112 挂容器真机行卡仍白，布局/多音字实证），

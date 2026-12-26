@@ -1,25 +1,17 @@
 import XCTest
 @testable import NovelReader
 
-/// D-106：阅读底栏三页半屏紧凑。睡眠定高、
-/// 多音字按规则数定高封顶、Aa 默认加高不截行。
+/// D-106/D-115：阅读底栏菜单统一紧凑高 308
+/// （睡眠口径），上拉临时展开。
 final class Wave65BottomSheetCompactTests: XCTestCase {
-    func testSleepSheetFixedCompactHeight() {
-        XCTAssertEqual(ReaderLayoutPolicy.sleepSheetHeight(), 308)
+    func testBottomMenuUnifiedCompactHeight() {
+        XCTAssertEqual(
+            ReaderLayoutPolicy.bottomMenuCompactHeight, 308)
     }
-    func testPronunciationSheetHeightByRuleCount() {
-        XCTAssertEqual(ReaderLayoutPolicy
-            .pronunciationSheetHeight(ruleCount: 0), 252)
-        XCTAssertEqual(ReaderLayoutPolicy
-            .pronunciationSheetHeight(ruleCount: 1), 252)
-        XCTAssertEqual(ReaderLayoutPolicy
-            .pronunciationSheetHeight(ruleCount: 3), 364)
-        XCTAssertEqual(ReaderLayoutPolicy
-            .pronunciationSheetHeight(ruleCount: 30), 520)
-    }
-    func testAaPanelDefaultTaller() {
+    func testAaPanelDefaultCompactDragExpand() {
+        // 打开同睡眠 308，拖高临时展开至屏高 85%
         XCTAssertEqual(ReaderLayoutPolicy.aaPanelHeight(
-            stored: 0, viewHeight: 800), 496)
+            stored: 0, viewHeight: 800), 308)
         XCTAssertEqual(ReaderLayoutPolicy.aaPanelHeight(
             stored: 100, viewHeight: 800), 300)
         XCTAssertEqual(ReaderLayoutPolicy.aaPanelHeight(

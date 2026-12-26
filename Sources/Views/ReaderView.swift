@@ -2201,7 +2201,7 @@ struct ReaderView: View {
         .readerMenuSurface(menuPalette)
         .presentationBackground { menuPalette.gradient }
         .presentationDetents([.height(
-            ReaderLayoutPolicy.sleepSheetHeight())])
+            ReaderLayoutPolicy.bottomMenuCompactHeight)])
         .presentationDragIndicator(.visible)
     }
 
@@ -2539,8 +2539,8 @@ struct ReaderView: View {
 
     // MARK: - Aa 悬浮面板（D-38）
 
-    /// 面板高：未拖过用屏高 45%，拖过用记住的高度；
-    /// 夹在 120（拖拽收起判定下限）到屏高 85% 之间
+    /// 面板高：打开统一紧凑高 308（同睡眠，D-115），
+    /// 拖拽临时上拉至屏高 85%，下甩收起
     private var aaPanelHeightResolved: CGFloat {
         ReaderLayoutPolicy.aaPanelHeight(stored: aaPanelHeight,
                                          viewHeight: viewHeight)
@@ -2646,6 +2646,9 @@ struct ReaderView: View {
     }
 
     private func openAaPanel(tab: AaView.AaTab = .general) {
+        // 每次打开回统一紧凑高（D-115）：上拉展开
+        // 只是临时，不记住上次拖高
+        aaPanelHeight = 0
         aaInitialTab = tab
         aaDraftState = ReaderSettingsDraft(
             original: store.effectiveSettings(bookID: book.id))
@@ -2702,7 +2705,7 @@ struct ReaderView: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .readerMenuSheet(menuPalette)
-        .presentationDetents([.medium, .large])
+        .readerMenuDetents()
         .fileExporter(
             isPresented: $showNotesExporter,
             document: MarkdownFileDocument(text: NotesMarkdownExporter
@@ -4057,10 +4060,7 @@ extension ReaderView {
             }
         }
         .readerMenuSheet(menuPalette)
-        .presentationDetents([.height(
-            ReaderLayoutPolicy.pronunciationSheetHeight(
-                ruleCount: store.pronunciationRules.count))])
-        .presentationDragIndicator(.visible)
+        .readerMenuDetents()
     }
 
     fileprivate var replacementRulesSection: some View {

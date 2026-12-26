@@ -237,22 +237,19 @@ enum ReaderLayoutPolicy {
                    max(ballMinBottomPadding, fit))
     }
 
-    /// Aa 面板高钳制（D-77/D-106）：未拖过用屏高
-    /// 62%（45% 时内容区只露两行、行被截断），
-    /// 夹在 300 到屏高 85% 之间；拖拽逐帧直达不动画
+    /// 底栏菜单统一紧凑高（D-115）：目录/睡眠/布局/
+    /// 多音字打开同高，按睡眠芯片布局定 308；内容多
+    /// 的临时上拉展开（sheet 第二档 .large、Aa 拖拽
+    /// 至屏高 85%），关掉重开回紧凑，不记住展开高。
+    static let bottomMenuCompactHeight: CGFloat = 308
+
+    /// Aa 面板高钳制（D-77/D-115）：未拖过用统一
+    /// 紧凑高 308，拖拽临时上拉夹在 300 到屏高
+    /// 85% 之间；拖拽逐帧直达不动画
     static func aaPanelHeight(stored: CGFloat,
                               viewHeight: CGFloat) -> CGFloat {
-        let base = stored > 0 ? stored : viewHeight * 0.62
+        let base = stored > 0 ? stored : bottomMenuCompactHeight
         return min(max(base, 300), max(viewHeight * 0.85, 300))
-    }
-
-    /// 阅读底栏半屏紧凑定高（D-106）：睡眠芯片布局
-    /// 固定 308；多音字按规则数定高封顶 520 可滚，
-    /// 不用 .medium/全高留大空白。
-    static func sleepSheetHeight() -> CGFloat { 308 }
-    static func pronunciationSheetHeight(
-        ruleCount: Int) -> CGFloat {
-        min(max(196 + CGFloat(max(ruleCount, 0)) * 56, 252), 520)
     }
 
     /// 展开面板宽（D-108）：书内内容宽 252+内边距
