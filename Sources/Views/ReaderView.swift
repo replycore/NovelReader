@@ -93,6 +93,13 @@ struct ReaderView: View {
     @State private var readingAccumulator = ReadingTimeAccumulator()
     // 第十波 D-48：划线笔记编辑、按章睡眠剩余章数
     @State private var editingNoteParagraph: Int?
+    /// 笔记编辑所属章（D-119）：卷页相邻章选字写笔记
+    /// 不落当前章；nil=当前章（笔记列表入口）
+    @State private var editingNoteChapter: Int?
+    /// 选字浮动工具条（D-119）：选中文本+段+章+窗口矩形
+    @State private var selectionToolbar: SelectionToolbarState?
+    @State private var clearSelectionToken = 0
+    @State private var translateText: String?
     /// 正文替换/读音/词典（D-72）：弹窗种类与字段
     @State private var ruleSheetKind: RuleSheetKind?
     @State private var ruleSource = ""
@@ -158,6 +165,13 @@ struct ReaderView: View {
     @State private var didResume = false
     /// 章节后台加载中（D-53 大书打开不卡）
     @State private var isLoadingChapters = false
+
+    struct SelectionToolbarState: Equatable {
+        var text: String
+        var paragraphIndex: Int
+        var chapterIndex: Int
+        var rect: CGRect
+    }
 
     enum RuleSheetKind: Identifiable {
         case replace, pronounce, dictionary, filter
@@ -320,6 +334,7 @@ struct ReaderView: View {
                 brightnessLayer
                 aaLayer
                 floatingBallLayer
+                selectionToolbarLayer
             }
     }
 
@@ -397,6 +412,125 @@ struct ReaderView: View {
         }
     }
 
+
+    /// 选字浮动工具条（D-119，参考截图）：深色胶囊
+    /// 两行——复制/搜索/净化/语音/词典/翻译/笔记/更多，
+    /// 下划线/波浪线/高亮/虚线/管理。更多展开替换/
+    /// 读音/收藏/规则（现有功能不丢）。定位选区下方
+    /// 优先、放不下上方，横向夹屏内。
+    @ViewBuilder
+    private var selectionToolbarLayer: some View {
+        if let state = selectionToolbar, !showAa {
+            GeometryReader { geo in
+                let width = min(geo.size.width - 16, 360.0)
+                let center = SelectionToolbarPolicy.center(
+                    selectionRect: state.rect,
+                    screen: geo.size, toolbarWidth: width)
+                selectionToolbarContent(state)
+                    .frame(width: width)
+                    .position(center)
+            }
+            .ignoresSafeArea()
+            .zIndex(7)
+        }
+    }
+
+    private func selectionToolbarContent(
+        _ state: SelectionToolbarState) -> some View {
+        func act(_ action: ParagraphSelectionAction) {
+            handleSelectionAction(action, selected: state.text,
+                                  paragraphIndex: state.paragraphIndex,
+                                  chapter: state.chapterIndex)
+        }
+        func item(_ title: String, _ icon: String,
+                  _ action: ParagraphSelectionAction) -> some View {
+            Button { act(action) } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: icon).font(.system(size: 17))
+                    Text(title).font(.caption2)
+                }
+                .frame(maxWidth: .infinity)
+                .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+        }
+        return VStack(spacing: 6) {
+            HStack(spacing: 0) {
+                item("复制", "doc.on.doc", .copy)
+                item("搜索", "magnifyingglass", .search)
+                item("净化", "wand.and.stars", .filter)
+                item("语音", "headphones", .readFromHere)
+                item("词典", "character.book.closed", .dictionary)
+                item("翻译", "character.bubble", .translate)
+                item("笔记", "square.and.pencil", .note)
+                Menu {
+                    Button { act(.replace) } label: {
+                        Label("替换…",
+                              systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    Button { act(.pronounce) } label: {
+                        Label("读音校正…",
+                              systemImage: "speaker.wave.2")
+                    }
+                    Button { act(.favorite) } label: {
+                        Label("收藏段落", systemImage: "star")
+                    }
+                    Button { act(.ruleManager) } label: {
+                        Label("替换/读音/过滤规则…",
+                              systemImage: "list.bullet")
+                    }
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 17))
+                        Text("更多").font(.caption2)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .foregroundStyle(.white)
+                }
+            }
+            HStack(spacing: 8) {
+                ForEach(HighlightStyle.allCases) { style in
+                    Button {
+                        applySelectionStyle(style, state: state)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Circle().fill(style == .wavy
+                                          ? Color.pink : Color.blue)
+                                .frame(width: 7, height: 7)
+                            Text(style.rawValue).font(.caption)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.14),
+                                    in: Capsule())
+                        .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button { act(.ruleManager) } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "gearshape")
+                            .font(.caption)
+                        Text("管理").font(.caption)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.14),
+                                in: Capsule())
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
+        .background(Color(red: 0.16, green: 0.18, blue: 0.22)
+                        .opacity(0.97),
+                    in: RoundedRectangle(cornerRadius: 18))
+        .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+    }
+
     @ViewBuilder
     private var floatingBallLayer: some View {
         // 朗读悬浮球（D-61）：朗读过后常显，手动关闭本次
@@ -421,6 +555,10 @@ struct ReaderView: View {
             .onChange(of: curlKey) { _, _ in refreshCurlPages() }
             .onChange(of: showAa) { _, open in
                 if open { ballExpanded = false }
+            }
+            // 换章选区矩形失效，收工具条（D-119）
+            .onChange(of: chapterIndex) { _, _ in
+                selectionToolbar = nil
             }
             // 旋转后重新夹取悬浮球偏移（D-67）：竖屏拖到顶部的
             // 偏移在横屏会把球带出屏外且无从拖回
@@ -805,6 +943,7 @@ struct ReaderView: View {
                     DictionaryView(term: dictionaryTerm)
                 }
             }
+            .modifier(TranslatePresentation(text: $translateText))
             .alert("词典无词条", isPresented: Binding(
                 get: { dictionaryMissTerm != nil },
                 set: { if !$0 { dictionaryMissTerm = nil } })) {
@@ -1358,10 +1497,6 @@ struct ReaderView: View {
                                   alreadyDisplayed: true)
                         .opacity(skipSet.contains(item.paragraphIndex)
                                  ? 0.35 : 1)
-                        .contextMenu {
-                            paragraphMenu(index: item.paragraphIndex,
-                                          chapter: item.chapterIndex)
-                        }
                 }
                 }
                 .padding(.top, offset == 0 ? 0 : item.spacingBefore)
@@ -1564,11 +1699,6 @@ struct ReaderView: View {
                                 .font(.caption2)
                                 .foregroundStyle(Color.orange)
                                 .padding(.top, 2)
-                        }
-                    }
-                    .contextMenu {
-                        if !settings.textSelectionEnabled {
-                            paragraphMenu(index: index)
                         }
                     }
                     .onAppear { visibleParagraphs.insert(index) }
@@ -2328,16 +2458,35 @@ struct ReaderView: View {
                                         range: range)
             }
         }
-        // 划线底色（第十波）：整段按划线颜色淡底，朗读/搜索高亮
-        // 在其后叠加覆盖对应范围
+        // 划线（D-119）：选字划线只画选中范围，旧整段
+        // 划线整段；样式下划线/波浪线/高亮/虚线，
+        // 朗读/搜索高亮在其后叠加覆盖对应范围
         if let note = store.note(bookID: book.id,
                                  chapterIndex: chapter ?? chapterIndex,
                                  paragraphIndex: index),
            note.hasHighlight {
-            attributed.addAttribute(
-                .backgroundColor,
-                value: UIColor(note.color.uiColor).withAlphaComponent(0.35),
-                range: full)
+            let range = SelectionToolbarPolicy.styleRange(
+                selectedText: note.selectedText, in: displayText)
+            let color = UIColor(note.color.uiColor)
+            switch note.style {
+            case .highlight:
+                attributed.addAttribute(
+                    .backgroundColor,
+                    value: color.withAlphaComponent(0.35), range: range)
+            case .underline, .wavy, .dashed:
+                // 波浪线系统无线型：单线+品红区分（DESIGN 明说）
+                let lineColor = note.style == .wavy
+                    ? UIColor.systemPink : color
+                attributed.addAttribute(
+                    .underlineStyle,
+                    value: note.style == .dashed
+                        ? NSUnderlineStyle.patternDash.rawValue
+                            | NSUnderlineStyle.single.rawValue
+                        : NSUnderlineStyle.single.rawValue,
+                    range: range)
+                attributed.addAttribute(
+                    .underlineColor, value: lineColor, range: range)
+            }
         }
         // 搜索高亮按简繁变体逐个匹配显示文本（D-52），
         // 与 BookSearch 按显示文本搜索的命中同坐标
@@ -2356,22 +2505,31 @@ struct ReaderView: View {
                     : displayText.index(after: range.lowerBound)
             }
         }
-        // 长按选字（D-72）：开选词时用 UITextView 真选区，
-        // 菜单带替换/读音/词典；卷页（alreadyDisplayed）
-        // 与关选词时走普通文本+段落长按菜单
+        // 长按选字（D-72/D-119）：UITextView 真选区+
+        // 自绘浮动工具条，卷页同口径，不再整段菜单
         // 正文一律 UITextView 渲染（D-80）：SwiftUI Text
         // 忽略 NSParagraphStyle（行高/首行缩进/对齐/
         // 行距全不生效），旧渲染行距是字体自然行高、
         // 测高却按显式行高+行距算，每页多算约三成，
         // 页底空三成两修不愈即此。UITextView 与
         // boundingRect 同 TextKit 引擎，测高=渲染。
+        let selectionChapter = chapter ?? chapterIndex
         return SelectableParagraphView(
             attributedText: attributed,
-            selectable: settings.textSelectionEnabled
-                && !alreadyDisplayed,
-            onAction: { action, selected in
-                handleSelectionAction(action, selected: selected,
-                                      paragraphIndex: index)
+            // 卷页也真选字（D-119）：旧 alreadyDisplayed
+            // 禁选字+整段长按菜单，srv 要选字不要整段
+            selectable: settings.textSelectionEnabled,
+            clearToken: clearSelectionToken,
+            onSelectionChange: { selected, rect in
+                if let selected {
+                    selectionToolbar = SelectionToolbarState(
+                        text: selected, paragraphIndex: index,
+                        chapterIndex: selectionChapter, rect: rect)
+                } else if selectionToolbar?.paragraphIndex == index,
+                          selectionToolbar?.chapterIndex
+                              == selectionChapter {
+                    selectionToolbar = nil
+                }
             })
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -3388,110 +3546,19 @@ extension ReaderView {
                     selectedText: selectedText)
     }
 
-    /// 长按段落菜单（第十波）：划线选色/写笔记/取消划线
-    @ViewBuilder
-    fileprivate func paragraphMenu(index: Int,
-                                   chapter menuChapter: Int? = nil)
-        -> some View {
-        // 从此处朗读（D-109）第一项
-        Button {
-            readFromHere(paragraphIndex: index,
-                         chapter: menuChapter)
-        } label: { Label("从此处朗读", systemImage: "play.circle") }
-        // 正文替换/读音/词典（D-72）：段落长按入口，
-        // 选字菜单同功能带选中文本直达
-        Button {
-            ruleSource = ""; ruleReplacement = ""
-            ruleScope = .book; ruleSheetKind = .replace
-        } label: { Label("替换…", systemImage: "arrow.triangle.2.circlepath") }
-        Button {
-            ruleSource = ""; ruleContext = ""
-            rulePinyin = ""; ruleHomophone = ""
-            editingPronunciationRuleID = nil
-            ruleScope = .book; ruleSheetKind = .pronounce
-        } label: { Label("读音校正…", systemImage: "speaker.wave.2") }
-        Button {
-            ruleSource = ""; ruleSheetKind = .dictionary
-        } label: { Label("查词典…", systemImage: "character.book.closed") }
-        Button {
-            // 按段过滤（D-73）：段首预填段前字句，
-            // 如章末「作者有话要说」整段跳过合成
-            let head = chapter.map {
-                String(display($0.paragraphs[index])
-                    .trimmingCharacters(
-                        in: .whitespacesAndNewlines).prefix(20))
-            } ?? ""
-            skipPrefix = head; skipSuffix = ""
-            skipIsRegex = false; skipHideInReading = false
-            editingSkipRuleID = nil
-            ruleScope = .book; ruleSheetKind = .filter
-        } label: {
-            Label("按段过滤…",
-                  systemImage: "line.3.horizontal.decrease.circle")
+    fileprivate var editingNoteChapterObject: Chapter? {
+        if let editingNoteChapter,
+           chapters.indices.contains(editingNoteChapter) {
+            return chapters[editingNoteChapter]
         }
-        Button {
-            showRuleManager = true
-        } label: { Label("替换/读音/过滤规则…", systemImage: "list.bullet") }
-        let existing = store.note(bookID: book.id,
-                                  chapterIndex: chapterIndex,
-                                  paragraphIndex: index)
-        Menu("划线") {
-            ForEach(HighlightColor.allCases) { color in
-                Button {
-                    if let chapter {
-                        store.upsertNote(
-                            bookID: book.id, chapter: chapter,
-                            paragraphIndex: index, color: color,
-                            noteText: existing?.note ?? "")
-                    }
-                } label: {
-                    Label("\(color.rawValue)色划线",
-                          systemImage: existing?.color == color
-                              ? "checkmark.circle.fill" : "circle.fill")
-                }
-            }
-        }
-        Button {
-            noteDraftColor = existing?.color ?? .yellow
-            noteDraftText = existing?.note ?? ""
-            editingNoteParagraph = index
-        } label: {
-            Label(existing?.note.isEmpty == false ? "编辑笔记" : "写笔记",
-                  systemImage: "square.and.pencil")
-        }
-        // 收藏入口（D-54 更正后唯一入口）：长按菜单
-        Button {
-            if let chapter {
-                store.toggleFavoriteNote(
-                    bookID: book.id, chapter: chapter,
-                    paragraphIndex: index)
-            }
-        } label: {
-            Label(existing?.isFavorite == true
-                  ? "取消收藏" : "收藏段落",
-                  systemImage: existing?.isFavorite == true
-                      ? "star.slash" : "star")
-        }
-        if let existing, existing.hasHighlight {
-            Button(role: .destructive) {
-                // 只取消划线：有收藏/笔记时保留记录摘划线
-                // 标记，纯划线整条删除（D-54）
-                if existing.isFavorite || !existing.note.isEmpty {
-                    store.unhighlightNote(id: existing.id)
-                } else {
-                    store.deleteNote(id: existing.id)
-                }
-            } label: {
-                Label("取消划线", systemImage: "eraser")
-            }
-        }
+        return chapter
     }
 
     fileprivate var noteEditorSheet: some View {
         NavigationStack {
             Form {
                 if let paragraph = editingNoteParagraph,
-                   let chapter,
+                   let chapter = editingNoteChapterObject,
                    chapter.paragraphs.indices.contains(paragraph) {
                     Section("原文") {
                         Text(display(chapter.paragraphs[paragraph]))
@@ -3534,7 +3601,8 @@ extension ReaderView {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        if let paragraph = editingNoteParagraph, let chapter {
+                        if let paragraph = editingNoteParagraph,
+                           let chapter = editingNoteChapterObject {
                             store.upsertNote(
                                 bookID: book.id, chapter: chapter,
                                 paragraphIndex: paragraph,
@@ -3557,7 +3625,7 @@ extension ReaderView {
         if store.notes(for: book.id).isEmpty {
             ContentUnavailableView(
                 "暂无笔记", systemImage: "highlighter",
-                description: Text("长按段落可收藏、划线、写笔记。"))
+                description: Text("长按选字可划线、收藏、写笔记。"))
                 .frame(maxHeight: .infinity)
         } else {
             VStack(spacing: 0) {
@@ -3624,6 +3692,7 @@ extension ReaderView {
                             jumpTo(chapter: note.chapterIndex,
                                    paragraph: note.paragraphIndex)
                             showTOC = false
+                            editingNoteChapter = note.chapterIndex
                             editingNoteParagraph = note.paragraphIndex
                         } label: {
                             Label("编辑笔记", systemImage: "square.and.pencil")
@@ -3755,10 +3824,25 @@ extension ReaderView {
     /// 选字菜单动作（D-72）：选中文本直达弹窗/词典
     fileprivate func handleSelectionAction(
         _ action: ParagraphSelectionAction, selected: String,
-        paragraphIndex: Int) {
+        paragraphIndex: Int, chapter selectionChapter: Int) {
+        // 动作后收工具条+清选区（划线样式走 applyStyle
+        // 单独保留口径，见工具条第二行）
+        selectionToolbar = nil
+        clearSelectionToken += 1
         switch action {
+        case .copy:
+            UIPasteboard.general.string = selected
+        case .search:
+            searchQuery = selected
+            showSearch = true
+            runSearch()
+        case .translate:
+            translateText = selected
+        case .ruleManager:
+            showRuleManager = true
         case .readFromHere:
             readFromHere(paragraphIndex: paragraphIndex,
+                         chapter: selectionChapter,
                          selectedText: selected)
         case .replace:
             ruleSource = selected; ruleReplacement = ""
@@ -3776,25 +3860,45 @@ extension ReaderView {
         case .dictionary:
             lookupDictionary(selected)
         case .note:
-            let existing = store.note(bookID: book.id,
-                                      chapterIndex: chapterIndex,
-                                      paragraphIndex: paragraphIndex)
+            let existing = store.note(
+                bookID: book.id, chapterIndex: selectionChapter,
+                paragraphIndex: paragraphIndex)
             noteDraftColor = existing?.color ?? .yellow
             noteDraftText = existing?.note ?? ""
+            editingNoteChapter = selectionChapter
             editingNoteParagraph = paragraphIndex
         case .filter:
-            // 选中文本预填段前字句（D-73），段后可再补
+            // 净化=按段过滤（D-73）：选中文本预填段前字句
             skipPrefix = selected; skipSuffix = ""
             skipIsRegex = false; skipHideInReading = false
             editingSkipRuleID = nil
             ruleScope = .book; ruleSheetKind = .filter
         case .favorite:
-            if let chapter {
-                store.toggleFavoriteNote(bookID: book.id,
-                                         chapter: chapter,
-                                         paragraphIndex: paragraphIndex)
+            if chapters.indices.contains(selectionChapter) {
+                store.toggleFavoriteNote(
+                    bookID: book.id,
+                    chapter: chapters[selectionChapter],
+                    paragraphIndex: paragraphIndex)
             }
         }
+    }
+
+    /// 选字划线样式（D-119 第二行）：只画选中范围，
+    /// 同段已有记录原位改样式/选中串保留笔记收藏
+    fileprivate func applySelectionStyle(
+        _ style: HighlightStyle, state: SelectionToolbarState) {
+        guard chapters.indices.contains(state.chapterIndex) else { return }
+        let existing = store.note(
+            bookID: book.id, chapterIndex: state.chapterIndex,
+            paragraphIndex: state.paragraphIndex)
+        store.upsertNote(
+            bookID: book.id, chapter: chapters[state.chapterIndex],
+            paragraphIndex: state.paragraphIndex,
+            color: existing?.color ?? .yellow,
+            noteText: existing?.note ?? "",
+            style: style, selectedText: state.text)
+        selectionToolbar = nil
+        clearSelectionToken += 1
     }
 
     fileprivate func lookupDictionary(_ term: String) {
@@ -4211,7 +4315,7 @@ extension ReaderView {
     fileprivate var paragraphSkipRulesSection: some View {
         Section("按段跳过合成") {
             if store.paragraphSkipRules.isEmpty {
-                Text("暂无。长按选字选「过滤」或长按段落选「按段过滤」添加。")
+                Text("暂无。长按选字选「净化」添加按段过滤。")
                     .foregroundStyle(.secondary)
             }
             ForEach(store.paragraphSkipRules) { rule in

@@ -283,7 +283,18 @@ enum HighlightColor: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-/// 划线笔记：长按段落划线（颜色可选）+ 可选笔记文字，按书隔离
+/// 划线样式（D-119 选字工具条）：下划线/波浪线/高亮/虚线。
+/// 波浪线系统无原生线型，渲染用下划线+波浪色区分并在
+/// DESIGN 明说，不假装真波浪。
+enum HighlightStyle: String, Codable, CaseIterable, Identifiable {
+    case underline = "下划线"
+    case wavy = "波浪线"
+    case highlight = "高亮"
+    case dashed = "虚线"
+    var id: String { rawValue }
+}
+
+/// 划线笔记：长按选字划线（颜色/样式可选）+ 可选笔记文字，按书隔离
 /// 持久化（LibraryStore.notes），同书同章同段至多一条，重复划线
 /// 改颜色/笔记。excerpt 为划线时段落原文（截 200 字），
 /// 笔记列表跳转按章+段定位。
@@ -295,6 +306,11 @@ struct HighlightNote: Identifiable, Codable, Equatable, Hashable {
     var chapterTitle: String
     var excerpt: String
     var color: HighlightColor = .yellow
+    /// 划线样式（D-119）：旧 JSON 无此字段取高亮（旧整段淡底）
+    var style: HighlightStyle = .highlight
+    /// 选字划线的选中原文（D-119）：nil=旧整段划线；
+    /// 渲染时在段内定位此串只画选中范围
+    var selectedText: String?
     var note: String = ""
     /// 收藏标记（第十五波 D-54 段落收藏，长按菜单入口）：与划线
     /// 可并存。纯收藏 hasHighlight=false、color 无意义
@@ -306,6 +322,8 @@ struct HighlightNote: Identifiable, Codable, Equatable, Hashable {
 
     static func make(bookID: UUID, chapter: Chapter, paragraphIndex: Int,
                      color: HighlightColor = .yellow,
+                     style: HighlightStyle = .highlight,
+                     selectedText: String? = nil,
                      note: String = "",
                      isFavorite: Bool = false,
                      hasHighlight: Bool = true) -> HighlightNote {
@@ -315,7 +333,8 @@ struct HighlightNote: Identifiable, Codable, Equatable, Hashable {
                              paragraphIndex: max(paragraphIndex, 0),
                              chapterTitle: chapter.title,
                              excerpt: String(paragraph.prefix(200)),
-                             color: color, note: note,
+                             color: color, style: style,
+                             selectedText: selectedText, note: note,
                              isFavorite: isFavorite,
                              hasHighlight: hasHighlight)
     }
@@ -383,7 +402,8 @@ extension Bookmark {
 extension HighlightNote {
     private enum CodingKeys: String, CodingKey {
         case id, bookID, chapterIndex, paragraphIndex
-        case chapterTitle, excerpt, color, note, isFavorite
+        case chapterTitle, excerpt, color, style, selectedText
+        case note, isFavorite
         case hasHighlight, createdAt, updatedAt
     }
     init(from decoder: Decoder) throws {
@@ -395,6 +415,8 @@ extension HighlightNote {
         chapterTitle = c.decodeTolerant(String.self, forKey: .chapterTitle) ?? ""
         excerpt = c.decodeTolerant(String.self, forKey: .excerpt) ?? ""
         color = c.decodeTolerant(HighlightColor.self, forKey: .color) ?? .yellow
+        style = c.decodeTolerant(HighlightStyle.self, forKey: .style) ?? .highlight
+        selectedText = c.decodeTolerant(String.self, forKey: .selectedText)
         note = c.decodeTolerant(String.self, forKey: .note) ?? ""
         isFavorite = c.decodeTolerant(Bool.self, forKey: .isFavorite) ?? false
         hasHighlight = c.decodeTolerant(
@@ -411,6 +433,8 @@ extension HighlightNote {
         try c.encode(chapterTitle, forKey: .chapterTitle)
         try c.encode(excerpt, forKey: .excerpt)
         try c.encode(color, forKey: .color)
+        try c.encode(style, forKey: .style)
+        try c.encodeIfPresent(selectedText, forKey: .selectedText)
         try c.encode(note, forKey: .note)
         try c.encode(isFavorite, forKey: .isFavorite)
         try c.encode(hasHighlight, forKey: .hasHighlight)
@@ -983,5 +1007,35 @@ enum ChapterReadingEstimate {
         return mins > 0
             ? "本章 \(characters) 字 · 预计约 \(mins) 分钟"
             : "本章 \(characters) 字"
+    }
+}
+
+
+/// 选字浮动工具条定位（D-119，纯逻辑可单测）：选区
+/// 下方放得下放下方，否则放上方；横向夹在屏内边距内。
+enum SelectionToolbarPolicy {
+    static let toolbarHeight: Double = 104
+    static let margin: Double = 8
+    /// 返回工具条中心点（窗口坐标）
+    static func center(selectionRect: CGRect, screen: CGSize,
+                       toolbarWidth: Double) -> CGPoint {
+        let halfW = toolbarWidth / 2
+        let x = min(max(selectionRect.midX, margin + halfW),
+                    max(screen.width - margin - halfW, margin + halfW))
+        let below = selectionRect.maxY + margin + toolbarHeight / 2
+        let y = below + toolbarHeight / 2 <= screen.height - margin
+            ? below
+            : max(selectionRect.minY - margin - toolbarHeight / 2,
+                  margin + toolbarHeight / 2)
+        return CGPoint(x: x, y: y)
+    }
+    /// 选中串在段内的渲染范围：找不到（替换/简繁后）回退整段
+    static func styleRange(selectedText: String?, in paragraph: String)
+        -> NSRange {
+        let full = NSRange(location: 0,
+                           length: (paragraph as NSString).length)
+        guard let selectedText, !selectedText.isEmpty else { return full }
+        let range = (paragraph as NSString).range(of: selectedText)
+        return range.location == NSNotFound ? full : range
     }
 }

@@ -1101,12 +1101,16 @@ final class LibraryStore: ObservableObject {
     /// 否则新增。返回落盘后的笔记。
     @discardableResult
     func upsertNote(bookID: UUID, chapter: Chapter, paragraphIndex: Int,
-                    color: HighlightColor, noteText: String) -> HighlightNote {
+                    color: HighlightColor, noteText: String,
+                    style: HighlightStyle? = nil,
+                    selectedText: String? = nil) -> HighlightNote {
         if let index = notes.firstIndex(where: {
             $0.isSamePosition(bookID: bookID, chapterIndex: chapter.index,
                               paragraphIndex: paragraphIndex)
         }) {
             notes[index].color = color
+            if let style { notes[index].style = style }
+            if let selectedText { notes[index].selectedText = selectedText }
             notes[index].note = noteText
             // 纯收藏上划线：变收藏+划线，收藏标记保留（D-54）
             notes[index].hasHighlight = true
@@ -1116,7 +1120,10 @@ final class LibraryStore: ObservableObject {
         }
         let created = HighlightNote.make(bookID: bookID, chapter: chapter,
                                          paragraphIndex: paragraphIndex,
-                                         color: color, note: noteText)
+                                         color: color,
+                                         style: style ?? .highlight,
+                                         selectedText: selectedText,
+                                         note: noteText)
         notes.append(created)
         return created
     }
