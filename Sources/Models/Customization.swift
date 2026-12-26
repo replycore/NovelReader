@@ -243,6 +243,22 @@ enum ReaderLayoutPolicy {
     /// 至屏高 85%），关掉重开回紧凑，不记住展开高。
     static let bottomMenuCompactHeight: CGFloat = 308
 
+    /// 管理页内编辑状态（D-120）：多音字/规则管理
+    /// 与编辑共用同一 sheet，点行/添加只在 sheet
+    /// 内切到编辑页，保存/取消回列表页，sheet 本身
+    /// 不收起重弹，detent（308/上拉 .large）全程
+    /// 不变。旧链先关管理 sheet、延迟 0.35s 再开
+    /// .medium 编辑 sheet，真机高度跳变且收起重弹。
+    struct RuleManagerSheetState<Kind: Equatable>: Equatable {
+        private(set) var editor: Kind?
+        var isEditing: Bool { editor != nil }
+        mutating func openEditor(_ kind: Kind) { editor = kind }
+        /// 保存/取消：回同一 sheet 的列表页
+        mutating func finishEditor() { editor = nil }
+        /// sheet 关闭后复位，下次打开回列表页
+        mutating func reset() { editor = nil }
+    }
+
     /// 底栏菜单点外收起（D-116）：菜单打开时点窗口
     /// 外露出正文只收起菜单，该次点击不翻页、不触发
     /// 正文任何动作；菜单未打开时点按照常走正文。

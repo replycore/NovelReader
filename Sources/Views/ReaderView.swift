@@ -118,6 +118,12 @@ struct ReaderView: View {
     @State private var editingPronunciationRuleID: UUID?
     @State private var showRuleManager = false
     @State private var showPronunciationManager = false
+    /// 管理页内编辑（D-120）：与列表同一 sheet 内
+    /// 切换，不收起重弹、高度不变
+    @State private var ruleManagerState =
+        ReaderLayoutPolicy.RuleManagerSheetState<RuleSheetKind>()
+    @State private var pronunciationManagerState =
+        ReaderLayoutPolicy.RuleManagerSheetState<RuleSheetKind>()
     @State private var dictionaryTerm: String?
     @State private var dictionaryMissTerm: String?
     @State private var noteDraftText = ""
@@ -173,7 +179,7 @@ struct ReaderView: View {
         var rect: CGRect
     }
 
-    enum RuleSheetKind: Identifiable {
+    enum RuleSheetKind: Identifiable, Equatable {
         case replace, pronounce, dictionary, filter
         var id: Int { hashValue }
     }
@@ -930,10 +936,14 @@ struct ReaderView: View {
             .sheet(item: $ruleSheetKind) { kind in
                 ruleEditorSheet(kind)
             }
-            .sheet(isPresented: $showRuleManager) {
+            .sheet(isPresented: $showRuleManager,
+                   onDismiss: { ruleManagerState.reset() }) {
                 ruleManagerSheet
             }
-            .sheet(isPresented: $showPronunciationManager) {
+            .sheet(isPresented: $showPronunciationManager,
+                   onDismiss: {
+                       pronunciationManagerState.reset()
+                   }) {
                 pronunciationManagerSheet
             }
             .sheet(isPresented: Binding(
@@ -2684,6 +2694,7 @@ struct ReaderView: View {
                 barButton(
                     ReaderBottomBarAction.polyphone.rawValue,
                     icon: ReaderBottomBarAction.polyphone.icon) {
+                    pronunciationManagerState.reset()
                     showPronunciationManager = true
                 }
                 .accessibilityLabel("多音字管理")
@@ -3839,6 +3850,7 @@ extension ReaderView {
         case .translate:
             translateText = selected
         case .ruleManager:
+            ruleManagerState.reset()
             showRuleManager = true
         case .readFromHere:
             readFromHere(paragraphIndex: paragraphIndex,
@@ -3912,45 +3924,59 @@ extension ReaderView {
         }
     }
 
-    @ViewBuilder
+    /// 独立编辑 sheet（选字入口）：与管理页同
+    /// 308 紧凑高 + 上拉展开（D-120，旧 .medium
+    /// 比管理页高一截）
     fileprivate func ruleEditorSheet(_ kind: RuleSheetKind) -> some View {
         NavigationStack {
-            Form {
-                switch kind {
-                case .replace:
-                    replaceRuleSection
-                case .pronounce:
-                    pronounceRuleSection
-                case .filter:
-                    filterRuleSection
-                case .dictionary:
-                    dictionaryRuleSection
-                }
-            }
-            .readerMenuList(menuPalette)
-            .navigationTitle(kind == .replace ? "替换"
-                             : kind == .pronounce
-                                 ? (editingPronunciationRuleID == nil
-                                    ? "读音校正" : "修改读音")
-                             : kind == .filter ? "按段过滤" : "词典")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") {
-                        editingPronunciationRuleID = nil
-                        ruleSheetKind = nil
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(kind == .dictionary ? "查询" : "保存") {
-                        saveRule(kind)
-                    }
-                    .disabled(!ruleInputValid(kind))
-                }
-            }
+            ruleEditorForm(kind) { ruleSheetKind = nil }
         }
         .readerMenuSheet(menuPalette)
-        .presentationDetents([.medium])
+        .readerMenuDetents()
+    }
+
+    /// 编辑表单（D-120）：独立 sheet 与管理页内
+    /// 切换共用；onFinish 在保存/取消后调用——
+    /// 独立时关 sheet，管理页内时回列表页，
+    /// sheet 不收起重弹
+    @ViewBuilder
+    fileprivate func ruleEditorForm(
+        _ kind: RuleSheetKind,
+        onFinish: @escaping () -> Void) -> some View {
+        Form {
+            switch kind {
+            case .replace:
+                replaceRuleSection
+            case .pronounce:
+                pronounceRuleSection
+            case .filter:
+                filterRuleSection
+            case .dictionary:
+                dictionaryRuleSection
+            }
+        }
+        .readerMenuList(menuPalette)
+        .navigationTitle(kind == .replace ? "替换"
+                         : kind == .pronounce
+                             ? (editingPronunciationRuleID == nil
+                                ? "读音校正" : "修改读音")
+                         : kind == .filter ? "按段过滤" : "词典")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("取消") {
+                    editingPronunciationRuleID = nil
+                    editingSkipRuleID = nil
+                    onFinish()
+                }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(kind == .dictionary ? "查询" : "保存") {
+                    saveRule(kind, onFinish: onFinish)
+                }
+                .disabled(!ruleInputValid(kind))
+            }
+        }
     }
 
     fileprivate var replaceRuleSection: some View {
@@ -4076,7 +4102,8 @@ extension ReaderView {
             hideInReading: skipHideInReading)
     }
 
-    fileprivate func saveRule(_ kind: RuleSheetKind) {
+    fileprivate func saveRule(_ kind: RuleSheetKind,
+                              onFinish: () -> Void) {
         let source = ruleSource
             .trimmingCharacters(in: .whitespacesAndNewlines)
         switch kind {
@@ -4138,71 +4165,96 @@ extension ReaderView {
             curlChapterCache = [:]
             refreshCurlPages()
         case .dictionary:
-            ruleSheetKind = nil
+            onFinish()
             // 先关弹窗再查，避免词典 sheet 与弹窗叠加串开
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 lookupDictionary(source)
             }
             return
         }
-        ruleSheetKind = nil
+        onFinish()
     }
 
-    /// 规则管理（D-72）：启停/删除，本书与全文分开标
+    /// 规则管理（D-72/D-120）：启停/删除，本书与
+    /// 全文分开标；点行编辑在同一 sheet 内切换，
+    /// 保存/取消回列表，不收起重弹、高度不变
     fileprivate var ruleManagerSheet: some View {
         NavigationStack {
-            List {
+            if let kind = ruleManagerState.editor {
+                ruleEditorForm(kind) {
+                    ruleManagerState.finishEditor()
+                }
+            } else {
+                List {
                     replacementRulesSection
-                    pronunciationRulesSection
-                    paragraphSkipRulesSection
-            }
-            .readerMenuList(menuPalette)
-            .navigationTitle("替换/读音/过滤规则")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showRuleManager = false }
+                    pronunciationRulesSection {
+                        ruleManagerState.openEditor(.pronounce)
+                    }
+                    paragraphSkipRulesSection {
+                        ruleManagerState.openEditor(.filter)
+                    }
+                }
+                .readerMenuList(menuPalette)
+                .navigationTitle("替换/读音/过滤规则")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { showRuleManager = false }
+                    }
                 }
             }
         }
+        .animation(.easeInOut(duration: 0.2),
+                   value: ruleManagerState.editor)
         .readerMenuSheet(menuPalette)
+        .readerMenuDetents()
     }
 
-    /// 多音字管理（D-99/D-117）：底栏直达，
-    /// 点行修改、添加/启停/删除
+    /// 多音字管理（D-99/D-117/D-120）：底栏直达，
+    /// 点行修改/添加在同一 sheet 内切编辑页，
+    /// 保存/取消回列表；308 紧凑高全程不变，
+    /// 上拉展开后编辑同高不跳
     fileprivate var pronunciationManagerSheet: some View {
         NavigationStack {
-            List {
-                pronunciationRulesSection
-                Section {
-                    Button {
-                        ruleSource = ""; ruleContext = ""
-                        rulePinyin = ""; ruleHomophone = ""
-                        editingPronunciationRuleID = nil
-                        ruleScope = .book
-                        showPronunciationManager = false
-                        DispatchQueue.main.asyncAfter(
-                            deadline: .now() + 0.35) {
-                            ruleSheetKind = .pronounce
-                        }
-                    } label: {
-                        Label("添加多音字",
-                              systemImage: "plus.circle")
-                    }
+            if let kind = pronunciationManagerState.editor {
+                ruleEditorForm(kind) {
+                    pronunciationManagerState.finishEditor()
                 }
-                .readerMenuRow(menuPalette)
-            }
-            .readerMenuList(menuPalette)
-            .navigationTitle("多音字管理")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
-                        showPronunciationManager = false
+            } else {
+                List {
+                    pronunciationRulesSection {
+                        pronunciationManagerState
+                            .openEditor(.pronounce)
+                    }
+                    Section {
+                        Button {
+                            ruleSource = ""; ruleContext = ""
+                            rulePinyin = ""; ruleHomophone = ""
+                            editingPronunciationRuleID = nil
+                            ruleScope = .book
+                            pronunciationManagerState
+                                .openEditor(.pronounce)
+                        } label: {
+                            Label("添加多音字",
+                                  systemImage: "plus.circle")
+                        }
+                    }
+                    .readerMenuRow(menuPalette)
+                }
+                .readerMenuList(menuPalette)
+                .navigationTitle("多音字管理")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") {
+                            showPronunciationManager = false
+                        }
                     }
                 }
             }
         }
+        .animation(.easeInOut(duration: 0.2),
+                   value: pronunciationManagerState.editor)
         .readerMenuSheet(menuPalette)
         .readerMenuDetents()
     }
@@ -4250,7 +4302,8 @@ extension ReaderView {
         .readerMenuRow(menuPalette)
     }
 
-    fileprivate var pronunciationRulesSection: some View {
+    fileprivate func pronunciationRulesSection(
+        onEdit: @escaping () -> Void) -> some View {
         Section("多音字读音") {
             if store.pronunciationRules.isEmpty {
                 Text("暂无。长按选字选「读音」添加。")
@@ -4259,21 +4312,16 @@ extension ReaderView {
             ForEach(store.pronunciationRules) { rule in
                 HStack {
                     Button {
-                        // 点行修改（D-117）：预填字/词
-                        // 条件/拼音/同音字/范围，先关
-                        // 管理页再开编辑防双 sheet 串开
+                        // 点行修改（D-117/D-120）：预填
+                        // 字/词条件/拼音/同音字/范围，
+                        // 同一 sheet 内切编辑页
                         ruleSource = rule.character
                         ruleContext = rule.contextWord
                         rulePinyin = rule.pinyin
                         ruleHomophone = rule.homophone
                         ruleScope = rule.scope
                         editingPronunciationRuleID = rule.id
-                        showPronunciationManager = false
-                        showRuleManager = false
-                        DispatchQueue.main.asyncAfter(
-                            deadline: .now() + 0.35) {
-                            ruleSheetKind = .pronounce
-                        }
+                        onEdit()
                     } label: {
                         VStack(alignment: .leading,
                                spacing: 2) {
@@ -4312,7 +4360,8 @@ extension ReaderView {
         .readerMenuRow(menuPalette)
     }
 
-    fileprivate var paragraphSkipRulesSection: some View {
+    fileprivate func paragraphSkipRulesSection(
+        onEdit: @escaping () -> Void) -> some View {
         Section("按段跳过合成") {
             if store.paragraphSkipRules.isEmpty {
                 Text("暂无。长按选字选「净化」添加按段过滤。")
@@ -4321,19 +4370,14 @@ extension ReaderView {
             ForEach(store.paragraphSkipRules) { rule in
                 HStack {
                     Button {
-                        // 先关管理页再开编辑，避免
-                        // 双 sheet 串开（D-59）
+                        // 同一 sheet 内切编辑页（D-120）
                         skipPrefix = rule.prefix
                         skipSuffix = rule.suffix
                         skipIsRegex = rule.isRegex
                         skipHideInReading = rule.hideInReading
                         ruleScope = rule.scope
                         editingSkipRuleID = rule.id
-                        showRuleManager = false
-                        DispatchQueue.main.asyncAfter(
-                            deadline: .now() + 0.35) {
-                            ruleSheetKind = .filter
-                        }
+                        onEdit()
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(rule.summary)
