@@ -99,12 +99,21 @@ extension View {
             .environment(\.colorScheme, palette.colorScheme)
     }
 
-    /// Form/List 行卡（D-112）：藏系统分组底，
-    /// 行背景换主题同色系卡面，无白卡
+    /// Form/List 容器（D-112/D-113）：只藏系统分组底
+    /// 露出渐变。行背景是行修饰符，挂容器不向行传播
+    /// （D-112 挂容器真机行卡仍白，布局/多音字实证），
+    /// 必须逐 Section/ForEach/行挂 readerMenuRow
     func readerMenuList(_ palette: ReaderMenuPalette)
         -> some View {
+        self.scrollContentBackground(.hidden)
+    }
+
+    /// 行卡（D-113）：挂在 Section（覆盖其全部行）/
+    /// ForEach / 单行上，行背景换主题同色系卡面，
+    /// 分隔线同色，无白卡
+    func readerMenuRow(_ palette: ReaderMenuPalette)
+        -> some View {
         self
-            .scrollContentBackground(.hidden)
             .listRowBackground(palette.card)
             .listRowSeparatorTint(palette.divider)
     }

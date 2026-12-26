@@ -2781,6 +2781,7 @@ struct ReaderView: View {
                         }
                     }
                 }
+                .readerMenuRow(menuPalette)
             }
         } else if tocTab == 2 {
             notesList
@@ -2816,6 +2817,7 @@ struct ReaderView: View {
                         store.deleteBookmark(id: list[offset].id)
                     }
                 }
+                .readerMenuRow(menuPalette)
             }
         }
     }
@@ -2875,6 +2877,7 @@ struct ReaderView: View {
                                     .lineLimit(3)
                             }
                         }
+                        .readerMenuRow(menuPalette)
                     }
                     if searchHits.count >= BookSearch.defaultLimit {
                         Text("只显示前 \(BookSearch.defaultLimit) 条，请缩小关键词。")
@@ -3522,6 +3525,7 @@ extension ReaderView {
                         Text(display(chapter.paragraphs[paragraph]))
                             .font(.subheadline)
                     }
+                    .readerMenuRow(menuPalette)
                 }
                 Section("划线颜色") {
                     HStack(spacing: 16) {
@@ -3541,11 +3545,13 @@ extension ReaderView {
                         }
                     }
                 }
+                .readerMenuRow(menuPalette)
                 Section("笔记") {
                     TextEditor(text: $noteDraftText)
                         .scrollContentBackground(.hidden)
                         .frame(minHeight: 110)
                 }
+                .readerMenuRow(menuPalette)
             }
             .readerMenuList(menuPalette)
             .navigationTitle("划线笔记")
@@ -3663,6 +3669,7 @@ extension ReaderView {
                         store.deleteNote(id: list[offset].id)
                     }
                 }
+                .readerMenuRow(menuPalette)
             }
             }
         }
@@ -3876,6 +3883,7 @@ extension ReaderView {
             Text("阅读显示与朗读都生效；与听书关键词过滤不同，这是正文替换。全文=所有书。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
+        .readerMenuRow(menuPalette)
     }
 
     fileprivate var pronounceRuleSection: some View {
@@ -3909,6 +3917,7 @@ extension ReaderView {
                     .font(.caption2).foregroundStyle(.red)
             }
         }
+        .readerMenuRow(menuPalette)
     }
 
     fileprivate var filterRuleSection: some View {
@@ -3944,6 +3953,7 @@ extension ReaderView {
                         ? .primary : .secondary)
             }
         }
+        .readerMenuRow(menuPalette)
     }
 
     fileprivate var dictionaryRuleSection: some View {
@@ -3952,6 +3962,7 @@ extension ReaderView {
             Text("用系统词典查询，无词条会明确提示。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
+        .readerMenuRow(menuPalette)
     }
 
     fileprivate func ruleInputValid(_ kind: RuleSheetKind) -> Bool {
@@ -4072,6 +4083,7 @@ extension ReaderView {
                               systemImage: "plus.circle")
                     }
                 }
+                .readerMenuRow(menuPalette)
             }
             .readerMenuList(menuPalette)
             .navigationTitle("多音字管理")
@@ -4131,6 +4143,7 @@ extension ReaderView {
                 refreshCurlPages()
             }
         }
+        .readerMenuRow(menuPalette)
     }
 
     fileprivate var pronunciationRulesSection: some View {
@@ -4171,6 +4184,7 @@ extension ReaderView {
                     .remove(atOffsets: offsets)
             }
         }
+        .readerMenuRow(menuPalette)
     }
 
     fileprivate var paragraphSkipRulesSection: some View {
@@ -4234,5 +4248,6 @@ extension ReaderView {
                 refreshCurlPages()
             }
         }
+        .readerMenuRow(menuPalette)
     }
 }

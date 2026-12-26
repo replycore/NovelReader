@@ -2764,3 +2764,25 @@ Aa 面板渐变底+行卡/标签/字体芯片同色，睡眠芯片
 真机清单：四底栏菜单渐变无白卡、深色主题菜单
 深色、Aa 改主题面板跟随；朗读后看听书页高级
 状态行判别灵动岛卡点，有自定义封面书岛上真封面。
+
+## D-113 底栏菜单白卡残留逐行修复（2026-12-26）
+
+0.11.2 真机截图：睡眠已对（无 Form/List，芯片
+同色），布局 Aa 行卡仍白、多音字行卡仍白。
+定案：D-112 把 listRowBackground/
+listRowSeparatorTint 挂在 Form/List/NavigationStack
+容器上，行背景是行修饰符、不向行传播，
+scrollContentBackground 只藏分组底，故渐变底
+生效而行卡仍系统白。修：readerMenuList 只留
+scrollContentBackground(.hidden)；新增
+readerMenuRow（行卡色+分隔线同色）逐处挂——
+Aa 全部 15 个 Section、ReaderView 全部 11 个
+Section（笔记编辑/规则编辑/规则管理/多音字含
+添加行），无 Section 的目录章行/书签 ForEach/
+搜索结果行/笔记 ForEach 逐行挂，共 30 处；
+全底栏扫同类，容器挂载零残留。Wave72 +3 单测
+（各主题卡面非纯白、米黄暖色调、纯黑卡面深色），
+总计约 463。
+真机清单：布局六分区行卡米黄同色无白卡、
+多音字行卡同色、目录/书签/笔记/搜索/规则/
+笔记编辑行卡同色、深色主题行卡深色。

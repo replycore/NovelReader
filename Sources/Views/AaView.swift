@@ -210,6 +210,7 @@ struct AaView: View {
             Text("关：菜单隐藏时状态栏一并隐藏；菜单/Aa 打开时照常显示。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
+        .readerMenuRow(palette)
         fontSection
         presetSection
     }
@@ -241,6 +242,7 @@ struct AaView: View {
             sliderRow("段间距", value: $draft.titleParagraphSpacing,
                       range: 0...40, format: "%.1f")
         }
+        .readerMenuRow(palette)
     }
 
     @ViewBuilder
@@ -253,6 +255,7 @@ struct AaView: View {
             sliderRow("字间距", value: $draft.letterSpacing,
                       range: 0...4, format: "%.1f")
         }
+        .readerMenuRow(palette)
         layoutSection
     }
 
@@ -276,6 +279,7 @@ struct AaView: View {
             Text("双页为左右两栏（左栏先读），横屏自动双页在单页模式下生效。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
+        .readerMenuRow(palette)
         pageTurnSection
         readingSection
     }
@@ -287,6 +291,7 @@ struct AaView: View {
             sliderRow("字号", value: $draft.widgetFontSize,
                       range: 8...24, format: "%.0f", step: 1)
         }
+        .readerMenuRow(palette)
         Section("小标题") {
             Text("阅读界面小标题位置。")
                 .font(.caption2).foregroundStyle(.secondary)
@@ -305,6 +310,7 @@ struct AaView: View {
                 }
             }
         }
+        .readerMenuRow(palette)
         headerFooterSection
     }
 
@@ -318,6 +324,7 @@ struct AaView: View {
         } footer: {
             Text("开：本书单独存 Aa 设置；关：用全局。").font(.caption2)
         }
+        .readerMenuRow(palette)
     }
 
     private var presetSection: some View {
@@ -353,6 +360,7 @@ struct AaView: View {
                 }
             }
         }
+        .readerMenuRow(palette)
     }
 
     // MARK: 字体与排版
@@ -412,6 +420,7 @@ struct AaView: View {
                     .font(.caption2).foregroundStyle(.orange)
             }
         }
+        .readerMenuRow(palette)
     }
 
     private func fontChip(_ font: ReaderFont) -> some View {
@@ -514,6 +523,7 @@ struct AaView: View {
             sliderRow("左右边距", value: $draft.horizontalMargin, range: 8...44, format: "%.0f")
             sliderRow("上下边距", value: $draft.verticalMargin, range: 0...60, format: "%.0f")
         }
+        .readerMenuRow(palette)
     }
 
     // MARK: 主题与颜色
@@ -592,6 +602,7 @@ struct AaView: View {
                     }
                 }))
         }
+        .readerMenuRow(palette)
     }
 
     /// 自定义色绑定（D-90）：未启用显示主题色，
@@ -629,6 +640,7 @@ struct AaView: View {
                 }
             }
         }
+        .readerMenuRow(palette)
     }
 
     private func saveBackground(data: Data) {
@@ -684,6 +696,7 @@ struct AaView: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }
+        .readerMenuRow(palette)
     }
 
     private var pageTurnSection: some View {
@@ -710,6 +723,7 @@ struct AaView: View {
             Text("滚动模式不播动画；仿真卷曲为系统真卷页，左右滑动或点按边缘翻页，中央点按显隐菜单。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
+        .readerMenuRow(palette)
     }
 
     private var readingSection: some View {
@@ -723,6 +737,7 @@ struct AaView: View {
                 sliderRow("滚动速度", value: $draft.autoScrollSpeed, range: 10...80, format: "%.0f")
             }
         }
+        .readerMenuRow(palette)
     }
 
     // MARK: 导入
