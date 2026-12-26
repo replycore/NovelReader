@@ -44,6 +44,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 网络降级本地语音中（D-121）：在线引擎不变，
     /// 当前句走系统合成，探活补缓存满窗口后下一句恢复在线
     @Published private(set) var isNetworkFallbackOffline = false
+    /// 开发者模拟断网（D-122）：听书页高级区开关手动
+    /// 触发降级/恢复链测网络波动；不持久化，重启自动关，
+    /// 停播不清（开关状态在听书页可见，防忘记关误判真断网）
+    @Published private(set) var simulateNetworkOutage = false
     private var warnedLastCachedIndex: Int?
     private var recoveryAnnounced = false
     private var fallbackProbeTask: Task<Void, Never>?
@@ -495,6 +499,36 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         refillCache()
     }
 
+    /// 模拟断网开关（D-122）：开=后续在线合成强制
+    /// 网络类失败（落盘缓存不读），内存缓存只留当前起
+    /// 4 句，快速走到最后一句缓存提醒→本地接读；
+    /// 关=模拟恢复，清失败记账立即补缓存，降级中则
+    /// 探活补满窗口后下一句恢复在线（D-121 同链）。
+    func setSimulateNetworkOutage(_ on: Bool) {
+        guard on != simulateNetworkOutage else { return }
+        simulateNetworkOutage = on
+        guard isActive, settings.engine != .offline else { return }
+        if on {
+            if let keep = NetworkFallbackPolicy
+                .simulatedKeepThroughIndex(
+                    currentIndex: currentSentenceIndex) {
+                audioCache = audioCache.filter { $0.key <= keep }
+                pendingQueue.removeAll { $0 > keep }
+            }
+            failedIndices = []
+            retriedIndices = []
+        } else {
+            failedIndices = failedIndices.filter {
+                $0 <= currentSentenceIndex
+            }
+            retriedIndices = retriedIndices.filter {
+                $0 <= currentSentenceIndex
+            }
+        }
+        refillCache()
+        publishCacheProgress()
+    }
+
     /// 过滤规则变更时失效缓存（规则对已切句文本的完整生效在下次朗读；
     /// 已缓存音频先作废重合成，不播旧规则的预合成结果）。
     func invalidateCache() {
@@ -575,13 +609,15 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                     && dialogueFlags[index])
             let configSnapshot = nrsConfig
             let pronunciationSnapshot = pronunciationRules
+            let simulateSnapshot = simulateNetworkOutage
             let gen = generation
             let token = UUID()
             let task = Task { [weak self] in
                 let result = await Self.synthesize(
                     sentence: sentence, settings: snapshot,
                     nrsConfig: configSnapshot,
-                    pronunciation: pronunciationSnapshot)
+                    pronunciation: pronunciationSnapshot,
+                    simulateOutage: simulateSnapshot)
                 await self?.synthesisFinished(index: index, token: token,
                                               result: result,
                                               generation: gen)
@@ -601,15 +637,36 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         if gen == generation {
             switch result {
             case .success(let data):
-                audioCache[index] = data
-                if !isNetworkFallbackOffline {
-                    lastSynthesisRetryable = false
+                if NetworkFallbackPolicy
+                    .shouldDiscardSimulatedSuccess(
+                        simulating: simulateNetworkOutage,
+                        index: index,
+                        currentIndex: currentSentenceIndex) {
+                    // 断网前发出的合成迟到成功：按模拟
+                    // 失败记账，不把缓存补回去（D-122）
+                    failedIndices.insert(index)
+                    lastSynthesisError = NetworkFallbackPolicy
+                        .simulatedFailureMessage
+                    lastSynthesisRetryable = true
+                } else {
+                    audioCache[index] = data
+                    if !isNetworkFallbackOffline {
+                        lastSynthesisRetryable = false
+                    }
                 }
             case .failure(let message, let retryable):
-                // 预合成失败先记账：已缓存的继续播，播到该句再明确报错
-                failedIndices.insert(index)
-                lastSynthesisError = message
-                lastSynthesisRetryable = retryable
+                if NetworkFallbackPolicy
+                    .shouldIgnoreSimulatedFailure(
+                        simulating: simulateNetworkOutage,
+                        message: message) {
+                    // 已模拟恢复：迟到模拟失败不挡补缓存
+                } else {
+                    // 预合成失败先记账：已缓存的继续播，
+                    // 播到该句再明确报错
+                    failedIndices.insert(index)
+                    lastSynthesisError = message
+                    lastSynthesisRetryable = retryable
+                }
             }
         }
         pumpQueue()
@@ -846,12 +903,14 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     private nonisolated static func synthesize(
         sentence: String, settings: TTSSettings,
         nrsConfig: NRSConfig?,
-        pronunciation: [PronunciationRule] = []) async -> SynthesisOutcome {
+        pronunciation: [PronunciationRule] = [],
+        simulateOutage: Bool = false) async -> SynthesisOutcome {
         var attempt = 1
         while true {
             let result = await synthesizeOnce(
                 sentence: sentence, settings: settings,
-                nrsConfig: nrsConfig, pronunciation: pronunciation)
+                nrsConfig: nrsConfig, pronunciation: pronunciation,
+                simulateOutage: simulateOutage)
             switch result {
             case .success:
                 return result
@@ -886,7 +945,16 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     private nonisolated static func synthesizeOnce(
         sentence: String, settings: TTSSettings,
         nrsConfig: NRSConfig?,
-        pronunciation: [PronunciationRule] = []) async -> SynthesisOutcome {
+        pronunciation: [PronunciationRule] = [],
+        simulateOutage: Bool = false) async -> SynthesisOutcome {
+        // 模拟断网（D-122）：落盘缓存之前拦截强制网络类
+        // 失败，重试退避/降级判定与真断网同链
+        if NetworkFallbackPolicy.shouldBlockSynthesis(
+            simulating: simulateOutage,
+            engineIsOffline: settings.engine == .offline) {
+            return .failure(NetworkFallbackPolicy
+                .simulatedFailureMessage, retryable: true)
+        }
         let engineFingerprint: String
         switch settings.engine {
         case .azure:
@@ -1072,18 +1140,23 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     }
 
     /// 混音提醒：双音提示（降=警告/升=恢复）+ 短语音，
-    /// 在线句播放器压低音量混播，提醒后恢复原音量口径；
-    /// 本地句系统合成器无中途音量控制，提醒直接混入。
+    /// 整体调小、提示语音音量小于正文（srv 2026-12-27
+    /// 试听反馈）：正文只压至 60%，提示语音音量取设置
+    /// promptVolumePercent（默认 50，听书高级滑杆可调），
+    /// 提示音为其一半；提醒后恢复原音量口径。本地句
+    /// 系统合成器无中途音量控制，提醒按设置音量混入。
     private func playMixedPrompt(text: String, ascending: Bool) {
         promptTask?.cancel()
         let mainPlayer = player
         let restoreVolume = Float(currentMinuteFadeVolume())
-        mainPlayer?.setVolume(restoreVolume * 0.25,
+        mainPlayer?.setVolume(restoreVolume * 0.6,
                               fadeDuration: 0.25)
+        let promptVolume = Float(min(max(
+            settings.promptVolumePercent, 0), 100)) / 100
         if let data = Self.chimeData(ascending: ascending),
            let chime = try? AVAudioPlayer(data: data) {
             promptPlayer = chime
-            chime.volume = 0.5
+            chime.volume = promptVolume * 0.5
             chime.prepareToPlay()
             chime.play()
         }
@@ -1092,7 +1165,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             guard !Task.isCancelled, let self else { return }
             let utterance = AVSpeechUtterance(string: text)
             utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
-            utterance.volume = 1
+            utterance.volume = promptVolume
             self.promptSynthesizer.speak(utterance)
             try? await Task.sleep(nanoseconds: 2_800_000_000)
             guard !Task.isCancelled else { return }

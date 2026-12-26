@@ -47,4 +47,45 @@ enum NetworkFallbackPolicy {
     static func resumeOnlineIndex(afterOfflineIndex index: Int) -> Int {
         index + 1
     }
+
+    // MARK: - 开发者模拟断网（D-122，测试包手动触发降级链）
+
+    /// 模拟失败文案：与真实网络失败同走可重试口径，
+    /// 文案明示模拟，恢复后据此忽略迟到的模拟失败记账。
+    static let simulatedFailureMessage = "模拟断网：合成网络失败（开发者测试）"
+
+    /// 模拟开启时在线合成一律网络类失败：落盘缓存也不读，
+    /// 否则已播缓存命中会绕过断网、测不到降级。离线引擎
+    /// 本就本地直读，不受模拟影响。
+    static func shouldBlockSynthesis(simulating: Bool,
+                                     engineIsOffline: Bool) -> Bool {
+        simulating && !engineIsOffline
+    }
+
+    /// 开模拟时内存缓存只留当前句起 4 句：真实提前缓存
+    /// 1000 字要播约 27 句才见底，测试等不起；留 4 句
+    /// 让模拟失败（重试退避约 2 秒）先记账，再走
+    /// 「最后一句缓存混音提醒→下一句本地接读」，不因
+    /// 句太短提醒还没记账就播完。当前句未知（-1）不裁。
+    static func simulatedKeepThroughIndex(currentIndex: Int) -> Int? {
+        currentIndex >= 0 ? currentIndex + 3 : nil
+    }
+
+    /// 模拟开启后迟到的合成成功（断网前已发出）丢弃并
+    /// 按模拟失败记账，防它把缓存又补回去测不到见底；
+    /// 保留窗口内的成功保留。
+    static func shouldDiscardSimulatedSuccess(
+        simulating: Bool, index: Int, currentIndex: Int) -> Bool {
+        guard simulating,
+              let keep = simulatedKeepThroughIndex(
+                currentIndex: currentIndex) else { return false }
+        return index > keep
+    }
+
+    /// 关模拟（模拟恢复）后迟到的模拟失败不记账：否则
+    /// 失败记账挡住补缓存，恢复链要等探活清账才动。
+    static func shouldIgnoreSimulatedFailure(
+        simulating: Bool, message: String) -> Bool {
+        !simulating && message == simulatedFailureMessage
+    }
 }

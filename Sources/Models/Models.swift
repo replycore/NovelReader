@@ -731,6 +731,10 @@ struct TTSSettings: Codable, Equatable {
     var backgroundPauseAction: BackgroundPauseAction = .none
     /// 离线语音音色 identifier（空=系统中文默认语音）
     var offlineVoiceID: String = ""
+    /// 混音提醒提示音量 %（D-122）：网络降级/恢复提醒
+    /// 语音音量，默认 50 小于正文（正文混音时压至 60%）；
+    /// 提示音为其一半。听书高级滑杆 0...100 可调
+    var promptVolumePercent: Int = 50
 
     func isFavoriteVoice(engine: TTSEngine, configID: String?,
                          voiceName: String) -> Bool {
@@ -820,6 +824,7 @@ struct TTSSettings: Codable, Equatable {
         filterFullWidthSymbols = d.filterFullWidthSymbols
         pageTurnAutoPlay = d.pageTurnAutoPlay
         backgroundPauseAction = d.backgroundPauseAction
+        promptVolumePercent = d.promptVolumePercent
         // dialogueVoice/offlineVoiceID 选择保留（同旁白音色）
     }
 
@@ -882,7 +887,7 @@ struct TTSSettings: Codable, Equatable {
         case exclusiveAudio, enterFullscreenOnPlay, fullscreenAutoPlay
         case fullscreenKeepAwake, nowPlayingStyle, wifiOnlySynthesis
         case filterFullWidthSymbols, pageTurnAutoPlay
-        case backgroundPauseAction, offlineVoiceID
+        case backgroundPauseAction, offlineVoiceID, promptVolumePercent
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -962,6 +967,9 @@ struct TTSSettings: Codable, Equatable {
             ?? d.backgroundPauseAction
         offlineVoiceID = c.decodeTolerant(
             String.self, forKey: .offlineVoiceID) ?? ""
+        promptVolumePercent = min(max(c.decodeTolerant(
+            Int.self, forKey: .promptVolumePercent)
+            ?? d.promptVolumePercent, 0), 100)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -1000,6 +1008,7 @@ struct TTSSettings: Codable, Equatable {
         try c.encode(pageTurnAutoPlay, forKey: .pageTurnAutoPlay)
         try c.encode(backgroundPauseAction, forKey: .backgroundPauseAction)
         try c.encode(offlineVoiceID, forKey: .offlineVoiceID)
+        try c.encode(promptVolumePercent, forKey: .promptVolumePercent)
     }
 }
 
