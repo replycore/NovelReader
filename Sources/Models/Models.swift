@@ -731,6 +731,52 @@ struct TTSSettings: Codable, Equatable {
     var backgroundPauseAction: BackgroundPauseAction = .none
     /// 离线语音音色 identifier（空=系统中文默认语音）
     var offlineVoiceID: String = ""
+    /// 离线语音单独语速/音调/音量（D-125）：在线合成与
+    /// 本地系统语音默认语速不同，共用一份会快慢不一致；
+    /// 离线引擎与网络降级本地句吃这组，恢复在线吃上面
+    /// rate/pitch/volume。旧 JSON 缺字段时继承在线值
+    /// （迁移不跳速），之后各自独立调整
+    var offlineRate: Double = 0    // -50...100 (%)
+    var offlinePitch: Double = 0   // -50...50 (%)
+    var offlineVolume: Double = 0  // -50...100 (%)
+
+    /// 当前是否应吃离线组（离线引擎或网络降级中）
+    func usesOfflineProsody(fallbackOffline: Bool) -> Bool {
+        engine == .offline || fallbackOffline
+    }
+    func effectiveRate(fallbackOffline: Bool) -> Double {
+        usesOfflineProsody(fallbackOffline: fallbackOffline)
+            ? offlineRate : rate
+    }
+    func effectivePitch(fallbackOffline: Bool) -> Double {
+        usesOfflineProsody(fallbackOffline: fallbackOffline)
+            ? offlinePitch : pitch
+    }
+    func effectiveVolume(fallbackOffline: Bool) -> Double {
+        usesOfflineProsody(fallbackOffline: fallbackOffline)
+            ? offlineVolume : volume
+    }
+    mutating func setEffectiveRate(_ value: Double,
+                                   fallbackOffline: Bool) {
+        let v = min(max(value, -50), 100)
+        if usesOfflineProsody(fallbackOffline: fallbackOffline) {
+            offlineRate = v
+        } else { rate = v }
+    }
+    mutating func setEffectivePitch(_ value: Double,
+                                    fallbackOffline: Bool) {
+        let v = min(max(value, -50), 50)
+        if usesOfflineProsody(fallbackOffline: fallbackOffline) {
+            offlinePitch = v
+        } else { pitch = v }
+    }
+    mutating func setEffectiveVolume(_ value: Double,
+                                     fallbackOffline: Bool) {
+        let v = min(max(value, -50), 100)
+        if usesOfflineProsody(fallbackOffline: fallbackOffline) {
+            offlineVolume = v
+        } else { volume = v }
+    }
     /// 混音提醒提示音量 %（D-122）：网络降级/恢复提醒
     /// 语音音量，默认 50 小于正文（正文混音时压至 60%）；
     /// 提示音为其一半。听书高级滑杆 0...100 可调
@@ -803,6 +849,8 @@ struct TTSSettings: Codable, Equatable {
     mutating func resetToDefaultsKeepingVoice() {
         let d = TTSSettings()
         rate = d.rate; pitch = d.pitch; volume = d.volume; pauses = d.pauses
+        offlineRate = d.offlineRate; offlinePitch = d.offlinePitch
+        offlineVolume = d.offlineVolume
         azureStyle = d.azureStyle; azureStyleDegree = d.azureStyleDegree
         backgroundPlayback = d.backgroundPlayback
         sleepMinutes = d.sleepMinutes
@@ -888,6 +936,7 @@ struct TTSSettings: Codable, Equatable {
         case fullscreenKeepAwake, nowPlayingStyle, wifiOnlySynthesis
         case filterFullWidthSymbols, pageTurnAutoPlay
         case backgroundPauseAction, offlineVoiceID, promptVolumePercent
+        case offlineRate, offlinePitch, offlineVolume
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -970,6 +1019,13 @@ struct TTSSettings: Codable, Equatable {
         promptVolumePercent = min(max(c.decodeTolerant(
             Int.self, forKey: .promptVolumePercent)
             ?? d.promptVolumePercent, 0), 100)
+        // D-125 旧 JSON 无离线组：继承在线值迁移不跳速
+        offlineRate = min(max(c.decodeTolerant(
+            Double.self, forKey: .offlineRate) ?? rate, -50), 100)
+        offlinePitch = min(max(c.decodeTolerant(
+            Double.self, forKey: .offlinePitch) ?? pitch, -50), 50)
+        offlineVolume = min(max(c.decodeTolerant(
+            Double.self, forKey: .offlineVolume) ?? volume, -50), 100)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -1009,6 +1065,9 @@ struct TTSSettings: Codable, Equatable {
         try c.encode(backgroundPauseAction, forKey: .backgroundPauseAction)
         try c.encode(offlineVoiceID, forKey: .offlineVoiceID)
         try c.encode(promptVolumePercent, forKey: .promptVolumePercent)
+        try c.encode(offlineRate, forKey: .offlineRate)
+        try c.encode(offlinePitch, forKey: .offlinePitch)
+        try c.encode(offlineVolume, forKey: .offlineVolume)
     }
 }
 

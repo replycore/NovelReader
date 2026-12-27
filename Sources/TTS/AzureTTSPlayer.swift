@@ -434,9 +434,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             case .azure: engineFingerprint = "azure:\(s.region)"
             case .offline:
                 engineFingerprint = "offline:\(s.offlineVoiceID)"
-                    + "|\(Int(s.rate.rounded()))"
-                    + "|\(Int(s.pitch.rounded()))"
-                    + "|\(Int(s.volume.rounded()))"
+                    + "|\(Int(s.offlineRate.rounded()))"
+                    + "|\(Int(s.offlinePitch.rounded()))"
+                    + "|\(Int(s.offlineVolume.rounded()))"
             case .nrs:
                 engineFingerprint = config.map {
                     Self.nrsFingerprint(config: $0, settings: s)
@@ -898,11 +898,13 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         utterance.voice = AVSpeechSynthesisVoice(
             identifier: settings.offlineVoiceID)
             ?? AVSpeechSynthesisVoice(language: "zh-CN")
-        utterance.rate = OfflineVoicePolicy.rate(percent: settings.rate)
+        // D-125 离线组单独配置（降级本地/离线引擎同）
+        utterance.rate = OfflineVoicePolicy.rate(
+            percent: settings.offlineRate)
         utterance.pitchMultiplier = OfflineVoicePolicy.pitch(
-            percent: settings.pitch)
+            percent: settings.offlinePitch)
         utterance.volume = OfflineVoicePolicy.volume(
-            percent: settings.volume)
+            percent: settings.offlineVolume)
         speechSynthesizer.speak(utterance)
     }
 

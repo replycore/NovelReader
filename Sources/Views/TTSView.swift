@@ -76,6 +76,7 @@ struct TTSView: View {
                 managementSection
                 basicSection
                 advancedListeningSection
+                offlineProsodySection
                 dialogueVoiceSection
                 cacheSection
                 if store.ttsSettings.engine == .azure {
@@ -490,6 +491,30 @@ struct TTSView: View {
         }
     }
 
+    /// 离线单独语速/音调/音量（D-125）：在线引擎时也
+    /// 常显，网络降级切本地前可先调好；离线引擎时基本区
+    /// 已有同组滑杆，这里不重复
+    @ViewBuilder
+    private var offlineProsodySection: some View {
+        if store.ttsSettings.engine != .offline {
+            Section("高级 · 离线语音") {
+                offlineSliderRows
+                Text("网络波动降级本地语音时用这组语速/音调/音量，恢复在线后用在线配置；两组互不影响，避免快慢不一致。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var offlineSliderRows: some View {
+        sliderRow("离线语速", value: $store.ttsSettings.offlineRate,
+                  range: -50...100, unit: "%")
+        sliderRow("离线音调", value: $store.ttsSettings.offlinePitch,
+                  range: -50...50, unit: "%")
+        sliderRow("离线音量", value: $store.ttsSettings.offlineVolume,
+                  range: -50...100, unit: "%")
+    }
+
     /// 离线语音驱动（D-79）：系统语音列表（中文优先），
     /// 点选+星标收藏，语速/音调/音量同滑杆
     @ViewBuilder
@@ -532,14 +557,9 @@ struct TTSView: View {
                     display: voice.name))
             }
         }
-        Text("离线语音用系统合成，无需网络与密钥；过滤/停顿/按段跳过照常生效，睡眠淡出对系统合成器不生效。未选音色用系统中文默认语音。")
+        Text("离线语音用系统合成，无需网络与密钥；过滤/停顿/按段跳过照常生效，睡眠淡出对系统合成器不生效。未选音色用系统中文默认语音。语速/音调/音量为离线单独配置，与在线合成互不影响。")
             .font(.caption2).foregroundStyle(.secondary)
-        sliderRow("语速", value: $store.ttsSettings.rate,
-                  range: -50...100, unit: "%")
-        sliderRow("音调", value: $store.ttsSettings.pitch,
-                  range: -50...50, unit: "%")
-        sliderRow("音量", value: $store.ttsSettings.volume,
-                  range: -50...100, unit: "%")
+        offlineSliderRows
         Button {
             previewVoice()
         } label: {

@@ -415,18 +415,26 @@ struct FullscreenListeningView: View {
             case .sleep: sleepContent
             case .rate: rateContent
             case .pitch: sliderContent(
-                value: store.ttsSettings.pitch, range: -50...50,
+                value: store.ttsSettings.effectivePitch(
+                    fallbackOffline: ttsPlayer.isNetworkFallbackOffline),
+                range: -50...50,
                 presets: [(-25, "-25%"), (0, "标准"), (25, "+25%")]) {
-                    store.ttsSettings.pitch =
-                        ListeningControlPolicy.adjustedPitch($0, delta: 0)
+                    store.ttsSettings.setEffectivePitch(
+                        ListeningControlPolicy.adjustedPitch($0, delta: 0),
+                        fallbackOffline:
+                            ttsPlayer.isNetworkFallbackOffline)
                     pushSettings()
                 }
             case .volume: sliderContent(
-                value: store.ttsSettings.volume, range: -50...100,
+                value: store.ttsSettings.effectiveVolume(
+                    fallbackOffline: ttsPlayer.isNetworkFallbackOffline),
+                range: -50...100,
                 presets: [(-25, "-25%"), (0, "标准"),
                           (50, "+50%"), (100, "+100%")]) {
-                    store.ttsSettings.volume =
-                        ListeningControlPolicy.adjustedVolume($0, delta: 0)
+                    store.ttsSettings.setEffectiveVolume(
+                        ListeningControlPolicy.adjustedVolume($0, delta: 0),
+                        fallbackOffline:
+                            ttsPlayer.isNetworkFallbackOffline)
                     pushSettings()
                 }
             }
@@ -464,13 +472,13 @@ struct FullscreenListeningView: View {
             }
             return parts.isEmpty ? "未设定" : parts.joined(separator: " · ")
         case .rate:
-            let rate = Int(store.ttsSettings.rate)
+            let rate = Int(store.ttsSettings.effectiveRate(fallbackOffline: ttsPlayer.isNetworkFallbackOffline))
             return "\(rate > 0 ? "+" : "")\(rate)%"
         case .pitch:
-            let pitch = Int(store.ttsSettings.pitch)
+            let pitch = Int(store.ttsSettings.effectivePitch(fallbackOffline: ttsPlayer.isNetworkFallbackOffline))
             return "\(pitch > 0 ? "+" : "")\(pitch)%"
         case .volume:
-            let volume = Int(store.ttsSettings.volume)
+            let volume = Int(store.ttsSettings.effectiveVolume(fallbackOffline: ttsPlayer.isNetworkFallbackOffline))
             return "\(volume > 0 ? "+" : "")\(volume)%"
         }
     }
@@ -583,7 +591,7 @@ struct FullscreenListeningView: View {
     @ViewBuilder
     private var rateContent: some View {
         sliderContent(
-            value: store.ttsSettings.rate, range: -50...100,
+            value: store.ttsSettings.effectiveRate(fallbackOffline: ttsPlayer.isNetworkFallbackOffline), range: -50...100,
             presets: SpeechRatePreset.all.map { ($0.rate, $0.label) }) {
                 setRate($0)
             }
@@ -622,8 +630,10 @@ struct FullscreenListeningView: View {
     }
 
     private func setRate(_ rate: Double) {
-        store.ttsSettings.rate =
-            ListeningControlPolicy.adjustedRate(rate, delta: 0)
+        // D-125 降级/离线时调离线语速，在线时调在线语速
+        store.ttsSettings.setEffectiveRate(
+            ListeningControlPolicy.adjustedRate(rate, delta: 0),
+            fallbackOffline: ttsPlayer.isNetworkFallbackOffline)
         pushSettings()
     }
 

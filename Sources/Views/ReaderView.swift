@@ -2146,7 +2146,7 @@ struct ReaderView: View {
             HStack(spacing: 10) {
                 Text("语速").font(.caption2)
                 Button("-5%") { adjustRate(-5) }.font(.caption)
-                Text("\(Int(store.ttsSettings.rate))%")
+                Text("\(Int(store.ttsSettings.effectiveRate(fallbackOffline: ttsPlayer.isNetworkFallbackOffline)))%")
                     .font(.caption).monospacedDigit().frame(width: 44)
                 Button("+5%") { adjustRate(5) }.font(.caption)
             }
@@ -2158,7 +2158,9 @@ struct ReaderView: View {
                         .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(
                             SpeechRatePreset.isSelected(
-                                rate: store.ttsSettings.rate,
+                                rate: store.ttsSettings.effectiveRate(
+                                    fallbackOffline:
+                                        ttsPlayer.isNetworkFallbackOffline),
                                 preset: preset.rate)
                                 ? displaySettings.effectiveText
                                     .opacity(0.18) : Color.clear,
@@ -2385,13 +2387,18 @@ struct ReaderView: View {
     }
 
     private func setRate(_ rate: Double) {
-        store.ttsSettings.rate = min(max(rate, -50), 100)
+        store.ttsSettings.setEffectiveRate(
+            rate, fallbackOffline: ttsPlayer.isNetworkFallbackOffline)
         ttsPlayer.updateSettings(store.ttsSettings,
                                  nrsConfig: store.selectedNRSConfig)
     }
 
     private func adjustRate(_ delta: Double) {
-        store.ttsSettings.rate = min(max(store.ttsSettings.rate + delta, -50), 100)
+        let current = store.ttsSettings.effectiveRate(
+            fallbackOffline: ttsPlayer.isNetworkFallbackOffline)
+        store.ttsSettings.setEffectiveRate(
+            current + delta,
+            fallbackOffline: ttsPlayer.isNetworkFallbackOffline)
         ttsPlayer.updateSettings(store.ttsSettings,
                                  nrsConfig: store.selectedNRSConfig)
     }
