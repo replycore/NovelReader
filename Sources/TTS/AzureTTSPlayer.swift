@@ -49,6 +49,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 停播不清（开关状态在听书页可见，防忘记关误判真断网）
     @Published private(set) var simulateNetworkOutage = false
     private var warnedLastCachedIndex: Int?
+    /// 上一句播完时刻/下标（D-123）：在线↔本地衔接
+    /// 总间隔下限判定，跳句/重播/停播清
+    private var lastSentenceEndedAt: Date?
+    private var lastCompletedIndex: Int?
     private var recoveryAnnounced = false
     private var fallbackProbeTask: Task<Void, Never>?
     private var warnWatchTask: Task<Void, Never>?
@@ -375,6 +379,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         isNetworkFallbackOffline = false
         warnedLastCachedIndex = nil
         recoveryAnnounced = false
+        lastSentenceEndedAt = nil
+        lastCompletedIndex = nil
         clearCache()
         sleepTask?.cancel()
         sleepTask = nil
@@ -722,6 +728,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             // 远程命令跳句优先消费（D-40）
             if let jump = pendingJump {
                 pendingJump = nil
+                lastSentenceEndedAt = nil
+                lastCompletedIndex = nil
                 i = jump
                 continue
             }
@@ -733,6 +741,11 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 recoveryAnnounced = false
                 fallbackProbeTask?.cancel(); fallbackProbeTask = nil
                 lastSynthesisRetryable = false
+                // 衔接停顿（D-123）：本地句计划停顿为 0 时
+                // 补到正常句间总间隔，不直撞在线句
+                await waitTransitionGap(nextIndex: i, generation: gen)
+                guard gen == generation else { return }
+                if pendingJump != nil { continue }
             }
             currentSentenceIndex = i
             publishCacheProgress()
@@ -752,6 +765,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 await waitForPlaybackEnd(generation: gen)
                 guard gen == generation else { return }
                 if pendingJump != nil { continue }
+                lastSentenceEndedAt = Date()
+                lastCompletedIndex = i
                 let pauseMs = pauseOverrides[i]
                     ?? pauseAfter(sentence: sentences[i])
                 if pauseMs > 0, i + 1 < sentences.count {
@@ -780,6 +795,12 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                     isPreview: isPreviewPlayback) {
                     isNetworkFallbackOffline = true
                     recoveryAnnounced = false
+                    // 衔接停顿（D-123）：计划停顿+重试耗时
+                    // 不足正常句间时补齐，足则不叠加
+                    await waitTransitionGap(nextIndex: i,
+                                            generation: gen)
+                    guard gen == generation else { return }
+                    if pendingJump != nil { continue }
                     continue
                 }
                 state = .failed("第 \(i + 1) 句合成失败："
@@ -821,6 +842,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             guard gen == generation else { return }
             player = nil
             if pendingJump != nil { continue }
+            lastSentenceEndedAt = Date()
+            lastCompletedIndex = i
             audioCache[i] = nil
             publishCacheProgress()
             // 句间停顿：段落/标题档覆盖优先（D-40 接线），否则按句末标点选档
@@ -881,6 +904,27 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         utterance.volume = OfflineVoicePolicy.volume(
             percent: settings.volume)
         speechSynthesizer.speak(utterance)
+    }
+
+    /// 在线↔本地衔接补停顿（D-123）：仅紧接上一句
+    /// 播完的切换句生效；总间隔下限为正常句间停顿
+    /// settings.pauses.sentence，已等计划停顿/重试耗时
+    /// 计入不叠加。可被跳句打断（50ms 粒度）。
+    private func waitTransitionGap(nextIndex: Int,
+                                   generation gen: Int) async {
+        guard lastCompletedIndex == nextIndex - 1,
+              let endedAt = lastSentenceEndedAt else { return }
+        let elapsedMs = Int(Date().timeIntervalSince(endedAt) * 1000)
+        var remaining = NetworkFallbackPolicy
+            .additionalTransitionWaitMs(
+                normalSentencePauseMs: settings.pauses.sentence,
+                elapsedSincePreviousEndMs: elapsedMs)
+        while remaining > 0, pendingJump == nil, gen == generation {
+            let step = min(50, remaining)
+            try? await Task.sleep(
+                nanoseconds: UInt64(step) * 1_000_000)
+            remaining -= step
+        }
     }
 
     private func pauseAfter(sentence: String) -> Int {

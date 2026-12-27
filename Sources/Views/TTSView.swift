@@ -1193,21 +1193,6 @@ struct TTSView: View {
             }
             Text("网络降级/恢复混音提醒的提示语音音量，默认 50% 小于正文。")
                 .font(.caption2).foregroundStyle(.secondary)
-            Toggle("模拟断网（开发者测试）", isOn: Binding(
-                get: { ttsPlayer.simulateNetworkOutage },
-                set: { ttsPlayer.setSimulateNetworkOutage($0) }))
-            Text("测网络波动降级用：朗读中打开，后续合成强制"
-                 + "网络失败、缓存只留当前起 4 句，走最后一句"
-                 + "缓存混音提醒→本地语音接读；关掉即模拟恢复，"
-                 + "缓存补满提前缓存字数后下一句恢复在线。"
-                 + "不持久化，重启自动关；测完记得关。")
-                .font(.caption2).foregroundStyle(.secondary)
-            if ttsPlayer.simulateNetworkOutage {
-                Text(ttsPlayer.isNetworkFallbackOffline
-                     ? "模拟断网中 · 已降级本地语音，关开关模拟恢复"
-                     : "模拟断网中 · 缓存播完将降级本地语音")
-                    .font(.caption2).foregroundStyle(.orange)
-            }
             HStack {
                 Text("缓存占用 \(audioCacheStats.count) 个文件 · "
                      + ByteCountFormatter.string(

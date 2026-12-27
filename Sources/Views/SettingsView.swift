@@ -18,6 +18,13 @@ struct SettingsView: View {
     @State private var pendingBackupSummary = ""
     @State private var backupError: String?
     @State private var backupDoneMessage: String?
+    // 开发者模式（D-124）：版本号连点五次进入，
+    // 开启后常显入口
+    @AppStorage("developerModeEnabled")
+    private var developerModeEnabled = false
+    @State private var versionTapCount = 0
+    @State private var lastVersionTapAt: Date?
+    @State private var showDeveloperMode = false
 
     private static let importableFormats = [
         "TXT", "EPUB", "FB2", "HTML", "PDF", "CBZ", "MOBI", "AZW", "AZW3",
@@ -209,7 +216,33 @@ struct SettingsView: View {
                 LabeledContent("最近阅读",
                                value: "\(recent.title) · \(lastReadAt.formatted(date: .abbreviated, time: .shortened))")
             }
-            LabeledContent("版本", value: versionText)
+            Button {
+                let result = DeveloperModePolicy.registerTap(
+                    count: versionTapCount,
+                    lastTapAt: lastVersionTapAt, now: Date())
+                versionTapCount = result.count
+                lastVersionTapAt = Date()
+                if result.unlocked {
+                    developerModeEnabled = true
+                    showDeveloperMode = true
+                }
+            } label: {
+                LabeledContent("版本", value: versionText)
+            }
+            .foregroundStyle(.primary)
+            if developerModeEnabled {
+                Button {
+                    showDeveloperMode = true
+                } label: {
+                    HStack {
+                        Label("开发者模式", systemImage: "hammer")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption).foregroundStyle(.tertiary)
+                    }
+                }
+                .foregroundStyle(.primary)
+            }
             Text("书与设置只存本机沙盒；Azure 密钥只存 Keychain。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
@@ -227,6 +260,10 @@ struct SettingsView: View {
                 }
                 .sheet(isPresented: $showTTS) {
                     TTSView(chapter: nil, onPlayChapter: nil).appAppearance()
+                }
+                .sheet(isPresented: $showDeveloperMode) {
+                    NavigationStack { DeveloperModeView() }
+                        .appAppearance()
                 }
                 .sheet(isPresented: $showWiFi) {
                 WiFiTransferView(server: store.wifiServer)

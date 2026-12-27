@@ -48,6 +48,18 @@ enum NetworkFallbackPolicy {
         index + 1
     }
 
+    /// 衔接句间总间隔下限（D-123）：韵律合并单元边界
+    /// 计划停顿常为 0（靠同一引擎音频内自然停顿），
+    /// 在线↔本地切换时新引擎没有上一引擎的尾音停顿，
+    /// 直撞下一句。切换处总间隔（上一句播完到下一句
+    /// 开播）至少正常句间停顿；计划停顿（段落/标题档）
+    /// 或合成重试已耗时间超过下限则不额外等，不叠加。
+    static func additionalTransitionWaitMs(
+        normalSentencePauseMs: Int, elapsedSincePreviousEndMs: Int)
+        -> Int {
+        max(0, normalSentencePauseMs - elapsedSincePreviousEndMs)
+    }
+
     // MARK: - 开发者模拟断网（D-122，测试包手动触发降级链）
 
     /// 模拟失败文案：与真实网络失败同走可重试口径，
