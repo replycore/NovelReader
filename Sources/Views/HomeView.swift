@@ -365,12 +365,16 @@ struct HomeView: View {
                 }
                 // 首页听书悬浮球（D-82）：朗读进行中回首页
                 // 也显示，不只书内；停止/试听不显示
+                // 全局最上层（D-127）：盖导入进度/批量栏等
+                // 首页浮层之上，与书内同层级口径
                 .overlay {
                     if HomeListeningBallPolicy.visible(
                         isActive: ttsPlayer.isActive,
                         isPreview: ttsPlayer.isPreviewPlayback,
                         bookID: ttsPlayer.currentBookID) {
                         homeListeningBall
+                            .zIndex(ReaderLayoutPolicy
+                                .floatingBallZIndex)
                     }
                 }
                 .onChange(of: ttsPlayer.isActive) { _, active in

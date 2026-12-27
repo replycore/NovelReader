@@ -186,6 +186,16 @@ enum FooterProgressDedup {
 /// 必须按屏高封顶（可滚动），底距再按有效高度收；
 /// 旋转后旧偏移可能把球带出屏外，尺寸变化时重新夹取。
 enum ReaderLayoutPolicy {
+    /// 页内层级（D-127）：悬浮球全局最上层，盖菜单栏/
+    /// 亮度遮罩/Aa 布局面板/选字工具条之上不被遮，
+    /// 书内与首页同口径。系统 sheet/fullScreenCover
+    /// 是模态层，不在页内 zIndex 体系内。
+    static let menuBarsZIndex: Double = 2
+    static let brightnessZIndex: Double = 3
+    static let aaPanelZIndex: Double = 4
+    static let selectionToolbarZIndex: Double = 7
+    static let floatingBallZIndex: Double = 100
+
     static let ballDiameter: CGFloat = 56
     /// 面板自然高估算（竖屏封顶值）
     static let ballPanelHeight: CGFloat = 340

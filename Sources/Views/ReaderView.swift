@@ -313,8 +313,9 @@ struct ReaderView: View {
                 pageLayer
                     .id(pageIdentity)
                     .transition(pageTransition)
-                    // 固定层级（D-37）：正文 0、动画中新页 1、
-                    // 页眉页脚与菜单栏 2、亮度遮罩 3、Aa 面板 4
+                    // 固定层级（D-37/D-127）：正文 0、动画中新页 1、
+                    // 页眉页脚与菜单栏 2、亮度遮罩 3、Aa 面板 4、
+                    // 选字工具条 7、悬浮球 100 全局最上层
                     .zIndex(Double(pageToken))
                     // 不用 drawingGroup 栅格化（D-76 真机定案）：
                     // drawingGroup/ImageRenderer 画不了 UIKit 承载
@@ -381,7 +382,7 @@ struct ReaderView: View {
                 Spacer()
                 bottomBar
             }
-            .zIndex(2)
+            .zIndex(ReaderLayoutPolicy.menuBarsZIndex)
             .transition(.opacity)
         }
     }
@@ -394,7 +395,7 @@ struct ReaderView: View {
             // 面板外正文变暗当场可见（D-38）
             Color.black.opacity((1 - settings.brightness) * 0.75)
                 .ignoresSafeArea().allowsHitTesting(false)
-                .zIndex(3)
+                .zIndex(ReaderLayoutPolicy.brightnessZIndex)
         }
     }
 
@@ -413,7 +414,7 @@ struct ReaderView: View {
                     .onTapGesture { closeAaPanel() }
                 aaPanel
             }
-            .zIndex(4)
+            .zIndex(ReaderLayoutPolicy.aaPanelZIndex)
             .transition(.move(edge: .bottom))
         }
     }
@@ -437,7 +438,7 @@ struct ReaderView: View {
                     .position(center)
             }
             .ignoresSafeArea()
-            .zIndex(7)
+            .zIndex(ReaderLayoutPolicy.selectionToolbarZIndex)
         }
     }
 
@@ -541,10 +542,11 @@ struct ReaderView: View {
     private var floatingBallLayer: some View {
         // 朗读悬浮球（D-61）：朗读过后常显，手动关闭本次
         // 阅读不再显示，下次朗读再出现
-        // Aa 面板打开时悬浮球让位（D-67）：球 z6 在面板
-        // z4 之上会盖住面板右下控件并截点击
-        if ballVisible, !showAa {
-            ttsFloatingBall.zIndex(6)
+        // 全局最上层（D-127，撤 D-67 Aa 打开时让位隐藏）：
+        // Aa/菜单/选字工具条打开时球仍在最上层不被遮
+        if ballVisible {
+            ttsFloatingBall.zIndex(
+                ReaderLayoutPolicy.floatingBallZIndex)
         }
     }
 
