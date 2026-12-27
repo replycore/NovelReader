@@ -910,7 +910,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
 
     /// 在线↔本地衔接补停顿（D-123）：仅紧接上一句
     /// 播完的切换句生效；总间隔下限为正常句间停顿
-    /// settings.pauses.sentence，已等计划停顿/重试耗时
+    /// settings.effectiveTransitionPauseMs（默认跟随
+    /// 句间停顿，D-128 可单独配置），已等计划停顿/重试耗时
     /// 计入不叠加。可被跳句打断（50ms 粒度）。
     private func waitTransitionGap(nextIndex: Int,
                                    generation gen: Int) async {
@@ -919,7 +920,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         let elapsedMs = Int(Date().timeIntervalSince(endedAt) * 1000)
         var remaining = NetworkFallbackPolicy
             .additionalTransitionWaitMs(
-                normalSentencePauseMs: settings.pauses.sentence,
+                normalSentencePauseMs: settings.effectiveTransitionPauseMs,
                 elapsedSincePreviousEndMs: elapsedMs)
         while remaining > 0, pendingJump == nil, gen == generation {
             let step = min(50, remaining)

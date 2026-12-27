@@ -1214,6 +1214,26 @@ struct TTSView: View {
             Text("网络降级/恢复混音提醒的提示语音音量，默认 50% 小于正文。")
                 .font(.caption2).foregroundStyle(.secondary)
             HStack {
+                Text("衔接停顿").frame(width: 52, alignment: .leading)
+                Slider(value: Binding(
+                    get: { Double(store.ttsSettings
+                        .effectiveTransitionPauseMs) },
+                    set: { store.ttsSettings.transitionPauseMs
+                        = Int($0) }),
+                    in: 0...2000, step: 50)
+                Stepper("", value: Binding(
+                    get: { store.ttsSettings
+                        .effectiveTransitionPauseMs },
+                    set: { store.ttsSettings.transitionPauseMs = $0 }),
+                    in: 0...2000, step: 50)
+                    .labelsHidden()
+                Text("\(store.ttsSettings.effectiveTransitionPauseMs)ms")
+                    .font(.caption).monospacedDigit()
+                    .frame(width: 52, alignment: .trailing)
+            }
+            Text("在线与本地语音切换时的句间停顿，默认跟随正常句间停顿（\(store.ttsSettings.pauses.sentence)ms），调过后独立固定；0 不补停顿。")
+                .font(.caption2).foregroundStyle(.secondary)
+            HStack {
                 Text("缓存占用 \(audioCacheStats.count) 个文件 · "
                      + ByteCountFormatter.string(
                         fromByteCount: audioCacheStats.bytes, countStyle: .file))

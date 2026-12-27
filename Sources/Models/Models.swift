@@ -781,6 +781,13 @@ struct TTSSettings: Codable, Equatable {
     /// 语音音量，默认 50 小于正文（正文混音时压至 60%）；
     /// 提示音为其一半。听书高级滑杆 0...100 可调
     var promptVolumePercent: Int = 50
+    /// 在线↔本地衔接停顿 ms（D-128）：nil=跟随正常
+    /// 句间停顿 pauses.sentence（默认）；滑杆调过后
+    /// 独立固定值，0=不补停顿。范围 0...2000
+    var transitionPauseMs: Int? = nil
+    var effectiveTransitionPauseMs: Int {
+        min(max(transitionPauseMs ?? pauses.sentence, 0), 2000)
+    }
 
     func isFavoriteVoice(engine: TTSEngine, configID: String?,
                          voiceName: String) -> Bool {
@@ -873,6 +880,7 @@ struct TTSSettings: Codable, Equatable {
         pageTurnAutoPlay = d.pageTurnAutoPlay
         backgroundPauseAction = d.backgroundPauseAction
         promptVolumePercent = d.promptVolumePercent
+        transitionPauseMs = d.transitionPauseMs
         // dialogueVoice/offlineVoiceID 选择保留（同旁白音色）
     }
 
@@ -937,6 +945,7 @@ struct TTSSettings: Codable, Equatable {
         case filterFullWidthSymbols, pageTurnAutoPlay
         case backgroundPauseAction, offlineVoiceID, promptVolumePercent
         case offlineRate, offlinePitch, offlineVolume
+        case transitionPauseMs
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1026,6 +1035,10 @@ struct TTSSettings: Codable, Equatable {
             Double.self, forKey: .offlinePitch) ?? pitch, -50), 50)
         offlineVolume = min(max(c.decodeTolerant(
             Double.self, forKey: .offlineVolume) ?? volume, -50), 100)
+        // D-128 旧 JSON 无字段=nil 跟随句间；有值夹范围
+        transitionPauseMs = c.decodeTolerant(
+            Int.self, forKey: .transitionPauseMs)
+            .map { min(max($0, 0), 2000) }
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -1068,6 +1081,7 @@ struct TTSSettings: Codable, Equatable {
         try c.encode(offlineRate, forKey: .offlineRate)
         try c.encode(offlinePitch, forKey: .offlinePitch)
         try c.encode(offlineVolume, forKey: .offlineVolume)
+        try c.encodeIfPresent(transitionPauseMs, forKey: .transitionPauseMs)
     }
 }
 
