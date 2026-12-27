@@ -3036,3 +3036,18 @@ rate/pitch/volume 分开；speakOffline（离线引擎与
 真机清单：在线调语速不影响离线组；模拟断网降级
 本地句按离线语速读、恢复在线按在线语速；离线
 引擎模式语速独立；旧设置升级首读速度不变。
+
+## D-126 全局动画 120Hz（2026-12-27）
+
+srv：全局动画 120Hz。主 App Info.plist（project.yml
+生成）加 CADisableMinimumFrameDurationOnPhone=true，
+解除 iPhone 上 Core Animation/SwiftUI 动画默认
+60Hz 上限，ProMotion 机型（srv iPhone 17 Pro Max）
+滚动/卷页/面板动画可跑满 120Hz；非 ProMotion 机型
+无影响。代码内无 preferredFramesPerSecond 等 60
+上限设置（全仓扫无 CADisplayLink 限帧）。小组件
+扩展动画由系统托管，不加此键。Wave85 +1 单测
+（Bundle.main 声明断言），总计约 503。
+真机清单：滚动书架/阅读页、卷页翻页、底栏菜单
+展开动画流畅度（120Hz 机型）；无动画异常/耗电
+异常感知。

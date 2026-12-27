@@ -85,6 +85,10 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UIBackgroundModes:
           - audio
+        # 全局动画 120Hz（D-126）：解除 iPhone 上
+        # Core Animation/SwiftUI 动画 60Hz 上限，
+        # ProMotion 机型可跑满 120Hz
+        CADisableMinimumFrameDurationOnPhone: true
         # 灵动岛/锁屏听书（D-111）
         NSSupportsLiveActivities: true
         CFBundleURLTypes:
