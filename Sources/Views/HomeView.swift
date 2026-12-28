@@ -24,16 +24,15 @@ struct HomeView: View {
 
     // 深色配色（D-41）：底/卡片/chip 按外观双色，文字走语义色，
     // 杜绝 D-33 前的浅底白字
+    // 配色抽到 HomeStyle 与设置页共用（D-133），数值不变
     private var pageBackground: Color {
-        colorScheme == .dark ? Color(red: 0.07, green: 0.08, blue: 0.07)
-                             : Color(red: 0.97, green: 0.95, blue: 0.91)
+        HomeStyle.pageBackground(dark: colorScheme == .dark)
     }
     private var cardBackground: Color {
-        colorScheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.75)
+        HomeStyle.cardBackground(dark: colorScheme == .dark)
     }
     private var accent: Color {
-        colorScheme == .dark ? Color(red: 0.35, green: 0.75, blue: 0.60)
-                             : Color(red: 0.13, green: 0.42, blue: 0.33)
+        HomeStyle.accent(dark: colorScheme == .dark)
     }
     @State private var searchText = ""
     // D-89 首页跨书全文搜索：搜全部书籍正文按书分组
