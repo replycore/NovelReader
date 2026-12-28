@@ -246,7 +246,7 @@ enum BackupLogic {
         return "备份于 \(date)：\(manifest.books.count) 本书"
             + "（覆盖本机同书 \(plan.overwrite.count) 本、新增 \(plan.added.count) 本）、"
             + "书签 \(manifest.bookmarks.count) 条、笔记/收藏 \(manifest.notes.count) 条。"
-            + "同书以备份为准（进度/书签/笔记覆盖），本机其它书保留；"
+            + "同书以备份为准（进度/书签/笔记/章节人工修正覆盖），本机其它书保留；"
             + "书架分组与每日阅读记录以备份为准整体恢复"
             + "（本机独有书的分组归属可能回未分组）；"
             + "阅读与听书设置恢复为备份值。备份不含 Azure 密钥与"

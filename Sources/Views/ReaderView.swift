@@ -44,6 +44,20 @@ struct ReaderView: View {
     @State private var downloadMessage: String?
     @State private var pendingDeleteDownloadChapter: Int?
     @State private var isPreparingDownloads = false
+    /// 章节目录人工修正（D-132）：修正状态、改名/拆分/
+    /// 合并/恢复目标、撤销快照（操作前修正，nil 快照
+    /// 也是有效撤销目标，另用 hasUndoOverride 区分）
+    @State private var overrideState = ChapterOverrideState.none
+    @State private var renameTarget: Int?
+    @State private var renameDraft = ""
+    @State private var splitTarget: Int?
+    @State private var splitParagraph: Int?
+    @State private var splitTitleDraft = ""
+    @State private var mergeTarget: Int?
+    @State private var showRestoreOverride = false
+    @State private var chapterEditError: String?
+    @State private var undoOverrideSnapshot: ChapterOverride?
+    @State private var hasUndoOverride = false
     /// 全屏听书（D-79）
     @State private var showFullscreenListening = false
     /// 翻页自动播放抑制：朗读跟随/自动续章引起的
@@ -1024,6 +1038,14 @@ struct ReaderView: View {
 
     /// 章节就绪后（首次后台加载或重进页面）：统计/续播/预加载
     private func afterChaptersLoaded() {
+            // 章节修正状态与章数对账（D-132）：修正失效
+            // 回自动分章时总章数跟随实际，不留旧总数
+            if let state = store.cachedChapterOverrideState(
+                bookID: book.id) {
+                overrideState = state
+            }
+            store.reconcileChapterCount(
+                bookID: book.id, count: chapters.count)
             refreshCurlPages()
             updateCharacterStats()
             // 听书历史一键续播（D-52）：跳到记录章、从记录句开始
@@ -2958,6 +2980,272 @@ struct ReaderView: View {
         } message: {
             Text("删除后该章音频释放占用，离线听需重新合成；与其它已下载章共用的句子音频保留。")
         }
+        // 章节修正（D-132）：改名/合并/恢复确认/错误/拆分选段
+        .alert("改章节名", isPresented: Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } })) {
+            TextField("章节名", text: $renameDraft)
+            Button("保存") {
+                if let index = renameTarget {
+                    performChapterEdit(.rename(
+                        index: index, title: renameDraft))
+                }
+                renameTarget = nil
+            }
+            Button("取消", role: .cancel) { renameTarget = nil }
+        } message: {
+            Text("只改目录显示名，正文与原始分章不动，可恢复自动分章找回原名。")
+        }
+        .alert("与下一章合并？", isPresented: Binding(
+            get: { mergeTarget != nil },
+            set: { if !$0 { mergeTarget = nil } })) {
+            Button("合并") {
+                if let index = mergeTarget {
+                    performChapterEdit(
+                        .mergeWithNext(index: index))
+                }
+                mergeTarget = nil
+            }
+            Button("取消", role: .cancel) { mergeTarget = nil }
+        } message: {
+            Text(mergeConfirmMessage)
+        }
+        .alert("恢复自动分章？", isPresented: $showRestoreOverride) {
+            Button("恢复", role: .destructive) {
+                performChapterEdit(.restoreOriginal)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除全部人工修正（改名/拆分/合并），回到导入时的自动分章。阅读进度、书签、笔记按段落跟随；被修正波及章的已下载记录删除、需重下，听书历史句位置回章首。恢复后仍可撤销本次恢复。")
+        }
+        .alert("章节修正", isPresented: Binding(
+            get: { chapterEditError != nil },
+            set: { if !$0 { chapterEditError = nil } })) {
+            Button("好", role: .cancel) {
+                chapterEditError = nil
+            }
+        } message: {
+            Text(chapterEditError ?? "")
+        }
+        .sheet(isPresented: Binding(
+            get: { splitTarget != nil },
+            set: { if !$0 { splitTarget = nil } })) {
+            splitChapterSheet
+        }
+    }
+
+    private var mergeConfirmMessage: String {
+        guard let index = mergeTarget,
+              chapters.indices.contains(index),
+              chapters.indices.contains(index + 1)
+        else { return "" }
+        return "「\(chapters[index + 1].title)」并入「\(chapters[index].title)」：正文全保留，下一章标题从目录消失（可撤销/恢复找回）。"
+            + "阅读进度、书签、笔记按段落跟随；这两章的已下载记录删除、需重下；听书历史若在这两章，句位置回合并章开头。正在朗读会停止。"
+    }
+
+    // MARK: - 章节目录人工修正（D-132）
+
+    private var tocChapterEditBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Label("章节修正", systemImage: "list.bullet.indent")
+                    .font(.subheadline.bold())
+                Spacer()
+                if hasUndoOverride {
+                    Button("撤销上次修正") {
+                        performChapterEdit(
+                            .replace(undoOverrideSnapshot))
+                    }
+                    .font(.caption)
+                }
+                if overrideState.hasFile {
+                    Button("恢复自动分章") {
+                        showRestoreOverride = true
+                    }
+                    .font(.caption)
+                }
+            }
+            Text(chapterEditBarSummary)
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var chapterEditBarSummary: String {
+        if overrideState.isInvalid {
+            return "已有修正与当前原书对不上，已按自动分章显示；点「恢复自动分章」删除失效修正，或重新修正覆盖它。"
+        }
+        if overrideState.hasOverride {
+            return "已人工修正（原始分章保留，可撤销或恢复自动分章）；点每章右侧 ⋯ 继续改名/拆分/合并。修正随备份一起导出。"
+        }
+        return "自动分章不对时，点每章右侧 ⋯ 改名、拆分或与下一章合并；修正重启保留、随备份导出，可恢复自动分章。"
+    }
+
+    @ViewBuilder
+    private var splitChapterSheet: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if let index = splitTarget,
+                   chapters.indices.contains(index) {
+                    let chapter = chapters[index]
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("在所选段落之前拆出新章，前半保留「\(chapter.title)」。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("新章名（空为「\(chapter.title)（续）」）",
+                                  text: $splitTitleDraft)
+                            .textFieldStyle(.roundedBorder)
+                        Text("阅读进度、书签、笔记按段落跟随；本章已下载记录删除、需重下；听书历史若在本章，句位置回所在半章开头。正在朗读会停止。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        if hasActiveDownloads {
+                            Text("本书有章节正在下载/排队，先在目录取消下载再拆分。")
+                                .font(.caption2)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                    .padding(16)
+                    List {
+                        ForEach(Array(chapter.paragraphs
+                            .enumerated()), id: \.offset) { para, text in
+                            Button {
+                                splitParagraph = para
+                            } label: {
+                                HStack(alignment: .top, spacing: 8) {
+                                    Text("\(para + 1)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 36,
+                                               alignment: .trailing)
+                                    Text(display(text))
+                                        .font(.subheadline)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(3)
+                                        .frame(maxWidth: .infinity,
+                                               alignment: .leading)
+                                    if splitParagraph == para {
+                                        Image(systemName:
+                                            "scissors")
+                                            .foregroundStyle(
+                                                Color.accentColor)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(para == 0)
+                            .opacity(para == 0 ? 0.45 : 1)
+                            .listRowBackground(
+                                splitParagraph == para
+                                    ? Color.accentColor
+                                        .opacity(0.12)
+                                    : Color.clear)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("拆分章节")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { splitTarget = nil }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("拆分") {
+                        if let index = splitTarget,
+                           let para = splitParagraph {
+                            performChapterEdit(.split(
+                                index: index,
+                                atParagraph: para,
+                                newTitle: splitTitleDraft))
+                        }
+                        splitTarget = nil
+                    }
+                    .disabled(splitParagraph == nil
+                              || splitParagraph == 0
+                              || hasActiveDownloads)
+                }
+            }
+        }
+        .readerMenuSheet(menuPalette)
+        .presentationDetents([.medium, .large])
+    }
+
+    private var hasActiveDownloads: Bool {
+        downloads.records.values.contains {
+            $0.bookID == book.id
+                && ($0.state == .queued
+                    || $0.state == .downloading)
+        }
+    }
+
+    /// 执行目录修正并把阅读页切到修正后形态：当前
+    /// 位置按段跟随，预加载/搜索/卷页缓存作废重建；
+    /// 结构修正先停本页朗读（旧句坐标不再成立）。
+    private func performChapterEdit(
+        _ operation: ChapterEditOperation) {
+        if operation.isStructural {
+            if hasActiveDownloads {
+                chapterEditError = LibraryStore
+                    .ChapterEditError.downloadsActive
+                    .errorDescription
+                return
+            }
+            // 本书朗读中（含首页起播、续章闭包持旧章节
+            // 坐标）先停，防播完按旧下标续章/记历史
+            if listeningChapterIndex != nil
+                || (ttsPlayer.isActive
+                    && ttsPlayer.currentBookID == book.id) {
+                stopPlayback()
+            }
+            pendingResumeSentence = nil
+        }
+        do {
+            let outcome = try store.applyChapterEdit(
+                bookID: book.id, operation: operation,
+                currentChapter: chapterIndex,
+                currentParagraph: effectiveAnchor,
+                currentChunk: curlAnchorChunk)
+            undoOverrideSnapshot = outcome.previousOverride
+            hasUndoOverride = true
+            overrideState = outcome.state
+            chapters = outcome.chapters
+            searchHits = []
+            searchHighlightTerms = []
+            for task in preloadTasks.values { task.cancel() }
+            preloadTasks = [:]
+            preloadInFlight = []
+            preloadTokens = [:]
+            preloadedPlans = [:]
+            curlChapterCache = [:]
+            curlPages = []
+            visibleParagraphs = []
+            selectionToolbar = nil
+            pendingAnchor = outcome.paragraphIndex
+            pendingCurlPara = outcome.paragraphIndex
+            pendingCurlChunk = outcome.paragraphChunk
+            if outcome.chapterIndex != chapterIndex {
+                // chapterIndex 变更消费 pending 锚点并
+                // 落盘位置（onChange 统一处理）
+                chapterIndex = outcome.chapterIndex
+            } else {
+                anchorParagraph = outcome.paragraphIndex
+                curlAnchorPara = outcome.paragraphIndex
+                curlAnchorChunk = outcome.paragraphChunk
+                pendingAnchor = nil
+                pendingCurlPara = nil
+                pendingCurlChunk = nil
+                saveReadingPosition()
+            }
+            sliderValue = chapters.count > 1
+                ? Double(outcome.chapterIndex)
+                    / Double(chapters.count - 1) : 0
+            refreshCurlPages()
+            updateCharacterStats()
+        } catch {
+            chapterEditError = error.localizedDescription
+        }
     }
 
     // MARK: - 整章预下载（D-131）
@@ -3084,6 +3372,7 @@ struct ReaderView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            chapterEditMenu(item)
             downloadRowButton(item: item, status: status)
         }
         .swipeActions(edge: .trailing) {
@@ -3121,6 +3410,49 @@ struct ReaderView: View {
                 }
             }
         }
+    }
+
+    /// 每章修正入口（D-132）：改名 / 拆分 / 与下一章
+    /// 合并。图片章页面图无法拆分拼接、末章无下一章，
+    /// 对应项禁用并在标题里说明，不静默消失。
+    @ViewBuilder
+    private func chapterEditMenu(_ item: Chapter) -> some View {
+        let isImage = !item.imageNames.isEmpty
+        let nextIsImage = chapters.indices
+            .contains(item.index + 1)
+            && !chapters[item.index + 1].imageNames.isEmpty
+        Menu {
+            Button {
+                renameDraft = item.title
+                renameTarget = item.index
+            } label: {
+                Label("改章节名", systemImage: "pencil")
+            }
+            Button {
+                splitParagraph = nil
+                splitTitleDraft = ""
+                splitTarget = item.index
+            } label: {
+                Label(isImage ? "拆分章节（图片章不支持）"
+                              : "拆分章节",
+                      systemImage: "scissors")
+            }
+            .disabled(isImage || item.paragraphs.count < 2)
+            Button {
+                mergeTarget = item.index
+            } label: {
+                Label(isImage || nextIsImage
+                        ? "与下一章合并（图片章不支持）"
+                        : "与下一章合并",
+                      systemImage: "arrow.triangle.merge")
+            }
+            .disabled(isImage || nextIsImage
+                      || item.index >= chapters.count - 1)
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityLabel("章节修正")
     }
 
     private func downloadStatusColor(
@@ -3255,6 +3587,7 @@ struct ReaderView: View {
     private var tocTabContent: some View {
         if tocTab == 0 {
             VStack(spacing: 0) {
+                tocChapterEditBar
                 tocDownloadBar
                 List(chapters) { item in
                     tocChapterRow(item)

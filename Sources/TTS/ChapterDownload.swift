@@ -464,6 +464,51 @@ final class ChapterDownloadManager: ObservableObject {
         for id in Array(records.keys) { delete(id: id) }
     }
 
+    /// 章节修正后重映射本书下载记录（D-132）：
+    /// mapping 旧下标→新下标（内容未变章，章名一并
+    /// 更新）；映射 nil 的章内容已被拆/并，删记录
+    /// 释放钉住与独占音频（共用键保留），重下才算
+    /// 已下载。结构修正前 Store 已拦截排队/下载中，
+    /// 这里不会动正在跑的任务；改名时任务下标不变、
+    /// 只更新记录章名，任务收尾不覆盖章名。
+    func remapChapters(bookID: UUID,
+                       mapping: [Int: Int?],
+                       titles: [Int: String]) {
+        let mine = records.values.filter { $0.bookID == bookID }
+        guard !mine.isEmpty else { return }
+        var kept: [ChapterDownloadRecord] = []
+        var removed: [ChapterDownloadRecord] = []
+        for record in mine {
+            if let target = mapping[record.chapterIndex],
+               let newIndex = target {
+                var moved = record
+                moved.chapterIndex = newIndex
+                if let title = titles[newIndex] {
+                    moved.chapterTitle = title
+                }
+                moved.updatedAt = Date()
+                kept.append(moved)
+            } else {
+                removed.append(record)
+            }
+        }
+        for record in mine { records[record.id] = nil }
+        for record in kept { records[record.id] = record }
+        // 被删记录已不在 records 里：独占判定只对
+        // 保留记录，与保留章共用的键不删；被删章
+        // 之间共用的键随删除一并释放
+        for record in removed {
+            let others = Array(records.values)
+            let exclusive = ChapterDownloadPolicy.exclusiveKeys(
+                of: record, others: others)
+            TTSAudioCache.unpin(keys: exclusive)
+            for key in exclusive { TTSAudioCache.remove(key: key) }
+            deletingIDs.remove(record.id)
+        }
+        persist()
+        refreshBytes()
+    }
+
     /// 删书连带删该书全部下载（LibraryStore 调用）
     func deleteBooks(ids: Set<UUID>) {
         for record in records.values

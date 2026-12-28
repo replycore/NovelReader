@@ -76,6 +76,16 @@ final class LibraryStore: ObservableObject {
     private var historySaveTask: Task<Void, Never>?
     /// 启动时数据文件损坏隔离提示（审计 H3），首页弹窗一次
     @Published var loadWarning: String?
+    /// 章节修正状态缓存（D-132）：章节加载时顺带判定
+    /// 有效/失效，目录页据此显恢复入口，不重复解码
+    /// 原始章。删书/备份恢复时清。
+    private var chapterOverrideStates:
+        [UUID: ChapterOverrideState] = [:]
+
+    func cachedChapterOverrideState(
+        bookID: UUID) -> ChapterOverrideState? {
+        chapterOverrideStates[bookID]
+    }
 
     /// 当前选中的 .nrs 配置（engine=.nrs 时）；选中 ID 失效返回 nil
     var selectedNRSConfig: NRSConfig? {
@@ -536,6 +546,7 @@ final class LibraryStore: ObservableObject {
         // 整章预下载连带删除（D-131）：释放钉住音频，
         // 不留无书孤儿记录占盘
         ChapterDownloadManager.shared.deleteBooks(ids: ids)
+        for id in ids { chapterOverrideStates[id] = nil }
         for book in targets {
             settingsResolver.perBook.removeValue(
                 forKey: book.id.uuidString)
@@ -609,16 +620,20 @@ final class LibraryStore: ObservableObject {
 
     /// 后台加载章节（第十四波 D-53）：大书 chapters.json
     /// 解码/重解析不占主线程，阅读页先出「正在打开」。
+    /// 返回已套章节修正（D-132）的章节，修正状态入缓存。
     func chaptersAsync(for book: Book) async -> [Chapter] {
         let dir = bookDir(book)
-        return await Task.detached(priority: .userInitiated) {
-            Self.loadChapters(book: book, bookDir: dir)
+        let loaded = await Task.detached(priority: .userInitiated) {
+            Self.loadChaptersWithState(book: book, bookDir: dir)
         }.value
+        chapterOverrideStates[book.id] = loaded.state
+        return loaded.chapters
     }
 
-    nonisolated static func loadChapters(book: Book,
-                                         bookDir: URL) -> [Chapter] {
-        let fm = FileManager.default
+    /// 原始解析章节（自动分章）：chapters.json 缓存，
+    /// 丢失时从原文件重解析回填。修正层不改它。
+    nonisolated static func loadBaseChapters(
+        book: Book, bookDir: URL) -> [Chapter] {
         let cache = bookDir.appendingPathComponent("chapters.json")
         if let data = try? Data(contentsOf: cache),
            let chapters = try? JSONDecoder().decode(
@@ -635,28 +650,337 @@ final class LibraryStore: ObservableObject {
             }
             return parsed.chapters
         }
-        _ = fm
         return []
     }
 
+    /// 读修正文件并校验：无文件 / 有效 / 已失效
+    /// （与原始章对不上，含文件损坏）三态。
+    nonisolated static func chapterOverrideState(
+        bookDir: URL, base: [Chapter]) -> ChapterOverrideState {
+        let file = bookDir.appendingPathComponent(
+            ChapterOverride.fileName)
+        guard FileManager.default.fileExists(
+            atPath: file.path) else { return .none }
+        guard let data = try? Data(contentsOf: file),
+              let override = try? JSONDecoder().decode(
+                  ChapterOverride.self, from: data),
+              override.isValid(for: base)
+        else {
+            return ChapterOverrideState(
+                override: nil, hasFile: true)
+        }
+        return ChapterOverrideState(
+            override: override, hasFile: true)
+    }
+
+    /// 章节加载统一入口：原始章 + 有效修正套用；
+    /// 修正失效回自动分章（状态里明示，目录页提示）。
+    /// 阅读/搜索/听书/下载全走修正后章节，下标一致。
+    nonisolated static func loadChaptersWithState(
+        book: Book, bookDir: URL)
+        -> (chapters: [Chapter], state: ChapterOverrideState) {
+        let base = loadBaseChapters(book: book, bookDir: bookDir)
+        let state = chapterOverrideState(
+            bookDir: bookDir, base: base)
+        if let override = state.override,
+           let corrected = override.applying(to: base) {
+            return (corrected, state)
+        }
+        return (base, state)
+    }
+
+    nonisolated static func loadChapters(book: Book,
+                                         bookDir: URL) -> [Chapter] {
+        loadChaptersWithState(book: book, bookDir: bookDir).chapters
+    }
+
     func chapters(for book: Book) -> [Chapter] {
-        let cache = bookDir(book).appendingPathComponent("chapters.json")
-        if let data = try? Data(contentsOf: cache),
-           let chapters = try? JSONDecoder().decode([Chapter].self, from: data) {
-            return chapters
-        }
-        // 缓存丢失时从原文件重解析
-        guard let safeName = Self.safeBasename(book.fileName) else { return [] }
-        let original = bookDir(book).appendingPathComponent(safeName)
-        if let parsed = try? BookParser.parse(
-            url: original, workDir: bookDir(book),
-            fallbackTitle: book.title) {
-            if let data = try? JSONEncoder().encode(parsed.chapters) {
-                try? data.write(to: cache)
+        let loaded = Self.loadChaptersWithState(
+            book: book, bookDir: bookDir(book))
+        chapterOverrideStates[book.id] = loaded.state
+        return loaded.chapters
+    }
+
+    // MARK: 章节目录人工修正（D-132）
+
+    enum ChapterEditError: LocalizedError {
+        case bookNotFound
+        case noChapters
+        case invalid(String)
+        case downloadsActive
+        case writeFailed(String)
+        var errorDescription: String? {
+            switch self {
+            case .bookNotFound: return "这本书已不在书架"
+            case .noChapters: return "章节尚未加载完成"
+            case .invalid(let message): return message
+            case .downloadsActive:
+                return "本书有章节正在下载/排队，先在目录取消下载再拆分/合并/恢复"
+            case .writeFailed(let message):
+                return "修正保存失败：\(message)"
             }
-            return parsed.chapters
         }
-        return []
+    }
+
+    struct ChapterEditOutcome {
+        var chapters: [Chapter]
+        /// 当前阅读位置映射后的章/段/切块（跟随修正）
+        var chapterIndex: Int
+        var paragraphIndex: Int
+        var paragraphChunk: Int
+        var state: ChapterOverrideState
+        /// 操作前修正快照（撤销用；nil=操作前无修正）
+        var previousOverride: ChapterOverride?
+    }
+
+    /// 章数对账：修正失效回自动分章、备份覆盖等使
+    /// 实际章数与 Book.totalChapters 不符时修正之，
+    /// 当前章夹取、进度按新总数重算。
+    func reconcileChapterCount(bookID: UUID, count: Int) {
+        guard count > 0,
+              let i = books.firstIndex(where: { $0.id == bookID }),
+              books[i].totalChapters != count else { return }
+        books[i].totalChapters = count
+        books[i].currentChapter = min(
+            max(books[i].currentChapter, 0), count - 1)
+        books[i].progress = Double(books[i].currentChapter + 1)
+            / Double(count)
+        saveLibrary()
+    }
+
+    /// 执行一次目录修正：写/删修正文件（原始缓存不动），
+    /// 并按原始段身份重映射全部章节下标引用——
+    /// 阅读进度（传入的当前活位置）、书签、笔记、
+    /// 听书历史（章/段精确，波及章句下标回章首）、
+    /// 下载记录（内容未变章移下标+改名，波及章删
+    /// 记录需重下）。任一步校验失败整操作不落盘。
+    func applyChapterEdit(
+        bookID: UUID, operation: ChapterEditOperation,
+        currentChapter: Int, currentParagraph: Int,
+        currentChunk: Int = 0) throws -> ChapterEditOutcome {
+        guard let bookIndex = books.firstIndex(
+            where: { $0.id == bookID }) else {
+            throw ChapterEditError.bookNotFound
+        }
+        let book = books[bookIndex]
+        let dir = bookDir(book)
+        let base = Self.loadBaseChapters(book: book, bookDir: dir)
+        guard !base.isEmpty else {
+            throw ChapterEditError.noChapters
+        }
+        let state = Self.chapterOverrideState(
+            bookDir: dir, base: base)
+        let identity = ChapterOverride.identity(base: base)
+        let oldEffective = state.override ?? identity
+        guard let oldChapters = oldEffective.applying(to: base)
+        else { throw ChapterEditError.noChapters }
+
+        if operation.isStructural,
+           ChapterDownloadManager.shared.records.values.contains(
+               where: { $0.bookID == bookID
+                   && ($0.state == .queued
+                       || $0.state == .downloading) }) {
+            throw ChapterEditError.downloadsActive
+        }
+
+        // 计算新修正（nil=无修正/自动分章）
+        var newOverride: ChapterOverride?
+        switch operation {
+        case .rename(let index, let title):
+            guard oldChapters.indices.contains(index) else {
+                throw ChapterEditError.invalid("章节不存在")
+            }
+            guard !title.trimmingCharacters(
+                    in: .whitespacesAndNewlines).isEmpty
+            else {
+                throw ChapterEditError.invalid("章节名不能为空")
+            }
+            newOverride = oldEffective.renamed(
+                chapter: index, title: title)
+        case .mergeWithNext(let index):
+            guard oldChapters.indices.contains(index) else {
+                throw ChapterEditError.invalid("章节不存在")
+            }
+            guard oldChapters.indices.contains(index + 1) else {
+                throw ChapterEditError.invalid(
+                    "已是最后一章，没有下一章可合并")
+            }
+            guard oldChapters[index].imageNames.isEmpty,
+                  oldChapters[index + 1].imageNames.isEmpty
+            else {
+                throw ChapterEditError.invalid(
+                    "图片章不支持合并（页面图无法拼章），可改名")
+            }
+            newOverride = oldEffective.mergedWithNext(
+                chapter: index)
+        case .split(let index, let atParagraph, let newTitle):
+            guard oldChapters.indices.contains(index) else {
+                throw ChapterEditError.invalid("章节不存在")
+            }
+            guard oldChapters[index].imageNames.isEmpty else {
+                throw ChapterEditError.invalid(
+                    "图片章不支持拆分（页面图无法分章），可改名")
+            }
+            guard atParagraph >= 1,
+                  atParagraph
+                    < oldChapters[index].paragraphs.count
+            else {
+                throw ChapterEditError.invalid(
+                    "拆分位置须在本章中间段落之前，两半都不能为空")
+            }
+            newOverride = oldEffective.split(
+                chapter: index, atParagraph: atParagraph,
+                newTitle: newTitle)
+        case .restoreOriginal:
+            guard state.hasFile else {
+                throw ChapterEditError.invalid(
+                    "当前已是自动分章，无修正可恢复")
+            }
+            newOverride = nil
+        case .replace(let snapshot):
+            if let snapshot, !snapshot.isValid(for: base) {
+                throw ChapterEditError.invalid(
+                    "撤销快照与当前原书对不上，已取消撤销")
+            }
+            newOverride = snapshot
+        }
+        guard operation == .restoreOriginal
+                || operation == .replace(nil)
+                || newOverride != nil
+        else {
+            throw ChapterEditError.invalid("修正操作不合法")
+        }
+        // 修正恰好回到原始形态（改回原名/拆后并回等）：
+        // 删文件回自动分章，不留等价修正冒充人工修正
+        if let candidate = newOverride,
+           candidate.entries == identity.entries {
+            newOverride = nil
+        }
+        let newEffective = newOverride ?? identity
+        guard let newChapters = newEffective.applying(to: base)
+        else {
+            throw ChapterEditError.invalid("修正与原书对不上")
+        }
+
+        // 先落盘修正文件，失败整操作中止、引用不动
+        let file = dir.appendingPathComponent(
+            ChapterOverride.fileName)
+        do {
+            if let newOverride {
+                try JSONEncoder().encode(newOverride)
+                    .write(to: file, options: .atomic)
+            } else if fm.fileExists(atPath: file.path) {
+                try fm.removeItem(at: file)
+            }
+        } catch {
+            throw ChapterEditError.writeFailed(
+                error.localizedDescription)
+        }
+
+        // 当前阅读位置跟随（段身份不变，切块保留）
+        let mappedCurrent = ChapterOverride.remap(
+            chapter: min(max(currentChapter, 0),
+                         oldChapters.count - 1),
+            paragraph: currentParagraph,
+            from: oldEffective, to: newEffective)
+            ?? (chapter: 0, paragraph: 0)
+
+        // 书元数据：总章数/进度章/段按新形态
+        books[bookIndex].totalChapters = newChapters.count
+        books[bookIndex].currentChapter = mappedCurrent.chapter
+        books[bookIndex].currentParagraph = mappedCurrent.paragraph
+        books[bookIndex].currentParagraphChunk
+            = max(currentChunk, 0)
+        books[bookIndex].progress
+            = Double(mappedCurrent.chapter + 1)
+                / Double(max(newChapters.count, 1))
+        saveLibrary()
+
+        // 书签/笔记：整表本地改后一次赋值（didSet 只存一次）
+        var newBookmarks = bookmarks
+        var bookmarksChanged = false
+        for i in newBookmarks.indices
+        where newBookmarks[i].bookID == bookID {
+            if let mapped = ChapterOverride.remap(
+                chapter: newBookmarks[i].chapterIndex,
+                paragraph: newBookmarks[i].paragraphIndex,
+                from: oldEffective, to: newEffective) {
+                newBookmarks[i].chapterIndex = mapped.chapter
+                newBookmarks[i].paragraphIndex = mapped.paragraph
+                newBookmarks[i].chapterTitle
+                    = newChapters[mapped.chapter].title
+                bookmarksChanged = true
+            }
+        }
+        if bookmarksChanged { bookmarks = newBookmarks }
+        var newNotes = notes
+        var notesChanged = false
+        for i in newNotes.indices
+        where newNotes[i].bookID == bookID {
+            if let mapped = ChapterOverride.remap(
+                chapter: newNotes[i].chapterIndex,
+                paragraph: newNotes[i].paragraphIndex,
+                from: oldEffective, to: newEffective) {
+                newNotes[i].chapterIndex = mapped.chapter
+                newNotes[i].paragraphIndex = mapped.paragraph
+                newNotes[i].chapterTitle
+                    = newChapters[mapped.chapter].title
+                notesChanged = true
+            }
+        }
+        if notesChanged { notes = newNotes }
+
+        // 听书历史：章/段精确跟随；波及章句序已变，
+        // 句下标回章首、摘录清掉不冒充原句（界面明示）
+        var newHistory = listeningHistory
+        var historyChanged = false
+        for i in newHistory.indices
+        where newHistory[i].bookID == bookID {
+            let oldChapter = newHistory[i].chapterIndex
+            if let mapped = ChapterOverride.remap(
+                chapter: oldChapter,
+                paragraph: newHistory[i].paragraphIndex ?? 0,
+                from: oldEffective, to: newEffective) {
+                newHistory[i].chapterIndex = mapped.chapter
+                newHistory[i].chapterTitle
+                    = newChapters[mapped.chapter].title
+                if newHistory[i].paragraphIndex != nil {
+                    newHistory[i].paragraphIndex = mapped.paragraph
+                }
+                if !ChapterOverride.listeningSentenceKept(
+                    oldChapter: oldChapter,
+                    newChapter: mapped.chapter,
+                    from: oldEffective, to: newEffective) {
+                    newHistory[i].sentenceIndex = 0
+                    newHistory[i].sentenceExcerpt = ""
+                }
+                historyChanged = true
+            }
+        }
+        if historyChanged { listeningHistory = newHistory }
+
+        // 下载记录：内容未变章移下标/更新章名，
+        // 波及章删记录释放钉住（重下才算已下载）
+        ChapterDownloadManager.shared.remapChapters(
+            bookID: bookID,
+            mapping: ChapterOverride.downloadMapping(
+                from: oldEffective, to: newEffective),
+            titles: Dictionary(
+                uniqueKeysWithValues: newChapters.map {
+                    ($0.index, $0.title)
+                }))
+
+        let newState = ChapterOverrideState(
+            override: newOverride,
+            hasFile: newOverride != nil)
+        chapterOverrideStates[bookID] = newState
+        return ChapterEditOutcome(
+            chapters: newChapters,
+            chapterIndex: mappedCurrent.chapter,
+            paragraphIndex: mappedCurrent.paragraph,
+            paragraphChunk: max(currentChunk, 0),
+            state: newState,
+            previousOverride: state.override)
     }
 
     /// 阅读位置落盘（D-96）：章+段+切块一起记，
@@ -1411,6 +1735,9 @@ final class LibraryStore: ObservableObject {
                            stagedPaths: stagedPaths,
                            overwrittenIDs: overwrittenIDs)
         coverImageCache.removeAll()
+        // 备份覆盖后修正文件可能已换/已清（D-132），
+        // 状态缓存作废，下次加载章节时重判
+        chapterOverrideStates.removeAll()
         registerCustomFonts()
         saveLibrary()
         saveSettings()
