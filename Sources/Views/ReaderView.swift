@@ -8,6 +8,9 @@ import ImageIO
 struct ReaderView: View {
     @EnvironmentObject private var store: LibraryStore
     @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
+    /// 整章预下载队列（D-131）：独立于页面，后台继续
+    @ObservedObject private var downloads =
+        ChapterDownloadManager.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -36,6 +39,11 @@ struct ReaderView: View {
     @State private var aaDraftState: ReaderSettingsDraft?
     @State private var aaEnabledDraft = false
     @State private var showTTS = false
+    /// 整章下载（D-131）：入队失败/已下载提示、
+    /// 删除确认、句计划准备中
+    @State private var downloadMessage: String?
+    @State private var pendingDeleteDownloadChapter: Int?
+    @State private var isPreparingDownloads = false
     /// 全屏听书（D-79）
     @State private var showFullscreenListening = false
     /// 翻页自动播放抑制：朗读跟随/自动续章引起的
@@ -901,7 +909,13 @@ struct ReaderView: View {
                 sleepTimerSheet
             }
             .sheet(isPresented: $showTTS) {
-                TTSView(chapter: chapter) { playChapter() }.appAppearance()
+                TTSView(chapter: chapter,
+                        downloadBookID: book.id,
+                        downloadChapterIndex: chapterIndex,
+                        onDownloadChapters: { count in
+                            await prepareDownloads(
+                                from: chapterIndex, count: count)
+                        }) { playChapter() }.appAppearance()
             }
             // 灵动岛点按进全屏（D-111）：书内带段落
             // 高亮版，朗读中才进
@@ -2915,26 +2929,337 @@ struct ReaderView: View {
         } message: {
             Text(notesExportError ?? "")
         }
+        .alert("章节下载", isPresented: Binding(
+            get: { downloadMessage != nil },
+            set: { if !$0 { downloadMessage = nil } })) {
+            Button("好", role: .cancel) {
+                downloadMessage = nil
+            }
+        } message: {
+            Text(downloadMessage ?? "")
+        }
+        .alert("删除已下载章节？", isPresented: Binding(
+            get: { pendingDeleteDownloadChapter != nil },
+            set: { if !$0 {
+                pendingDeleteDownloadChapter = nil
+            } })) {
+            Button("删除下载", role: .destructive) {
+                if let index = pendingDeleteDownloadChapter {
+                    downloads.delete(id:
+                        ChapterDownloadRecord.makeID(
+                            bookID: book.id,
+                            chapterIndex: index))
+                }
+                pendingDeleteDownloadChapter = nil
+            }
+            Button("取消", role: .cancel) {
+                pendingDeleteDownloadChapter = nil
+            }
+        } message: {
+            Text("删除后该章音频释放占用，离线听需重新合成；与其它已下载章共用的句子音频保留。")
+        }
+    }
+
+    // MARK: - 整章预下载（D-131）
+
+    /// 当前音色/引擎/读音指纹：目录行判「音色已变」
+    private var currentDownloadFingerprint: String {
+        AzureTTSPlayer.synthesisContextFingerprint(
+            settings: store.ttsSettings,
+            nrsConfig: store.selectedNRSConfig,
+            pronunciation: TextRuleEngine
+                .applicablePronunciations(
+                    store.pronunciationRules, bookID: book.id))
+    }
+
+    private var tocDownloadBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Label("听书下载", systemImage: "arrow.down.circle")
+                    .font(.subheadline.bold())
+                Spacer()
+                if downloads.records.values.contains(where: {
+                    $0.bookID == book.id
+                        && ($0.state == .queued
+                            || $0.state == .downloading)
+                }) {
+                    Button("取消本书下载") {
+                        downloads.cancelBook(bookID: book.id)
+                    }
+                    .font(.caption)
+                }
+            }
+            HStack(spacing: 8) {
+                downloadCountButton("下载本章", count: 1)
+                downloadCountButton("本章起 5 章", count: 5)
+                downloadCountButton("本章起 10 章", count: 10)
+                if isPreparingDownloads {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            Text(downloadBarSummary)
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var downloadBarSummary: String {
+        if store.ttsSettings.engine == .offline {
+            return ChapterDownloadPolicy.offlineMessage
+        }
+        let downloaded = downloads
+            .downloadedChapterCount(bookID: book.id)
+        let bytes = downloads.bytesByBook[book.id] ?? 0
+        var parts = ["本书已下载 \(downloaded) 章 · 占用 "
+            + ByteCountFormatter.string(
+                fromByteCount: bytes, countStyle: .file)]
+        if store.ttsSettings.wifiOnlySynthesis {
+            parts.append("仅 WiFi 合成已开，非 WiFi 时下载等待 WiFi")
+        }
+        parts.append("下载音频豁免缓存保留/容量/清除，删除下载才释放")
+        return parts.joined(separator: "；")
+    }
+
+    private func downloadCountButton(_ title: String,
+                                     count: Int) -> some View {
+        Button(title) {
+            Task {
+                downloadMessage = await prepareDownloads(
+                    from: chapterIndex, count: count)
+            }
+        }
+        .font(.caption)
+        .buttonStyle(.bordered)
+        .disabled(isPreparingDownloads
+                  || store.ttsSettings.engine == .offline
+                  || chapters.isEmpty)
+    }
+
+    @ViewBuilder
+    private func tocChapterRow(_ item: Chapter) -> some View {
+        let status = downloads.status(
+            bookID: book.id, chapterIndex: item.index,
+            currentFingerprint: currentDownloadFingerprint)
+        HStack(spacing: 8) {
+            Button {
+                goChapter(item.index)
+                showTOC = false
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(display(item.title)).lineLimit(1)
+                            .foregroundStyle(
+                                item.index == chapterIndex
+                                    ? Color.accentColor : .primary)
+                        if item.index == chapterIndex {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(Color.accentColor)
+                                .font(.caption)
+                        }
+                    }
+                    if status != .notDownloaded {
+                        Text(status.label)
+                            .font(.caption2)
+                            .foregroundStyle(
+                                downloadStatusColor(status))
+                            .lineLimit(1)
+                    }
+                    if case .failed(let message, _, _) = status {
+                        Text(message)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                            .lineLimit(2)
+                    }
+                    if case .downloading(let done, let total, _)
+                        = status {
+                        ProgressView(
+                            value: ChapterDownloadPolicy
+                                .progressFraction(
+                                    done: done, total: total))
+                            .controlSize(.small)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            downloadRowButton(item: item, status: status)
+        }
+        .swipeActions(edge: .trailing) {
+            if status.isActive {
+                Button("取消下载", role: .destructive) {
+                    downloads.cancel(id:
+                        ChapterDownloadRecord.makeID(
+                            bookID: book.id,
+                            chapterIndex: item.index))
+                }
+            } else {
+                if case .failed = status {
+                    Button("继续下载") {
+                        Task {
+                            downloadMessage =
+                                await prepareDownloads(
+                                    from: item.index, count: 1)
+                        }
+                    }
+                } else if status == .notDownloaded {
+                    Button("下载本章") {
+                        Task {
+                            downloadMessage =
+                                await prepareDownloads(
+                                    from: item.index, count: 1)
+                        }
+                    }
+                }
+                if downloads.record(bookID: book.id,
+                                    chapterIndex: item.index)
+                    != nil {
+                    Button("删除下载", role: .destructive) {
+                        pendingDeleteDownloadChapter = item.index
+                    }
+                }
+            }
+        }
+    }
+
+    private func downloadStatusColor(
+        _ status: ChapterDownloadStatus) -> Color {
+        switch status {
+        case .downloaded(_, let stale):
+            return stale ? .orange : .green
+        case .failed: return .red
+        case .downloading, .queued: return .accentColor
+        default: return .secondary
+        }
+    }
+
+    @ViewBuilder
+    private func downloadRowButton(
+        item: Chapter,
+        status: ChapterDownloadStatus) -> some View {
+        switch status {
+        case .notDownloaded:
+            Button {
+                Task {
+                    downloadMessage = await prepareDownloads(
+                        from: item.index, count: 1)
+                }
+            } label: {
+                Image(systemName: "arrow.down.circle")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("下载本章")
+            .disabled(store.ttsSettings.engine == .offline)
+        case .queued, .downloading:
+            Button {
+                downloads.cancel(id:
+                    ChapterDownloadRecord.makeID(
+                        bookID: book.id,
+                        chapterIndex: item.index))
+            } label: {
+                Image(systemName: "xmark.circle")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("取消下载")
+        case .downloaded(_, let stale):
+            Button {
+                if stale {
+                    Task {
+                        downloadMessage =
+                            await prepareDownloads(
+                                from: item.index, count: 1)
+                    }
+                } else {
+                    pendingDeleteDownloadChapter = item.index
+                }
+            } label: {
+                Image(systemName: stale
+                      ? "exclamationmark.circle.fill"
+                      : "checkmark.circle.fill")
+                    .foregroundStyle(stale ? .orange : .green)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(stale
+                                ? "按当前音色重新下载"
+                                : "已下载，删除下载")
+        case .failed:
+            Button {
+                Task {
+                    downloadMessage = await prepareDownloads(
+                        from: item.index, count: 1)
+                }
+            } label: {
+                Image(systemName: "arrow.clockwise.circle")
+                    .foregroundStyle(.red)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("继续下载")
+        case .deleting:
+            ProgressView().controlSize(.small)
+        }
+    }
+
+    /// 构造所选章节句计划并入队（与 playChapter 同
+    /// 口径：正文替换/按段跳过/过滤/韵律/对话标记）。
+    /// 返回整批未入队原因文案，入队成功返回 nil。
+    private func prepareDownloads(from start: Int,
+                                  count: Int) async -> String? {
+        let indices = ChapterDownloadPolicy.chapterIndices(
+            start: start, count: count,
+            totalChapters: chapters.count)
+        guard !indices.isEmpty else {
+            return "没有可下载的章节"
+        }
+        guard !isPreparingDownloads else {
+            return "正在准备下载，请稍候"
+        }
+        isPreparingDownloads = true
+        defer { isPreparingDownloads = false }
+        downloads.wifiOnlyOverride =
+            store.ttsSettings.wifiOnlySynthesis
+        let settingsSnapshot = store.ttsSettings
+        let rulesSnapshot = store.filterRules
+        let prepared = indices.map { index in
+            (index: index, title: chapters[index].title,
+             chapter: replacedChapter(chapters[index]),
+             skipped: skipInfo(chapters[index]).skip)
+        }
+        let plans = await Task.detached(priority: .utility) {
+            prepared.map { entry in
+                ChapterSentencePlanner.plan(
+                    chapter: entry.chapter,
+                    settings: settingsSnapshot,
+                    rules: rulesSnapshot,
+                    skippedParagraphs: entry.skipped)
+            }
+        }.value
+        let requests = zip(prepared, plans).map { entry, plan in
+            ChapterDownloadRequest(
+                bookID: book.id, bookTitle: book.title,
+                chapterIndex: entry.index,
+                chapterTitle: entry.title,
+                sentences: plan.sentences,
+                dialogueFlags: plan.dialogueFlags)
+        }
+        return downloads.enqueue(
+            requests: requests, settings: settingsSnapshot,
+            nrsConfig: store.selectedNRSConfig,
+            pronunciation: TextRuleEngine
+                .applicablePronunciations(
+                    store.pronunciationRules, bookID: book.id))
     }
 
     @ViewBuilder
     private var tocTabContent: some View {
         if tocTab == 0 {
-            List(chapters) { item in
-                Button {
-                    goChapter(item.index)
-                    showTOC = false
-                } label: {
-                    HStack {
-                        Text(display(item.title)).lineLimit(1)
-                            .foregroundStyle(item.index == chapterIndex ? Color.accentColor : .primary)
-                        Spacer()
-                        if item.index == chapterIndex {
-                            Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
-                        }
-                    }
+            VStack(spacing: 0) {
+                tocDownloadBar
+                List(chapters) { item in
+                    tocChapterRow(item)
+                        .readerMenuRow(menuPalette)
                 }
-                .readerMenuRow(menuPalette)
             }
         } else if tocTab == 2 {
             notesList

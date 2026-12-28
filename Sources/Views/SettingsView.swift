@@ -206,6 +206,8 @@ struct SettingsView: View {
                 }
                 .disabled(audioCacheStats.count == 0)
             }
+            Text("清除只清已播缓存；已下载章节音频豁免清除，在目录或听书页删除下载才释放。")
+                .font(.caption2).foregroundStyle(.secondary)
             LabeledContent("导入字体", value: "\(store.customFonts.count) 个")
             // 阅读统计真实数（第九波 D-46）
             LabeledContent("累计阅读时长",

@@ -14,7 +14,20 @@ struct TTSView: View {
 
     /// 当前章节（从阅读页打开时传入，用于「朗读本章」与 SSML 预览正文）
     var chapter: Chapter?
+    /// 整章预下载（D-131）：阅读页传入书/章身份与
+    /// 入队回调（count=本章起章数，返回未入队原因）；
+    /// 设置/首页打开时为空，只显示汇总与删除管理
+    var downloadBookID: UUID?
+    var downloadChapterIndex: Int?
+    var onDownloadChapters: ((Int) async -> String?)?
     var onPlayChapter: (() -> Void)?
+
+    @ObservedObject private var downloads =
+        ChapterDownloadManager.shared
+    @State private var downloadMessage: String?
+    @State private var showDeleteAllDownloads = false
+    @State private var showDeleteChapterDownload = false
+    @State private var isPreparingDownload = false
 
     @State private var keyDraft = ""
     @State private var hasSavedKey = Keychain.loadAzureKey() != nil
@@ -79,6 +92,7 @@ struct TTSView: View {
                 offlineProsodySection
                 dialogueVoiceSection
                 cacheSection
+                downloadSection
                 if store.ttsSettings.engine == .azure {
                     ssmlSection
                 }
@@ -206,7 +220,54 @@ struct TTSView: View {
                 TTSAudioCache.enforceCapacity(maxMB: maxMB)
                 audioCacheStats = TTSAudioCache.stats()
             }
-            .onAppear { audioCacheStats = TTSAudioCache.stats() }
+            .onAppear {
+                audioCacheStats = TTSAudioCache.stats()
+                downloads.wifiOnlyOverride =
+                    store.ttsSettings.wifiOnlySynthesis
+            }
+            .onChange(of: store.ttsSettings.wifiOnlySynthesis) {
+                _, value in
+                // 下载中途开关仅 WiFi 立即生效（D-131）
+                downloads.wifiOnlyOverride = value
+            }
+            .alert("章节下载", isPresented: Binding(
+                get: { downloadMessage != nil },
+                set: { if !$0 { downloadMessage = nil } })) {
+                Button("好", role: .cancel) {
+                    downloadMessage = nil
+                }
+            } message: {
+                Text(downloadMessage ?? "")
+            }
+            .confirmationDialog(
+                "删除全部已下载章节？",
+                isPresented: $showDeleteAllDownloads,
+                titleVisibility: .visible) {
+                Button("删除全部下载", role: .destructive) {
+                    downloads.deleteAll()
+                    audioCacheStats = TTSAudioCache.stats()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("全部已下载音频释放占用，离线听需重新合成。")
+            }
+            .confirmationDialog(
+                "删除本章下载？",
+                isPresented: $showDeleteChapterDownload,
+                titleVisibility: .visible) {
+                Button("删除下载", role: .destructive) {
+                    if let downloadBookID,
+                       let downloadChapterIndex {
+                        downloads.delete(id:
+                            ChapterDownloadRecord.makeID(
+                                bookID: downloadBookID,
+                                chapterIndex: downloadChapterIndex))
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("删除后该章音频释放占用，离线听需重新合成。")
+            }
     }
 
     // MARK: - 管理 / 基本 / 高级（D-78，参考爱阅记听书页）
@@ -1186,6 +1247,116 @@ struct TTSView: View {
         }
     }
 
+    /// 整章预下载（D-131）：本章状态/批量入队/取消/
+    /// 删除；离线引擎明示不适用
+    private var downloadSection: some View {
+        Section("高级 · 离线下载") {
+            if store.ttsSettings.engine == .offline {
+                Text(ChapterDownloadPolicy.offlineMessage)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let downloadBookID, let downloadChapterIndex,
+               let onDownloadChapters {
+                let status = downloads.status(
+                    bookID: downloadBookID,
+                    chapterIndex: downloadChapterIndex,
+                    currentFingerprint: AzureTTSPlayer
+                        .synthesisContextFingerprint(
+                            settings: store.ttsSettings,
+                            nrsConfig: store.selectedNRSConfig,
+                            pronunciation: TextRuleEngine
+                                .applicablePronunciations(
+                                    store.pronunciationRules,
+                                    bookID: downloadBookID)))
+                HStack {
+                    Text("本章")
+                    Spacer()
+                    Text(status.label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if case .downloading(let done, let total, _)
+                    = status {
+                    ProgressView(
+                        value: ChapterDownloadPolicy
+                            .progressFraction(done: done,
+                                              total: total))
+                }
+                if case .failed(let message, _, _) = status {
+                    Text(message)
+                        .font(.caption).foregroundStyle(.red)
+                }
+                HStack(spacing: 8) {
+                    downloadButton("下载本章", count: 1,
+                                   action: onDownloadChapters)
+                    downloadButton("本章起 5 章", count: 5,
+                                   action: onDownloadChapters)
+                    downloadButton("本章起 10 章", count: 10,
+                                   action: onDownloadChapters)
+                    if isPreparingDownload {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                if status.isActive {
+                    Button("取消本章下载", role: .destructive) {
+                        downloads.cancel(id:
+                            ChapterDownloadRecord.makeID(
+                                bookID: downloadBookID,
+                                chapterIndex: downloadChapterIndex))
+                    }
+                } else if downloads.record(
+                    bookID: downloadBookID,
+                    chapterIndex: downloadChapterIndex) != nil {
+                    Button("删除本章下载", role: .destructive) {
+                        showDeleteChapterDownload = true
+                    }
+                }
+            } else {
+                Text("在阅读页打开听书或目录，可提前下载本章/后续章节离线听。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Text("已下载 \(downloads.records.values.filter { $0.state == .completed }.count) 章 · 占用 "
+                     + ByteCountFormatter.string(
+                        fromByteCount: downloads.totalBytes,
+                        countStyle: .file))
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if downloads.isBusy {
+                    Button("取消全部下载") {
+                        downloads.cancelAll()
+                    }
+                    .font(.caption)
+                }
+                if !downloads.records.isEmpty {
+                    Button("删除全部下载", role: .destructive) {
+                        showDeleteAllDownloads = true
+                    }
+                    .font(.caption)
+                }
+            }
+            Text("下载走当前引擎/音色/过滤/多音字逐句合成，与播放同一缓存，离线直接命中；离开页面与切后台继续下载，进程被系统结束则重启显示中断可续下。仅 WiFi 合成已开时非 WiFi 等待 WiFi，不走蜂窝。换音色后已下载章标「音色已变」，重下才按新音色命中。")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private func downloadButton(
+        _ title: String, count: Int,
+        action: @escaping (Int) async -> String?)
+        -> some View {
+        Button(title) {
+            Task {
+                isPreparingDownload = true
+                downloadMessage = await action(count)
+                isPreparingDownload = false
+            }
+        }
+        .font(.caption)
+        .buttonStyle(.bordered)
+        .disabled(isPreparingDownload
+                  || store.ttsSettings.engine == .offline)
+    }
+
     /// 提前缓存/已播缓存：两引擎共用
     private var cacheSection: some View {
         Section("高级 · 缓存") {
@@ -1193,10 +1364,10 @@ struct TTSView: View {
             Text("提前合成约 \(store.ttsSettings.preCacheChars) 字，调大更费配额，0 关闭。")
                 .font(.caption2).foregroundStyle(.secondary)
             audioCacheRow
-            Text("保留期内重播不重复合成；超期自动清理，0 不保留。")
+            Text("保留期内重播不重复合成；超期自动清理，0 不保留。已下载章节豁免保留清理与立即清除，删除下载才释放。")
                 .font(.caption2).foregroundStyle(.secondary)
             audioCacheMaxRow
-            Text("磁盘缓存容量上限与保留天数并列：超限按最久未用先淘汰，0 不限。")
+            Text("磁盘缓存容量上限与保留天数并列：超限按最久未用先淘汰，0 不限。已下载章节不被淘汰，占用可超上限。")
                 .font(.caption2).foregroundStyle(.secondary)
             HStack {
                 Text("提示音量").frame(width: 52, alignment: .leading)

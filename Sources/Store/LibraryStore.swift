@@ -533,6 +533,9 @@ final class LibraryStore: ObservableObject {
             $0.scope == .book && $0.bookID.map(ids.contains) == true }
         paragraphSkipRules.removeAll {
             $0.scope == .book && $0.bookID.map(ids.contains) == true }
+        // 整章预下载连带删除（D-131）：释放钉住音频，
+        // 不留无书孤儿记录占盘
+        ChapterDownloadManager.shared.deleteBooks(ids: ids)
         for book in targets {
             settingsResolver.perBook.removeValue(
                 forKey: book.id.uuidString)

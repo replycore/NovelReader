@@ -427,34 +427,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         // 只在真正改变单句音频的指纹变化时失效缓存（D-52
         // 与缓存键同口径）：改段落停顿/韵律间隔等播放器侧
         // 参数不再误清已合成音频
-        func fingerprint(_ s: TTSSettings,
-                         _ config: NRSConfig?) -> String {
-            let engineFingerprint: String
-            switch s.engine {
-            case .azure: engineFingerprint = "azure:\(s.region)"
-            case .offline:
-                engineFingerprint = "offline:\(s.offlineVoiceID)"
-                    + "|\(Int(s.offlineRate.rounded()))"
-                    + "|\(Int(s.offlinePitch.rounded()))"
-                    + "|\(Int(s.offlineVolume.rounded()))"
-            case .nrs:
-                engineFingerprint = config.map {
-                    Self.nrsFingerprint(config: $0, settings: s)
-                } ?? "nrs:none"
-            }
-            // 对话多音色开关/音色变化也要失效已缓存（D-53）：
-            // 单句指纹只吃旁白音色，这里补对话面
-            // 同音色无风格差异时对话面等同关闭（D-55）：
-            // 开关切换指纹不变，不误清缓存重合成
-            let dialoguePart = s.engine == .azure
-                ? "|dlg=\(s.dialogueVoiceIsDistinct ? s.dialogueVoice : "off")"
-                : ""
-            return TTSAudioCache.synthesisFingerprint(
-                settings: s, engineFingerprint: engineFingerprint)
-                + dialoguePart
-        }
-        let synthesisChanged = fingerprint(newSettings, nrsConfig)
-            != fingerprint(settings, self.nrsConfig)
+        let synthesisChanged = Self.synthesisContextFingerprint(
+                settings: newSettings, nrsConfig: nrsConfig)
+            != Self.synthesisContextFingerprint(
+                settings: settings, nrsConfig: self.nrsConfig)
         let sleepChanged = newSettings.sleepMinutes != settings.sleepMinutes
         let exclusiveChanged = newSettings.exclusiveAudio
             != settings.exclusiveAudio
@@ -947,17 +923,23 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 再按引擎走 Azure SSML 或 .nrs 配置执行；失败带明确原因。
     /// 合成入口带重试退避（第十一波）：可重试失败最多 3 次尝试，
     /// 间隔 0.5s/1.5s；任务取消（stop/换章）立即停不重试。
-    private nonisolated static func synthesize(
+    /// 整章预下载（D-131）与播放预缓存共用同一合成
+    /// 入口：同引擎/过滤后文本/多音字/韵律句计划产出
+    /// 的句子、同 cache key 落盘，播放直接命中。
+    /// pinnedStore=true 时落盘钉住豁免过期清理。
+    nonisolated static func synthesize(
         sentence: String, settings: TTSSettings,
         nrsConfig: NRSConfig?,
         pronunciation: [PronunciationRule] = [],
-        simulateOutage: Bool = false) async -> SynthesisOutcome {
+        simulateOutage: Bool = false,
+        pinnedStore: Bool = false) async -> SynthesisOutcome {
         var attempt = 1
         while true {
             let result = await synthesizeOnce(
                 sentence: sentence, settings: settings,
                 nrsConfig: nrsConfig, pronunciation: pronunciation,
-                simulateOutage: simulateOutage)
+                simulateOutage: simulateOutage,
+                pinnedStore: pinnedStore)
             switch result {
             case .success:
                 return result
@@ -989,11 +971,78 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         return config.fingerprint + "|" + used
     }
 
+    /// 合成上下文指纹：真正改变单句音频的设置面
+    /// （与缓存键同口径 D-52）+ 对话音色面（D-53/D-55
+    /// 同音色等同关闭不误清）+ 读音规则面。播放换设置
+    /// 失效判定与整章下载「音色已变需重下」判定共用，
+    /// 防两处漂移。读音规则只列启用且有效的，改规则
+    /// 指纹即变（未命中句的键其实不变，但整章口径
+    /// 保守提示重下，不冒充已下载可命中）。
+    nonisolated static func synthesisContextFingerprint(
+        settings s: TTSSettings, nrsConfig config: NRSConfig?,
+        pronunciation: [PronunciationRule] = []) -> String {
+        let engineFingerprint: String
+        switch s.engine {
+        case .azure: engineFingerprint = "azure:\(s.region)"
+        case .offline:
+            engineFingerprint = "offline:\(s.offlineVoiceID)"
+                + "|\(Int(s.offlineRate.rounded()))"
+                + "|\(Int(s.offlinePitch.rounded()))"
+                + "|\(Int(s.offlineVolume.rounded()))"
+        case .nrs:
+            engineFingerprint = config.map {
+                nrsFingerprint(config: $0, settings: s)
+            } ?? "nrs:none"
+        }
+        let dialoguePart = s.engine == .azure
+            ? "|dlg=\(s.dialogueVoiceIsDistinct ? s.dialogueVoice : "off")"
+            : ""
+        let pronPart = pronunciation
+            .filter { $0.enabled && $0.isValid }
+            .map { "\($0.word)=\($0.pinyin)/\($0.homophone)" }
+            .sorted().joined(separator: ",")
+        return TTSAudioCache.synthesisFingerprint(
+            settings: s, engineFingerprint: engineFingerprint)
+            + dialoguePart
+            + (pronPart.isEmpty ? "" : "|pron:" + pronPart)
+    }
+
+    /// 单句落盘缓存键（播放与整章预下载共用同一
+    /// 计算，D-131）：离线引擎/未选 .nrs 配置返回
+    /// nil，调用方明确报错。读音规则命中本句时进键
+    /// （D-72），未命中句不受规则增删影响。
+    nonisolated static func cacheKey(
+        sentence: String, settings: TTSSettings,
+        nrsConfig: NRSConfig?,
+        pronunciation: [PronunciationRule] = []) -> String? {
+        let engineFingerprint: String
+        switch settings.engine {
+        case .azure:
+            engineFingerprint = "azure:\(settings.region)"
+        case .offline:
+            return nil
+        case .nrs:
+            guard let nrsConfig else { return nil }
+            engineFingerprint = nrsFingerprint(config: nrsConfig,
+                                               settings: settings)
+        }
+        let pronPart = pronunciation
+            .filter { $0.enabled && sentence.contains($0.word) }
+            .map { "\($0.word)=\($0.pinyin)/\($0.homophone)" }
+            .joined(separator: ",")
+        return TTSAudioCache.key(
+            text: pronPart.isEmpty ? sentence
+                : sentence + "|pron:" + pronPart,
+            settings: settings,
+            engineFingerprint: engineFingerprint)
+    }
+
     private nonisolated static func synthesizeOnce(
         sentence: String, settings: TTSSettings,
         nrsConfig: NRSConfig?,
         pronunciation: [PronunciationRule] = [],
-        simulateOutage: Bool = false) async -> SynthesisOutcome {
+        simulateOutage: Bool = false,
+        pinnedStore: Bool = false) async -> SynthesisOutcome {
         // 模拟断网（D-122）：落盘缓存之前拦截强制网络类
         // 失败，重试退避/降级判定与真断网同链
         if NetworkFallbackPolicy.shouldBlockSynthesis(
@@ -1002,32 +1051,17 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             return .failure(NetworkFallbackPolicy
                 .simulatedFailureMessage, retryable: true)
         }
-        let engineFingerprint: String
-        switch settings.engine {
-        case .azure:
-            engineFingerprint = "azure:\(settings.region)"
-        case .offline:
+        if settings.engine == .offline {
             // 离线不走音频合成管线（播放循环直读），
             // 到这里说明调用方误入，明确报错不假装
             return .failure("离线语音不走在线合成")
-        case .nrs:
-            guard let nrsConfig else {
-                return .failure("未选中听书配置，或选中的配置已被删除，请在朗读面板重新选择引擎")
-            }
-            engineFingerprint = nrsFingerprint(config: nrsConfig,
-                                               settings: settings)
         }
-        // 读音规则命中本句时进缓存键（D-72）：改读音不串旧音，
-        // 未命中句缓存不受规则增删影响
-        let pronPart = pronunciation
-            .filter { $0.enabled && sentence.contains($0.word) }
-            .map { "\($0.word)=\($0.pinyin)/\($0.homophone)" }
-            .joined(separator: ",")
-        let cacheKey = TTSAudioCache.key(
-            text: pronPart.isEmpty ? sentence
-                : sentence + "|pron:" + pronPart,
-            settings: settings,
-            engineFingerprint: engineFingerprint)
+        guard let cacheKey = cacheKey(
+            sentence: sentence, settings: settings,
+            nrsConfig: nrsConfig, pronunciation: pronunciation)
+        else {
+            return .failure("未选中听书配置，或选中的配置已被删除，请在朗读面板重新选择引擎")
+        }
         if let cached = TTSAudioCache.load(key: cacheKey,
                                            days: settings.audioCacheDays) {
             return .success(cached)
@@ -1071,7 +1105,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         if case .success(let data) = result {
             TTSAudioCache.store(data: data, key: cacheKey,
                                 days: settings.audioCacheDays,
-                                maxMB: settings.audioCacheMaxMB)
+                                maxMB: settings.audioCacheMaxMB,
+                                pinned: pinnedStore)
         }
         return result
     }
