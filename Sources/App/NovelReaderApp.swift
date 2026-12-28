@@ -58,11 +58,22 @@ struct NovelReaderApp: App {
                 // 灵动岛/锁屏点按（D-111）：进全屏听书，
                 // 首页/阅读页按当前所在页接（阅读页优先）
                 .onOpenURL { url in
-                    guard url.scheme == "novelreader",
-                          url.host == "listening" else { return }
-                    NotificationCenter.default.post(
-                        name: .openFullscreenListening,
-                        object: nil)
+                    if url.scheme == "novelreader",
+                       url.host == "listening" {
+                        NotificationCenter.default.post(
+                            name: .openFullscreenListening,
+                            object: nil)
+                        return
+                    }
+                    // 打开方式导入（D-130）：文件 App/微信
+                    // 「用书房打开」送来的文件 URL 转首页
+                    // 走现有导入确认队列；不支持扩展名
+                    // 也送过去由导入管线明确报错，不静默
+                    if url.isFileURL {
+                        NotificationCenter.default.post(
+                            name: .openDocumentImport,
+                            object: url)
+                    }
                 }
         }
     }

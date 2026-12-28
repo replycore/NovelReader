@@ -211,6 +211,36 @@ enum BookFormat {
             ? upper + "*" : upper
     }
     static let allImportable: [String] = Array(supported.union(unsupported)).sorted()
+
+    /// 打开方式（D-130）：每个可导入扩展名对应的
+    /// UTType 标识，与 project.yml 的
+    /// CFBundleDocumentTypes / UTImportedTypeDeclarations
+    /// 一一对应（改一处须同步另一处，单测锁覆盖面）。
+    /// 系统已有类型用系统标识，无系统类型的电子书格式
+    /// 用 com.novelreader.* 导入类型声明扩展名标签。
+    static let documentTypeIdentifiers: [String: String] = [
+        "txt": "public.plain-text",
+        "epub": "org.idpf.epub-container",
+        "pdf": "com.adobe.pdf",
+        "html": "public.html",
+        "htm": "public.html",
+        "docx": "org.openxmlformats.wordprocessingml.document",
+        "doc": "com.microsoft.word.doc",
+        "rtf": "public.rtf",
+        "zip": "public.zip-archive",
+        "rar": "com.rarlab.rar-archive",
+        "fb2": "com.novelreader.fb2",
+        "mobi": "com.novelreader.mobi",
+        "azw": "com.novelreader.azw",
+        "azw3": "com.novelreader.azw3",
+        "prc": "com.novelreader.prc",
+        "cbz": "com.novelreader.cbz",
+        "cbt": "com.novelreader.cbt",
+        "cbr": "com.novelreader.cbr",
+        "umd": "com.novelreader.umd",
+        "chm": "com.novelreader.chm",
+        "djvu": "com.novelreader.djvu",
+    ]
 }
 
 enum ParseError: LocalizedError, Equatable {

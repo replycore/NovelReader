@@ -3099,3 +3099,26 @@ developerModeEnabled 残留键不再读取，设置页出现
 真机清单：连点五次开启进开发者页、返回设置入口
 常显、关设置再开入口仍在；杀进程重启进设置入口
 隐藏，连点五次重新开启。
+
+## D-130 打开方式补全全部格式（2026-12-28）
+
+审计 P1-5：CFBundleDocumentTypes 原只声明
+TXT/EPUB/PDF/HTML 四类，且 onOpenURL 只认
+novelreader://listening，文件 URL 送达也静默
+丢弃——打开方式实际不可用。补全：全部 21 个
+可导入扩展名（BookFormat.allImportable）声明
+LSItemContentTypes，系统类型用系统标识
+（docx/doc/rtf/zip/rar 等），无系统类型的
+fb2/mobi/azw/azw3/prc/cbz/cbt/cbr/umd/chm/
+djvu 用 UTImportedTypeDeclarations 声明
+com.novelreader.* + 扩展名标签；
+LSSupportsOpeningDocumentsInPlace=false 系统
+拷贝进 Inbox。onOpenURL 文件 URL 经
+.openDocumentImport 通知转首页 handleImport
+现有导入确认队列（逐本编辑确认），不支持
+扩展名由管线明确报错。映射表
+BookFormat.documentTypeIdentifiers 与
+project.yml 同步，Wave89 单测锁覆盖面。
+真机清单：文件 App 长按 MOBI/AZW3/DOCX/CBZ
+「用书房打开」进导入确认；微信文件同；冷启动
+打开方式直达确认不闪退。

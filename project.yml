@@ -99,6 +99,11 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        # 打开方式补全（D-130）：全部可导入格式，
+        # 文件/微信「用书房打开」直达导入确认队列。
+        # LSSupportsOpeningDocumentsInPlace=false：
+        # 系统先拷贝进 Inbox 再送 URL，不占原文件。
+        LSSupportsOpeningDocumentsInPlace: false
         CFBundleDocumentTypes:
           - CFBundleTypeName: 电子书
             CFBundleTypeRole: Viewer
@@ -108,6 +113,100 @@ targets:
               - org.idpf.epub-container
               - com.adobe.pdf
               - public.html
+              - org.openxmlformats.wordprocessingml.document
+              - com.microsoft.word.doc
+              - public.rtf
+              - public.zip-archive
+              - com.rarlab.rar-archive
+              - com.novelreader.fb2
+              - com.novelreader.mobi
+              - com.novelreader.azw
+              - com.novelreader.azw3
+              - com.novelreader.prc
+              - com.novelreader.cbz
+              - com.novelreader.cbt
+              - com.novelreader.cbr
+              - com.novelreader.umd
+              - com.novelreader.chm
+              - com.novelreader.djvu
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.novelreader.fb2
+            UTTypeDescription: FictionBook
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - fb2
+          - UTTypeIdentifier: com.novelreader.mobi
+            UTTypeDescription: Mobipocket
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - mobi
+          - UTTypeIdentifier: com.novelreader.azw
+            UTTypeDescription: Kindle AZW
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - azw
+          - UTTypeIdentifier: com.novelreader.azw3
+            UTTypeDescription: Kindle AZW3
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - azw3
+          - UTTypeIdentifier: com.novelreader.prc
+            UTTypeDescription: Mobipocket PRC
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - prc
+          - UTTypeIdentifier: com.novelreader.cbz
+            UTTypeDescription: Comic Book ZIP
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - cbz
+          - UTTypeIdentifier: com.novelreader.cbt
+            UTTypeDescription: Comic Book TAR
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - cbt
+          - UTTypeIdentifier: com.novelreader.cbr
+            UTTypeDescription: Comic Book RAR
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - cbr
+          - UTTypeIdentifier: com.novelreader.umd
+            UTTypeDescription: UMD
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - umd
+          - UTTypeIdentifier: com.novelreader.chm
+            UTTypeDescription: Compiled HTML Help
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - chm
+          - UTTypeIdentifier: com.novelreader.djvu
+            UTTypeDescription: DjVu
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - djvu
   # 灵动岛/锁屏 Live Activity 扩展（D-111）：与主 App
   # 共享 ListeningActivity.swift（Attributes 定义），
   # 封面小图内嵌 Attributes，不依赖 App Group。

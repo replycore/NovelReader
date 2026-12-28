@@ -600,6 +600,11 @@ struct HomeView: View {
                 } message: {
                     Text(batchDeleteMessage)
                 }
+                .onReceive(NotificationCenter.default.publisher(
+                    for: .openDocumentImport)) { note in
+                    guard let url = note.object as? URL else { return }
+                    handleImport(.success([url]))
+                }
                 .fileImporter(isPresented: $showImporter,
                               allowedContentTypes: importTypes,
                               allowsMultipleSelection: true) { result in

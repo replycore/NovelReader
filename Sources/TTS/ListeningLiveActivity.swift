@@ -7,6 +7,9 @@ extension Notification.Name {
     /// 灵动岛/锁屏点按进全屏听书（D-111）
     static let openFullscreenListening =
         Notification.Name("openFullscreenListening")
+    /// 打开方式导入文件（D-130），object 为文件 URL
+    static let openDocumentImport =
+        Notification.Name("openDocumentImport")
 }
 
 /// 听书 Live Activity 同步（D-111）：播放器状态变化
