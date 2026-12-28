@@ -107,7 +107,8 @@ struct SettingsView: View {
                     .font(.footnote.bold())
                 Text("今日已读 \(Int(store.todayReadingSeconds / 60)) / \(store.dailyGoalMinutes) 分钟")
                     .font(.caption).foregroundStyle(.secondary)
-                detailText("藏书 \(store.books.count) · 在读 \(store.readingCount) · 时长 \(ReadingStatsFormat.duration(seconds: store.totalReadingSeconds)) · 已读 \(ReadingStatsFormat.characters(store.totalReadCharacters))字")
+                Text("藏书 \(store.books.count) · 在读 \(store.readingCount) · 时长 \(ReadingStatsFormat.duration(seconds: store.totalReadingSeconds)) · 已读 \(ReadingStatsFormat.characters(store.totalReadCharacters))字")
+                    .font(.caption2).foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer()
@@ -140,26 +141,33 @@ struct SettingsView: View {
                         cornerRadius: HomeStyle.cardCornerRadius))
     }
 
-    private func detailText(_ text: String) -> some View {
-        Text(text).font(.caption2).foregroundStyle(.secondary)
+    /// D-134：选项说明不平铺，收进选项旁 ⓘ 点击查看
+    private func infoButton(_ title: String, _ text: String) -> some View {
+        SettingInfoButton(title: title, text: text, accent: accent)
+    }
+
+    private func labelWithInfo(_ label: String, info: String) -> some View {
+        HStack(spacing: 4) {
+            Text(label).font(.footnote).foregroundStyle(.secondary)
+            infoButton(label, info)
+            Spacer()
+        }
     }
 
     private var appearanceSection: some View {
         settingsCard("外观", icon: "paintpalette") {
-            Text("外观模式").font(.footnote).foregroundStyle(.secondary)
+            labelWithInfo("外观模式", info: store.appearanceMode.detailText)
             Picker("外观模式", selection: $store.appearanceMode) {
                 ForEach(AppearanceMode.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
-            detailText(store.appearanceMode.detailText)
-            Text("屏幕方向").font(.footnote).foregroundStyle(.secondary)
+            labelWithInfo("屏幕方向", info: store.orientationLock.detailText)
             Picker("屏幕方向", selection: $store.orientationLock) {
                 ForEach(OrientationLock.allCases) {
                     Text($0.rawValue).tag($0)
                 }
             }
             .pickerStyle(.segmented)
-            detailText(store.orientationLock.detailText)
         }
     }
 
@@ -167,8 +175,13 @@ struct SettingsView: View {
     /// 挪到外观后独立「启动」区，同一字段默认开
     private var launchSection: some View {
         settingsCard("启动", icon: "play.circle") {
-            Toggle("冷启动自动打开上次阅读", isOn: $store.ttsSettings.autoReadOnLaunch)
-            detailText("开（默认）：冷启动自动打开上次听书（没有则最近在读）的书并定位到上次位置，不自动朗读，点悬浮球或朗读钮开始；从后台回前台不会重复触发。关：启动停在首页。")
+            Toggle(isOn: $store.ttsSettings.autoReadOnLaunch) {
+                HStack(spacing: 4) {
+                    Text("冷启动自动打开上次阅读")
+                    infoButton("冷启动自动打开上次阅读",
+                               SettingsInfoText.launch)
+                }
+            }
         }
     }
 
@@ -191,15 +204,24 @@ struct SettingsView: View {
                 }
             }
             .foregroundStyle(.primary)
-            Toggle("后台播放", isOn: $store.ttsSettings.backgroundPlayback)
-            detailText(store.ttsSettings.backgroundPlayback
-                 ? "开：切后台/锁屏继续朗读。在容器（如 LiveStore）内运行时，后台能否持续取决于宿主保活，宿主被系统挂起则会暂停。"
-                 : "关：切到后台自动暂停朗读，回前台在朗读页继续。")
-            Picker("睡眠定时", selection: $store.ttsSettings.sleepMinutes) {
+            Toggle(isOn: $store.ttsSettings.backgroundPlayback) {
+                HStack(spacing: 4) {
+                    Text("后台播放")
+                    infoButton("后台播放",
+                               SettingsInfoText.backgroundPlayback(
+                                   enabled: store.ttsSettings.backgroundPlayback))
+                }
+            }
+            Picker(selection: $store.ttsSettings.sleepMinutes) {
                 Text("不定时").tag(0)
                 Text("15 分钟").tag(15)
                 Text("30 分钟").tag(30)
                 Text("60 分钟").tag(60)
+            } label: {
+                HStack(spacing: 4) {
+                    Text("睡眠定时")
+                    infoButton("睡眠定时", SettingsInfoText.sleep)
+                }
             }
             Picker("按章睡眠", selection: $store.ttsSettings.sleepChapters) {
                 Text("不按章停").tag(0)
@@ -209,70 +231,83 @@ struct SettingsView: View {
                 Text("播完 5 章停").tag(5)
                 Text("播完 10 章停").tag(10)
             }
-            detailText("分钟与按章两种睡眠定时并列，任一先到先停。")
         }
     }
 
     private var dailyGoalSection: some View {
         settingsCard("每日阅读目标", icon: "target") {
-            Stepper("目标 \(store.dailyGoalMinutes) 分钟",
-                    value: $store.dailyGoalMinutes,
-                    in: DailyGoalLogic.goalRange, step: 5)
-            Text("今日已读 \(Int(store.todayReadingSeconds / 60)) 分钟（\(Int(store.dailyGoalProgress * 100))%）\(store.dailyGoalAchieved ? "，已达成" : "")。阅读时长按阅读页前台停留累计，挂机不计。")
+            Stepper(value: $store.dailyGoalMinutes,
+                    in: DailyGoalLogic.goalRange, step: 5) {
+                HStack(spacing: 4) {
+                    Text("目标 \(store.dailyGoalMinutes) 分钟")
+                    infoButton("每日阅读目标", SettingsInfoText.dailyGoal)
+                }
+            }
+            Text("今日已读 \(Int(store.todayReadingSeconds / 60)) 分钟（\(Int(store.dailyGoalProgress * 100))%）\(store.dailyGoalAchieved ? "，已达成" : "")")
                 .font(.caption2).foregroundStyle(.secondary)
         }
     }
 
     private var wifiSection: some View {
         settingsCard("WiFi 传书", icon: "wifi") {
-            Button {
-                showWiFi = true
-            } label: {
-                HStack {
-                    Label("传书服务（二维码/开关）", systemImage: "wifi")
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption).foregroundStyle(.tertiary)
+            HStack(spacing: 4) {
+                Button {
+                    showWiFi = true
+                } label: {
+                    HStack {
+                        Label("传书服务（二维码/开关）", systemImage: "wifi")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption).foregroundStyle(.tertiary)
+                    }
                 }
+                .foregroundStyle(.primary)
+                infoButton("WiFi 传书", SettingsInfoText.wifi)
             }
-            .foregroundStyle(.primary)
-            detailText("同一局域网浏览器上传书籍，默认关；开启后离开页面不关，首页有状态入口，手动关或杀进程才止。服务无鉴权，仅限可信局域网。")
         }
     }
 
     private var backupSection: some View {
         settingsCard("数据备份", icon: "externaldrive") {
-            Button {
-                do {
-                    backupDocument = BackupFileDocument(
-                        data: try store.makeBackupData())
-                    showBackupExporter = true
-                } catch {
-                    backupError = "导出失败：\(error.localizedDescription)"
+            HStack(spacing: 4) {
+                Button {
+                    do {
+                        backupDocument = BackupFileDocument(
+                            data: try store.makeBackupData())
+                        showBackupExporter = true
+                    } catch {
+                        backupError = "导出失败：\(error.localizedDescription)"
+                    }
+                } label: {
+                    Label("导出备份", systemImage: "square.and.arrow.up")
                 }
-            } label: {
-                Label("导出备份", systemImage: "square.and.arrow.up")
+                .foregroundStyle(.primary)
+                infoButton("数据备份", SettingsInfoText.backup)
+                Spacer()
             }
-            .foregroundStyle(.primary)
             Button {
                 showBackupImporter = true
             } label: {
                 Label("导入备份", systemImage: "square.and.arrow.down")
             }
             .foregroundStyle(.primary)
-            detailText("单个 .nrbackup 文件含书架原书、进度、阅读/听书设置、书签与笔记。明确不含 Azure 密钥与导入听书配置（可能带 token），换机导入后需自行重填密钥、重导配置。导入时同书以备份为准，本机其它书保留。")
         }
     }
 
     private var formatsSection: some View {
         settingsCard("格式支持", icon: "doc.on.doc") {
+            HStack(spacing: 4) {
+                Text("可导入格式").font(.footnote)
+                    .foregroundStyle(.secondary)
+                infoButton("格式支持", SettingsInfoText.formats)
+                Spacer()
+            }
             FlowLayout(spacing: 5) {
                 ForEach(Self.importableFormats, id: \.self) { format in
                     formatChip(format)
                 }
             }
             .padding(.vertical, 2)
-            detailText("带 * 的 AZW3 / UMD 尚无真实文件样本验证（构造样本/规格验证：AZW3 内嵌图映射、UMD 真实块序变体未证），导入异常请保留样本。部分支持：CHM LZX 实验性 · DJVU 的 JPEG/G4 层不支持。DRM 书无法打开，扫描版 PDF 不做 OCR，解不了会说明原因。")
         }
     }
 
@@ -281,7 +316,10 @@ struct SettingsView: View {
             LabeledContent("书库",
                            value: "\(store.books.count) 本 · \(byteText(libraryBytes))")
             HStack {
-                Text("朗读音频缓存")
+                HStack(spacing: 4) {
+                    Text("朗读音频缓存")
+                    infoButton("朗读音频缓存", SettingsInfoText.audioCache)
+                }
                 Spacer()
                 Text("\(audioCacheStats.count) 个 · \(byteText(audioCacheStats.bytes))")
                     .foregroundStyle(.secondary)
@@ -292,7 +330,6 @@ struct SettingsView: View {
                 }
                 .disabled(audioCacheStats.count == 0)
             }
-            detailText("清除只清已播缓存；已下载章节音频豁免清除，在目录或听书页删除下载才释放。")
             LabeledContent("导入字体", value: "\(store.customFonts.count) 个")
             // 阅读统计真实数（第九波 D-46）
             LabeledContent("累计阅读时长",
@@ -320,6 +357,12 @@ struct SettingsView: View {
                 LabeledContent("版本", value: versionText)
             }
             .foregroundStyle(.primary)
+            HStack(spacing: 4) {
+                Text("数据存放").font(.footnote)
+                    .foregroundStyle(.secondary)
+                infoButton("数据与关于", SettingsInfoText.privacy)
+                Spacer()
+            }
             if developerModeEnabled {
                 Button {
                     showDeveloperMode = true
@@ -333,7 +376,6 @@ struct SettingsView: View {
                 }
                 .foregroundStyle(.primary)
             }
-            detailText("书与设置只存本机沙盒；Azure 密钥只存 Keychain。")
         }
     }
 
@@ -480,5 +522,59 @@ struct BackupFileDocument: FileDocument {
     }
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: data)
+    }
+}
+
+/// D-134 设置选项说明目录：页面不平铺说明，
+/// 全部收进选项旁 ⓘ 点击查看，文案与原平铺一致
+enum SettingsInfoText {
+    static let launch = "开（默认）：冷启动自动打开上次听书（没有则最近在读）的书并定位到上次位置，不自动朗读，点悬浮球或朗读钮开始；从后台回前台不会重复触发。关：启动停在首页。"
+    static func backgroundPlayback(enabled: Bool) -> String {
+        enabled
+            ? "开：切后台/锁屏继续朗读。在容器（如 LiveStore）内运行时，后台能否持续取决于宿主保活，宿主被系统挂起则会暂停。"
+            : "关：切到后台自动暂停朗读，回前台在朗读页继续。"
+    }
+    static let sleep = "分钟与按章两种睡眠定时并列，任一先到先停。"
+    static let dailyGoal = "阅读时长按阅读页前台停留累计，挂机不计。"
+    static let wifi = "同一局域网浏览器上传书籍，默认关；开启后离开页面不关，首页有状态入口，手动关或杀进程才止。服务无鉴权，仅限可信局域网。"
+    static let backup = "单个 .nrbackup 文件含书架原书、进度、阅读/听书设置、书签与笔记。明确不含 Azure 密钥与导入听书配置（可能带 token），换机导入后需自行重填密钥、重导配置。导入时同书以备份为准，本机其它书保留。"
+    static let formats = "带 * 的 AZW3 / UMD 尚无真实文件样本验证（构造样本/规格验证：AZW3 内嵌图映射、UMD 真实块序变体未证），导入异常请保留样本。部分支持：CHM LZX 实验性 · DJVU 的 JPEG/G4 层不支持。DRM 书无法打开，扫描版 PDF 不做 OCR，解不了会说明原因。"
+    static let audioCache = "清除只清已播缓存；已下载章节音频豁免清除，在目录或听书页删除下载才释放。"
+    static let privacy = "书与设置只存本机沙盒；Azure 密钥只存 Keychain。"
+
+    /// 全部静态说明（单测锁定无空文案）
+    static var allStatic: [String] {
+        [launch, sleep, dailyGoal, wifi, backup,
+         formats, audioCache, privacy]
+    }
+}
+
+/// 选项旁 ⓘ：点击弹出说明，不占页面排版
+struct SettingInfoButton: View {
+    let title: String
+    let text: String
+    let accent: Color
+    @State private var presented = false
+
+    var body: some View {
+        Button {
+            presented = true
+        } label: {
+            Image(systemName: "info.circle")
+                .font(.footnote)
+                .foregroundStyle(accent)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title)说明")
+        .popover(isPresented: $presented) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title).font(.headline)
+                Text(text).font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16)
+            .frame(maxWidth: 320, alignment: .leading)
+            .presentationCompactAdaptation(.popover)
+        }
     }
 }
