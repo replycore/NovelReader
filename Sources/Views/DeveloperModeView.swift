@@ -1,13 +1,32 @@
 import SwiftUI
 
-/// 开发者模式入口判定（D-124）：设置页版本号连点
-/// 五次进入；两次点按间隔超 2 秒重新计数，防日常
-/// 误触累计。开启后设置页常显「开发者模式」入口
-/// （AppStorage 持久化），模拟断网等开发者项集中
-/// 在单独页面，不再混在听书高级区。
+/// 开发者模式入口判定（D-124/D-129）：设置页版本号
+/// 连点五次进入；两次点按间隔超 2 秒重新计数，防
+/// 日常误触累计。开启只在本次 App 生命周期有效
+/// （进程内存标记，不落盘）：本次运行内设置页常显
+/// 「开发者模式」入口，杀进程/重启后隐藏，须连点
+/// 五次重新开启。模拟断网等开发者项集中在单独
+/// 页面，不再混在听书高级区。
 enum DeveloperModePolicy {
     static let requiredTaps = 5
     static let tapWindowSeconds: TimeInterval = 2
+
+    /// 旧版（D-124）持久化键，D-129 起不再读取，
+    /// 设置页出现时清掉残留，避免误以为仍持久化。
+    static let legacyPersistedKey = "developerModeEnabled"
+
+    /// 本次生命周期是否已开启：静态变量随进程生灭，
+    /// 重启自动回 false，不写 UserDefaults/文件。
+    static var isUnlockedThisLaunch = false
+
+    static func unlockForThisLaunch() {
+        isUnlockedThisLaunch = true
+    }
+
+    static func clearLegacyPersistedFlag(
+        defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: legacyPersistedKey)
+    }
 
     /// 返回新计数与是否达成进入：间隔超窗从 1 重数，
     /// 达成五次返回 0（下次重新计数）。

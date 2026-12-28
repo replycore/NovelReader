@@ -18,10 +18,12 @@ struct SettingsView: View {
     @State private var pendingBackupSummary = ""
     @State private var backupError: String?
     @State private var backupDoneMessage: String?
-    // 开发者模式（D-124）：版本号连点五次进入，
-    // 开启后常显入口
-    @AppStorage("developerModeEnabled")
-    private var developerModeEnabled = false
+    // 开发者模式（D-124/D-129）：版本号连点五次进入，
+    // 开启只在本次生命周期有效（进程内存标记），
+    // 重启隐藏须重新连点；初值取本次是否已开启，
+    // 设置页关掉再打开入口仍在
+    @State private var developerModeEnabled =
+        DeveloperModePolicy.isUnlockedThisLaunch
     @State private var versionTapCount = 0
     @State private var lastVersionTapAt: Date?
     @State private var showDeveloperMode = false
@@ -223,6 +225,7 @@ struct SettingsView: View {
                 versionTapCount = result.count
                 lastVersionTapAt = Date()
                 if result.unlocked {
+                    DeveloperModePolicy.unlockForThisLaunch()
                     developerModeEnabled = true
                     showDeveloperMode = true
                 }
@@ -282,6 +285,11 @@ struct SettingsView: View {
                 .onAppear {
                     audioCacheStats = TTSAudioCache.stats()
                     libraryBytes = store.libraryDiskBytes()
+                    // D-129：清旧版持久化残留，入口显隐
+                    // 只认本次生命周期标记
+                    DeveloperModePolicy.clearLegacyPersistedFlag()
+                    developerModeEnabled =
+                        DeveloperModePolicy.isUnlockedThisLaunch
                 }
                 .fileExporter(isPresented: $showBackupExporter,
                               document: backupDocument,
