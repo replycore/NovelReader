@@ -88,6 +88,22 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 远程命令上下句跳转目标，播放循环下一圈消费（D-40）
     private var pendingJump: Int?
     private var wasPlayingBeforeInterruption = false
+    /// 中断开始时刻/期间用户手动暂停/延迟恢复记账
+    /// （D-141）：ended 不带 shouldResume 的短中断
+    /// （Siri 通知播报）也自动恢复；用户中断期间
+    /// 手动暂停则取消；其它音频仍在播则挂起等
+    /// silenceSecondaryAudioHint 结束再续。
+    private var interruptionBeganAt: Date?
+    private var userPausedDuringInterruption = false
+    private var deferredInterruptionResume = false
+    private var interruptionResumeTask: Task<Void, Never>?
+    /// 中断/暂停期间当前句被系统取消（离线合成器
+    /// didCancel、在线播放器 finish successfully=false）：
+    /// 不放行播放循环推进下一句，resume 时重读本句
+    /// （D-141），否则跳过本句剩余或假播放卡死。
+    private var offlineUtteranceCancelledWhilePaused = false
+    private var onlinePlayerFailedWhilePaused = false
+    private var currentUtterance: AVSpeechUtterance?
     private var sleepTask: Task<Void, Never>?
     /// 睡眠定时截止时间（审计 H1）：自动续章不重置，仅手动
     /// 开始朗读/播放中改定时才重排；试听与手动停止清除。
@@ -151,6 +167,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleInterruption(_:)),
             name: AVAudioSession.interruptionNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleSilenceHint(_:)),
+            name: AVAudioSession.silenceSecondaryAudioHintNotification,
+            object: nil)
     }
 
     /// 锁屏/控制中心远程命令：播放/暂停/上下句（D-40）。
@@ -188,8 +208,13 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         }
     }
 
-    /// 音频中断（来电等）：中断开始若在播则暂停记账，
-    /// 中断结束且系统建议续播、此前在播则续播（D-40）。
+    /// 音频中断（Siri 通知播报/来电/闹钟等，D-40/D-141）：
+    /// 开始时若在播则暂停记账；结束时按
+    /// AudioInterruptionPolicy 自动恢复——不只认系统
+    /// shouldResume（短播报 ended 常不带该标记，旧实现
+    /// 因此一直停在暂停态），中断前在播、期间用户没
+    /// 手动暂停、其它音频没占用即续；其它音频仍在播
+    /// 则延迟到其结束通知再续。
     @objc private nonisolated func handleInterruption(_ notification: Notification) {
         guard let info = notification.userInfo,
               let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -199,18 +224,96 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         Task { @MainActor in
             switch type {
             case .began:
+                self.interruptionResumeTask?.cancel()
+                self.interruptionResumeTask = nil
+                self.deferredInterruptionResume = false
+                self.interruptionBeganAt = Date()
+                self.userPausedDuringInterruption = false
                 self.wasPlayingBeforeInterruption =
                     self.state == .playing || self.state == .synthesizing
-                if self.wasPlayingBeforeInterruption { self.pause() }
-            case .ended:
-                if shouldResume, self.wasPlayingBeforeInterruption {
-                    self.configureAudioSession()
-                    self.resume()
+                if self.wasPlayingBeforeInterruption {
+                    self.pauseForInterruption()
                 }
-                self.wasPlayingBeforeInterruption = false
+            case .ended:
+                let duration = self.interruptionBeganAt
+                    .map { Date().timeIntervalSince($0) } ?? 0
+                let otherAudioPlaying = AVAudioSession.sharedInstance()
+                    .secondaryAudioShouldBeSilencedHint
+                if AudioInterruptionPolicy.shouldAutoResume(
+                    wasPlayingBeforeInterruption:
+                        self.wasPlayingBeforeInterruption,
+                    userPausedDuringInterruption:
+                        self.userPausedDuringInterruption,
+                    shouldResumeHint: shouldResume,
+                    interruptionDuration: duration,
+                    otherAudioPlaying: otherAudioPlaying) {
+                    self.attemptInterruptionResume()
+                } else if AudioInterruptionPolicy.shouldDeferResume(
+                    wasPlayingBeforeInterruption:
+                        self.wasPlayingBeforeInterruption,
+                    userPausedDuringInterruption:
+                        self.userPausedDuringInterruption,
+                    shouldResumeHint: shouldResume,
+                    interruptionDuration: duration,
+                    otherAudioPlaying: otherAudioPlaying) {
+                    // 其它音频仍在播：挂起，等其结束通知
+                    self.deferredInterruptionResume = true
+                } else {
+                    self.clearInterruptionAccounting()
+                }
             @unknown default:
                 break
             }
+        }
+    }
+
+    /// 其它非混音音频结束（D-141）：有挂起的延迟
+    /// 恢复则此时续播；无挂起不做任何事（不擅自
+    /// 续播用户手动暂停的朗读）。
+    @objc private nonisolated func handleSilenceHint(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let raw = info[AVAudioSessionSilenceSecondaryAudioHintTypeKey]
+                as? UInt,
+              let type = AVAudioSession.SilenceSecondaryAudioHintType(
+                rawValue: raw) else { return }
+        Task { @MainActor in
+            guard type == .end, self.deferredInterruptionResume,
+                  !self.userPausedDuringInterruption,
+                  self.wasPlayingBeforeInterruption else { return }
+            self.deferredInterruptionResume = false
+            self.attemptInterruptionResume()
+        }
+    }
+
+    private func clearInterruptionAccounting() {
+        wasPlayingBeforeInterruption = false
+        interruptionBeganAt = nil
+        userPausedDuringInterruption = false
+        deferredInterruptionResume = false
+    }
+
+    /// 中断结束自动恢复（D-141）：会话重激活/播放器
+    /// play 偶发失败时有限次间隔重试；全部失败保持
+    /// 暂停态（不假装 playing 无声卡死），用户可手动续。
+    private func attemptInterruptionResume() {
+        interruptionResumeTask?.cancel()
+        interruptionResumeTask = Task { @MainActor [weak self] in
+            for delay in AudioInterruptionPolicy
+                .resumeRetryDelaysSeconds {
+                if delay > 0 {
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(delay * 1_000_000_000))
+                }
+                guard let self, !Task.isCancelled,
+                      self.wasPlayingBeforeInterruption,
+                      !self.userPausedDuringInterruption,
+                      self.state == .paused else { return }
+                if self.resume(fromInterruptionResume: true) {
+                    self.clearInterruptionAccounting()
+                    return
+                }
+            }
+            self?.clearInterruptionAccounting()
         }
     }
 
@@ -332,7 +435,21 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         Task { await playFrom(index: startIndex, generation: gen) }
     }
 
+    /// 手动/远程/后台动作暂停：中断期间手动暂停
+    /// 取消自动恢复记账（D-141），哪怕状态已是
+    /// 中断暂停态、下面的 guard 会直接返回。
     func pause() {
+        if interruptionBeganAt != nil
+            || deferredInterruptionResume {
+            userPausedDuringInterruption = true
+            deferredInterruptionResume = false
+            interruptionResumeTask?.cancel()
+            interruptionResumeTask = nil
+        }
+        pauseForInterruption()
+    }
+
+    private func pauseForInterruption() {
         guard state == .playing || state == .synthesizing else { return }
         pauseRequested = true
         // 冻结淡出（D-54）：取消按章渐弱任务，音量定格
@@ -352,15 +469,46 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         // 暂停保留缓存，预合成继续补满
     }
 
-    func resume() {
-        guard state == .paused else { return }
+    /// 继续朗读。返回是否真正启动（D-141）：会话
+    /// 重激活失败、播放器 play()/合成器 continue
+    /// 返回 false 时回滚暂停态返回 false，供中断
+    /// 自动恢复重试；旧实现吞失败置 playing，
+    /// 表现为假播放无声、播放循环永不推进。
+    @discardableResult
+    func resume(fromInterruptionResume: Bool = false) -> Bool {
+        guard state == .paused else { return false }
+        // 会话激活失败保留中断记账：自动恢复重试与
+        // ended 后续播都还要靠它，不能先清（D-141）
+        guard configureAudioSession() else { return false }
         pauseRequested = false
-        configureAudioSession()
-        if speechSynthesizer.isPaused {
-            speechSynthesizer.continueSpeaking()
+        if offlineUtteranceCancelledWhilePaused {
+            // 本句合成被系统取消：重读本句，播放循环
+            // 仍在 waitForPlaybackEnd 等本句结束
+            offlineUtteranceCancelledWhilePaused = false
+            guard sentences.indices.contains(currentSentenceIndex)
+            else {
+                pauseRequested = true
+                return false
+            }
+            speakOffline(sentence: sentences[currentSentenceIndex])
             state = .playing
-        } else if player != nil {
-            player?.play()
+        } else if speechSynthesizer.isPaused {
+            guard speechSynthesizer.continueSpeaking() else {
+                pauseRequested = true
+                return false
+            }
+            state = .playing
+        } else if let player {
+            if onlinePlayerFailedWhilePaused {
+                onlinePlayerFailedWhilePaused = false
+                player.currentTime = 0
+            }
+            guard player.play() else {
+                pauseRequested = true
+                state = .paused
+                updateNowPlaying()
+                return false
+            }
             state = .playing
             startWarnWatch(index: currentSentenceIndex,
                            generation: generation)
@@ -377,6 +525,14 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                                player.duration - player.currentTime, 0))
         }
         updateNowPlaying()
+        // 续播成功才清中断记账；手动续播同时取消
+        // 挂起的自动恢复重试，ended 不再重复续
+        clearInterruptionAccounting()
+        if !fromInterruptionResume {
+            interruptionResumeTask?.cancel()
+            interruptionResumeTask = nil
+        }
+        return true
     }
 
     /// 播前暂停等待：合成中被暂停时在此挂起，resume/跳句放行。
@@ -433,7 +589,12 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         currentChapterIndex = -1
         pauseRequested = false
         pendingJump = nil
-        wasPlayingBeforeInterruption = false
+        clearInterruptionAccounting()
+        interruptionResumeTask?.cancel()
+        interruptionResumeTask = nil
+        offlineUtteranceCancelledWhilePaused = false
+        onlinePlayerFailedWhilePaused = false
+        currentUtterance = nil
         pauseContinuation?.resume()
         pauseContinuation = nil
         if state != .idle { state = .idle }
@@ -1073,6 +1234,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             percent: settings.offlinePitch)
         utterance.volume = OfflineVoicePolicy.volume(
             percent: settings.offlineVolume)
+        currentUtterance = utterance
         speechSynthesizer.speak(utterance)
     }
 
@@ -1496,15 +1658,23 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         return data
     }
 
-    private func configureAudioSession() {
+    /// 配置并激活音频会话，返回是否成功（D-141）：
+    /// 中断恢复靠它判重试，其余调用方忽略返回值。
+    @discardableResult
+    private func configureAudioSession() -> Bool {
         let session = AVAudioSession.sharedInstance()
         // 独占音频（D-79）：开=不混音打断其它音频；
         // 关=mixWithOthers 与其它音频共存
         let options: AVAudioSession.CategoryOptions =
             settings.exclusiveAudio ? [] : [.mixWithOthers]
-        try? session.setCategory(.playback, mode: .spokenAudio,
-                                 options: options)
-        try? session.setActive(true)
+        do {
+            try session.setCategory(.playback, mode: .spokenAudio,
+                                    options: options)
+            try session.setActive(true)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// 朗读中改按章睡眠（第十五波 D-54 审计：旧实现
@@ -1653,6 +1823,15 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
 extension AzureTTSPlayer: AVAudioPlayerDelegate {
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor in
+            // 只认当前播放器：跳句/停止后旧播放器的
+            // 迟到回调不放行新句的等待（D-141 同形扫）
+            guard player === self.player else { return }
+            if !flag, self.pauseRequested {
+                // 中断/暂停期间被系统停掉：不推进下一句，
+                // resume 时从句首重播本句
+                self.onlinePlayerFailedWhilePaused = true
+                return
+            }
             self.playbackContinuation?.resume()
             self.playbackContinuation = nil
         }
@@ -1660,18 +1839,24 @@ extension AzureTTSPlayer: AVAudioPlayerDelegate {
 
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         Task { @MainActor in
+            guard player === self.player else { return }
+            if self.pauseRequested {
+                self.onlinePlayerFailedWhilePaused = true
+                return
+            }
             self.playbackContinuation?.resume()
             self.playbackContinuation = nil
         }
     }
 }
 
-
 extension AzureTTSPlayer: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(
         _ synthesizer: AVSpeechSynthesizer,
         didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor in
+            guard utterance === self.currentUtterance else { return }
+            self.currentUtterance = nil
             self.playbackContinuation?.resume()
             self.playbackContinuation = nil
         }
@@ -1681,6 +1866,14 @@ extension AzureTTSPlayer: AVSpeechSynthesizerDelegate {
         _ synthesizer: AVSpeechSynthesizer,
         didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor in
+            guard utterance === self.currentUtterance else { return }
+            if self.pauseRequested {
+                // 中断/暂停期间本句被系统取消：不推进
+                // 下一句，resume 时重读本句（D-141）
+                self.offlineUtteranceCancelledWhilePaused = true
+                return
+            }
+            self.currentUtterance = nil
             self.playbackContinuation?.resume()
             self.playbackContinuation = nil
         }
