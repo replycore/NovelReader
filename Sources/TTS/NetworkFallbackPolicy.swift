@@ -43,6 +43,72 @@ enum NetworkFallbackPolicy {
         return (next..<end).allSatisfy { cachedIndices.contains($0) }
     }
 
+    // MARK: - 失败句间隔重置重试（D-140）
+
+    /// 预缓存失败句的重置间隔（秒）：合成入口内已有
+    /// 3 次尝试退避（0.5/1.5s），整轮仍失败后不能
+    /// 永久记账排除——旧实现 failedIndices 永不重排，
+    /// 只能等播到该句再整轮重试，期间窗口不再补，
+    /// 播到时长时间静默。改为间隔重置：轮次越靠后
+    /// 间隔越长（5/10/20/30 封顶），网络恢复后自动
+    /// 补满提前缓存目标，不用等播到见底才发现。
+    static func retryResetDelaySeconds(round: Int) -> Double {
+        switch round {
+        case ...1: return 5
+        case 2: return 10
+        case 3: return 20
+        default: return 30
+        }
+    }
+
+    /// 失败句是否到重置重试时间：仅网络类可重试失败；
+    /// 配置类失败重置无用，仍播到时明确报错。
+    static func shouldResetFailedRetry(
+        retryable: Bool, failedAt: Date, now: Date,
+        round: Int) -> Bool {
+        retryable && now.timeIntervalSince(failedAt)
+            >= retryResetDelaySeconds(round: round)
+    }
+
+    /// 最后一句缓存混音提醒（D-140 近句末口径）：
+    /// 当前句是最后一句缓存（下一句未缓存）、句末
+    /// 临近（剩余 <=6 秒，提示约 3.4 秒能在句内
+    /// 混完）、且网络问题已证实（下一句/窗口内有
+    /// 网络类失败记账，或下一句合成已挂起 >=8 秒
+    /// 无结果）才提醒。句还长时先靠间隔重置重试
+    /// 补缓存，补上就不提醒，避免一失败就频繁提示。
+    static func shouldWarnLastCachedNearEnd(
+        currentIndex: Int, sentenceCount: Int,
+        cachedIndices: Set<Int>,
+        retryableFailedIndices: Set<Int>,
+        nextInFlightSeconds: Double?,
+        remainingSeconds: Double) -> Bool {
+        let next = currentIndex + 1
+        guard next < sentenceCount,
+              !cachedIndices.contains(next),
+              remainingSeconds <= 6 else { return false }
+        if retryableFailedIndices.contains(where: { $0 >= next }) {
+            return true
+        }
+        return (nextInFlightSeconds ?? 0) >= 8
+    }
+
+    /// 播到未缓存句的等待上限（秒，D-140）：
+    /// 连续朗读边界（上一句刚播完）只等 3 秒宽限，
+    /// 合成任务继续在后台跑，超时先降级本地接读
+    /// 不长静默（后台无声还可能被系统挂起）；已证实
+    /// 网络类失败的句 0 等待直接降级；冷启动/跳句
+    /// 首句与试听无上限等合成（无上一句可衔接，
+    /// 试听不降级）。nil=不限时。
+    static func boundaryWaitSeconds(
+        isContinuousBoundary: Bool,
+        knownRetryableFailure: Bool,
+        isPreview: Bool) -> Double? {
+        if isPreview { return nil }
+        if knownRetryableFailure { return 0 }
+        return isContinuousBoundary ? 3 : nil
+    }
+
     /// 恢复在线的起始句：本地已读句的下一句，不重复。
     static func resumeOnlineIndex(afterOfflineIndex index: Int) -> Int {
         index + 1
