@@ -1147,7 +1147,8 @@ struct HomeView: View {
                                bookID: book.id),
                        resetSleepTimer: !isAutoContinue,
                        isFinalSleepChapter: quickSleepRemaining == 1,
-                       bookID: book.id, chapterIndex: index)
+                       bookID: book.id, chapterIndex: index,
+                       paragraphIndices: plan.paragraphIndices)
         // play() 内清回调，起播后挂跨章续读（同书内）
         let token = quickListenToken
         ttsPlayer.onNaturalFinish = {
@@ -1172,15 +1173,6 @@ struct HomeView: View {
                                  isAutoContinue: true)
             }
         }
-        store.recordListening(
-            book: book, chapterIndex: index,
-            chapterTitle: chapter.title,
-            sentenceIndex: startSentence,
-            sentenceExcerpt: plan.sentences[startSentence],
-            paragraphIndex: plan.paragraphIndices.indices
-                .contains(startSentence)
-                && plan.paragraphIndices[startSentence] >= 0
-                ? plan.paragraphIndices[startSentence] : nil)
     }
 
     /// 长按菜单：移入分组 / 编辑书籍信息（书名作者封面分组，D-58）/ 删除

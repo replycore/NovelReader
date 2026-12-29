@@ -775,8 +775,9 @@ struct ReaderView: View {
 
     private func readerObservationModifiers<Content: View>(_ content: Content) -> some View {
         content
-            // 听书历史记录（D-52）：本视图朗读中句下标变化即记，
-            // 试听与别书播放不记
+            // 朗读跟随（D-68）：句下标变化同步卷页锚点；
+            // 位置记录已移 App 层记录器（D-136），
+            // 后台/退首页也实时落盘，不靠本视图
             .onChange(of: ttsPlayer.currentSentenceIndex) { _, sentence in
                 // 卷页朗读跟随（D-68）：高亮段不在当前页时锚点跟过去，
                 // pageCurl 同步跳页（无动画，不打断卷页手势外状态）
@@ -796,7 +797,6 @@ struct ReaderView: View {
                         curlAnchorChunk = 0
                     }
                 }
-                recordListeningHistory(sentenceIndex: sentence)
                 checkChapterPreload()
             }
             // 朗读中改按章睡眠立即生效（D-54 审计）：remaining
@@ -4137,26 +4137,6 @@ struct ReaderView: View {
         ttsPlayer.stopAndClearCallbacks()
     }
 
-    /// 听书历史记录（第十三波 D-52）：只记本视图发起的
-    /// 非试听朗读，句下标/摘录取播放器当前句。
-    private func recordListeningHistory(sentenceIndex: Int) {
-        guard let listeningChapterIndex,
-              ttsPlayer.isActive, !ttsPlayer.isPreviewPlayback,
-              sentenceIndex >= 0,
-              ttsPlayer.sentences.indices.contains(sentenceIndex),
-              chapters.indices.contains(listeningChapterIndex)
-        else { return }
-        store.recordListening(
-            book: book, chapterIndex: listeningChapterIndex,
-            chapterTitle: chapters[listeningChapterIndex].title,
-            sentenceIndex: sentenceIndex,
-            sentenceExcerpt: ttsPlayer.sentences[sentenceIndex],
-            paragraphIndex: currentPlanParagraphIndices.indices
-                .contains(sentenceIndex)
-                && currentPlanParagraphIndices[sentenceIndex] >= 0
-                ? currentPlanParagraphIndices[sentenceIndex] : nil)
-    }
-
     /// 章节预加载触发（第十三波 D-52）：接近章末后台预热
     /// 下一章句计划+内嵌图，接近章首预热上一章；缓存只留
     /// 当前+相邻章。不预合成音频（提前缓存管那件事）。
@@ -4359,19 +4339,8 @@ struct ReaderView: View {
                        resetSleepTimer: !isAutoContinue,
                        isFinalSleepChapter:
                            sleepChaptersRemaining == 1,
-                       bookID: book.id, chapterIndex: chapterIndex)
-        // 起播即记历史（句下标变化时再持续更新）
-        if plan.sentences.indices.contains(startSentence) {
-            store.recordListening(
-                book: book, chapterIndex: chapterIndex,
-                chapterTitle: chapter.title,
-                sentenceIndex: startSentence,
-                sentenceExcerpt: plan.sentences[startSentence],
-                paragraphIndex: plan.paragraphIndices.indices
-                    .contains(startSentence)
-                    && plan.paragraphIndices[startSentence] >= 0
-                    ? plan.paragraphIndices[startSentence] : nil)
-        }
+                       bookID: book.id, chapterIndex: chapterIndex,
+                       paragraphIndices: plan.paragraphIndices)
     }
 }
 

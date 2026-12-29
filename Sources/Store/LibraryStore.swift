@@ -67,13 +67,16 @@ final class LibraryStore: ObservableObject {
     @Published var listeningHistory: [ListeningHistoryEntry] = [] {
         didSet { if !suppressHistorySave { saveSettings() } }
     }
-    /// 听书历史落盘合并（第十五波 D-54 审计）：句下标
-    /// 每句变化都记历史，旧实现每句整包写 settings.json；
-    /// 记录时抑制即时落盘，5 秒内合并写一次（内存位置
-    /// 始终最新，崩溃至多丢 5 秒内位置）。删/清历史
-    /// 不抑制、立即落盘。
+    /// 听书历史落盘节流（D-54 合并、D-136 改前沿）：
+    /// 旧实现每记一句就取消重排 5 秒尾随任务，停播
+    /// 后进程挂起/被杀，尾随那笔永不落盘。改前沿
+    /// 节流：距上次落盘 ≥2 秒立即写，间隔内才尾随
+    /// 合并；暂停/停止/进后台 flushListeningHistory
+    /// 强制刷。删/清历史不抑制、立即落盘。
     private var suppressHistorySave = false
     private var historySaveTask: Task<Void, Never>?
+    private var lastHistorySaveAt: Date?
+    private var historyDirty = false
     /// 启动时数据文件损坏隔离提示（审计 H3），首页弹窗一次
     @Published var loadWarning: String?
     /// 章节修正状态缓存（D-132）：章节加载时顺带判定
@@ -594,12 +597,29 @@ final class LibraryStore: ObservableObject {
                 updatedAt: Date()),
             into: listeningHistory)
         suppressHistorySave = false
-        historySaveTask?.cancel()
-        historySaveTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
-            guard !Task.isCancelled else { return }
-            self?.saveSettings()
+        historyDirty = true
+        if ListeningPositionPolicy.shouldSaveNow(
+            lastSaveAt: lastHistorySaveAt, now: Date()) {
+            flushListeningHistory()
+        } else if historySaveTask == nil {
+            historySaveTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled else { return }
+                self?.historySaveTask = nil
+                self?.flushListeningHistory()
+            }
         }
+    }
+
+    /// 强制刷听书历史落盘（D-136）：暂停/停止/失败/
+    /// 进后台调用，停播后被杀也不丢当前位置。
+    func flushListeningHistory() {
+        historySaveTask?.cancel()
+        historySaveTask = nil
+        guard historyDirty else { return }
+        historyDirty = false
+        lastHistorySaveAt = Date()
+        saveSettings()
     }
 
     func removeListeningHistory(bookID: UUID) {

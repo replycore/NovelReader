@@ -78,6 +78,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 与 sentences 等长：对话句标记（D-53 多音色），
     /// 缺省/试听为空数组全旁白
     private var dialogueFlags: [Bool] = []
+    /// 与 sentences 等长：句所在段下标（D-136），
+    /// 位置记录器据此实时落盘章+段+句，不依赖视图；
+    /// 标题句为 -1，试听为空
+    private(set) var paragraphIndices: [Int] = []
     /// 用户/后台/中断暂停请求：合成中暂停也生效，播前等待（D-40）
     private var pauseRequested = false
     private var pauseContinuation: CheckedContinuation<Void, Never>?
@@ -249,7 +253,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
               pronunciationRules: [PronunciationRule] = [],
               isPreview: Bool = false, resetSleepTimer: Bool = true,
               isFinalSleepChapter: Bool = false,
-              bookID: UUID? = nil, chapterIndex: Int = -1) {
+              bookID: UUID? = nil, chapterIndex: Int = -1,
+              paragraphIndices: [Int] = []) {
         // 自动续章保留原睡眠截止（H1）；试听清回调防误续章（H2）
         let preservedDeadline = (resetSleepTimer || isPreview)
             ? nil : sleepDeadline
@@ -282,6 +287,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         currentChapterIndex = isPreview ? -1 : chapterIndex
         self.pauseOverrides = pauseOverrides
         self.dialogueFlags = dialogueFlags
+        self.paragraphIndices = paragraphIndices
         generation += 1
         let gen = generation
         configureAudioSession()

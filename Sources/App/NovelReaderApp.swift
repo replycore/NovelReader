@@ -21,6 +21,10 @@ struct NovelReaderApp: App {
     /// 灵动岛/锁屏听书同步（D-111）
     @StateObject private var liveActivity =
         ListeningLiveActivityManager()
+    /// 听书位置实时记录（D-136）：App 层订阅播放器，
+    /// 后台/首页/锁屏都实时落盘，不依赖视图存活
+    @StateObject private var positionRecorder =
+        ListeningPositionRecorder()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -46,6 +50,8 @@ struct NovelReaderApp: App {
                 // 开=不暂停，容器内取决于宿主保活
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background {
+                        // 进后台先刷当前位置（D-136）
+                        store.flushListeningHistory()
                         ttsPlayer.handleEnterBackground(
                             backgroundPlaybackEnabled: store.ttsSettings.backgroundPlayback,
                             action: store.ttsSettings.backgroundPauseAction)
@@ -54,6 +60,8 @@ struct NovelReaderApp: App {
                 .task {
                     liveActivity.bind(player: ttsPlayer,
                                       store: store)
+                    positionRecorder.bind(player: ttsPlayer,
+                                          store: store)
                 }
                 // 灵动岛/锁屏点按（D-111）：进全屏听书，
                 // 首页/阅读页按当前所在页接（阅读页优先）
