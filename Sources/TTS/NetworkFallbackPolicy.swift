@@ -26,21 +26,54 @@ enum NetworkFallbackPolicy {
         lastFailureRetryable && !isPreview
     }
 
-    /// 恢复在线是否就绪：从下一句起连续缓存补满
-    /// preCacheChars 规划窗口（与 SynthesisCacheProgress
-    /// 同口径，窗口以当前句为起点累计）；章末窗口自然
-    /// 缩小，补满即就绪。下一句本身未缓存永不就绪。
+    /// 恢复在线所需连续缓存上限（字，D-142）：目标
+    /// 再大也不必等整窗补满才恢复——本地朗读推进
+    /// 使窗口不断滑动，整窗全满是追赶目标，单句
+    /// 慢/失败成洞就永不恢复（网络明明已好）。
+    /// 连续缓存达到此量已足够缓冲，恢复后在线
+    /// 补缓存继续按设置目标推进。
+    static let recoveryBufferCapChars = 500
+
+    /// 恢复在线是否就绪（D-142 连续缓冲口径）：
+    /// 下一句已缓存，且从下一句起连续缓存字数达到
+    /// min(提前缓存目标-当前句长, 500)；连续段后
+    /// 的洞不卡恢复（播到洞句再按失败链处理）。
+    /// 目标 0/不大于当前句长时下一句缓存即就绪；
+    /// 连续段抵达章末即就绪。下一句未缓存永不就绪。
     static func recoveryReady(
         sentenceLengths: [Int], currentIndex: Int,
         cachedIndices: Set<Int>, targetChars: Int) -> Bool {
         let next = currentIndex + 1
-        guard next < sentenceLengths.count else { return false }
-        guard cachedIndices.contains(next) else { return false }
-        let end = PreCachePlanner.cacheEndIndex(
-            sentenceLengths: sentenceLengths,
-            currentIndex: currentIndex, targetChars: targetChars)
-        guard end > next else { return true }
-        return (next..<end).allSatisfy { cachedIndices.contains($0) }
+        guard next < sentenceLengths.count,
+              cachedIndices.contains(next) else { return false }
+        let currentLength = sentenceLengths.indices
+            .contains(currentIndex)
+            ? max(sentenceLengths[currentIndex], 0) : 0
+        let needed = min(
+            max(targetChars - currentLength, 0),
+            recoveryBufferCapChars)
+        guard needed > 0 else { return true }
+        var accumulated = 0
+        var index = next
+        while index < sentenceLengths.count,
+              cachedIndices.contains(index) {
+            accumulated += max(sentenceLengths[index], 0)
+            if accumulated >= needed { return true }
+            index += 1
+        }
+        return index >= sentenceLengths.count
+    }
+
+    /// 降级中补缓存窗口下限（D-142）：提前缓存关
+    /// （目标 0）或目标不大于当前句长时规划窗口
+    /// 只含当前句，下一句永不排合成、永不恢复。
+    /// 降级中至少排到下一句探活。
+    static func degradedRefillEnd(
+        windowEnd: Int, currentIndex: Int,
+        sentenceCount: Int, isDegraded: Bool) -> Int {
+        guard isDegraded else { return windowEnd }
+        return min(sentenceCount,
+                   max(windowEnd, currentIndex + 2))
     }
 
     // MARK: - 失败句间隔重置重试（D-140）
@@ -65,9 +98,17 @@ enum NetworkFallbackPolicy {
     /// 配置类失败重置无用，仍播到时明确报错。
     static func shouldResetFailedRetry(
         retryable: Bool, failedAt: Date, now: Date,
-        round: Int) -> Bool {
-        retryable && now.timeIntervalSince(failedAt)
-            >= retryResetDelaySeconds(round: round)
+        round: Int, isDegraded: Bool = false) -> Bool {
+        let elapsed = now.timeIntervalSince(failedAt)
+        if retryable {
+            return elapsed
+                >= retryResetDelaySeconds(round: round)
+        }
+        // 非网络类失败成洞同样卡恢复（D-142）：如
+        // 仅 WiFi 合成被拦、服务端一时 400。降级中
+        // 60 秒间隔重置一次探活，不高频锤配置错误；
+        // 未降级仍播到时明确报错不重置。
+        return isDegraded && elapsed >= 60
     }
 
     /// 最后一句缓存混音提醒（D-140 近句末口径）：

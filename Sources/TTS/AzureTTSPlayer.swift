@@ -55,6 +55,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     private var lastCompletedIndex: Int?
     private var recoveryAnnounced = false
     private var fallbackProbeTask: Task<Void, Never>?
+    private var fallbackProbeToken: UUID?
     private var warnWatchTask: Task<Void, Never>?
     /// 混音提醒专用合成器（D-121）：与朗读合成器分离，
     /// 不设 delegate，提醒结束不误放行播放循环
@@ -754,10 +755,14 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             return
         }
         guard currentSentenceIndex >= 0, !sentences.isEmpty else { return }
-        let end = PreCachePlanner.cacheEndIndex(
-            sentenceLengths: sentences.map(\.count),
+        let end = NetworkFallbackPolicy.degradedRefillEnd(
+            windowEnd: PreCachePlanner.cacheEndIndex(
+                sentenceLengths: sentences.map(\.count),
+                currentIndex: currentSentenceIndex,
+                targetChars: settings.preCacheChars),
             currentIndex: currentSentenceIndex,
-            targetChars: settings.preCacheChars)
+            sentenceCount: sentences.count,
+            isDegraded: isNetworkFallbackOffline)
         // 先探盘（D-138）：重启前落盘的窗口句直接
         // 计入已缓存，不排合成队列等任务逐个命中
         probeDiskCache(window: currentSentenceIndex..<end)
@@ -769,6 +774,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         // 正在播/暂停的当前句音频已在播放器里，不重复合成
         let start = (state == .playing || state == .paused)
             ? currentSentenceIndex + 1 : currentSentenceIndex
+        // 已播过句的排队合成作废（D-142）：本地
+        // 朗读推进快，旧队列 FIFO 先合成已过句，
+        // 恢复窗口句排在后面迟迟补不上
+        pendingQueue.removeAll { $0 < start }
         guard start < end else {
             // 窗口缩到当前句时也要刷新进度口径（D-54
             // 审计：旧实现直接 return，进度条分母停在旧窗口）
@@ -868,7 +877,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                     retryable: failedRetryableIndices
                         .contains(index),
                     failedAt: at, now: now,
-                    round: failedRounds[index] ?? 1)
+                    round: failedRounds[index] ?? 1,
+                    isDegraded: isNetworkFallbackOffline)
             else { continue }
             failedIndices.remove(index)
             failedRetryableIndices.remove(index)
@@ -1050,6 +1060,17 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 pendingJump = nil
                 lastSentenceEndedAt = nil
                 lastCompletedIndex = nil
+                // 跳句作废已宣布恢复（D-142）：目标句
+                // 未必缓存，探活任务一并作废由离线
+                // 分支重起；旧探活自退不清理句柄，
+                // startFallbackProbe 被非空句柄永久
+                // 挡住，跳一次就再也恢复不了在线
+                if isNetworkFallbackOffline {
+                    recoveryAnnounced = false
+                    fallbackProbeTask?.cancel()
+                    fallbackProbeTask = nil
+                    fallbackProbeToken = nil
+                }
                 i = jump
                 continue
             }
@@ -1426,7 +1447,12 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             enabled: settings.wifiOnlySynthesis,
             engine: settings.engine,
             isWiFi: NetworkReachability.shared.isWiFi) {
-            return .failure(WiFiOnlySynthesisPolicy.blockedMessage)
+            // 仅 WiFi 被拦是网络条件暂态（D-142）：
+            // 记可重试，降级本地+间隔重置探活，
+            // 回到 WiFi 自动恢复；旧口径非可重试
+            // 失败句永不重置，网络好了也卡离线
+            return .failure(WiFiOnlySynthesisPolicy.blockedMessage,
+                            retryable: true)
         }
         let result: SynthesisOutcome
         switch settings.engine {
@@ -1559,7 +1585,20 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     private func startFallbackProbe() {
         guard fallbackProbeTask == nil else { return }
         let gen = generation
+        let token = UUID()
+        fallbackProbeToken = token
         fallbackProbeTask = Task { @MainActor [weak self] in
+            // 自退必须清理句柄（D-142）：宣布恢复/
+            // 代际作废后任务结束但句柄非空，后续
+            // startFallbackProbe 永久被挡，降级再
+            // 也起不了探活。只清自己这一代句柄，
+            // 不误删 stop/跳句后新起的探活。
+            defer {
+                if self?.fallbackProbeToken == token {
+                    self?.fallbackProbeTask = nil
+                    self?.fallbackProbeToken = nil
+                }
+            }
             while !Task.isCancelled {
                 guard let self, gen == self.generation,
                       self.isNetworkFallbackOffline else { return }
