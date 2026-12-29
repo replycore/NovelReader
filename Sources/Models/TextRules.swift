@@ -36,7 +36,8 @@ struct PronunciationRule: Identifiable, Codable, Equatable {
     var contextWord: String = ""
     /// 兼容旧字段：词条件或多音字
     var word: String
-    /// 带调拼音，如 chóng（旧数字调解码时迁移）
+    /// 五调拼音，如 chóng、轻声 de 不标调
+    /// （旧数字调解码时迁移）
     var pinyin: String
     var homophone: String = ""
     var scope: TextRuleScope = .book
@@ -137,9 +138,10 @@ struct PronunciationRule: Identifiable, Codable, Equatable {
     }
 }
 
-/// 带调拼音与数字调互转（D-99）：覆盖
-/// āáǎà ēéěè īíǐì ōóǒò ūúǔù ǖǘǚǜ。
-/// 存储/显示用带调，Azure sapi 用数字调。
+/// 五调拼音与数字调互转（D-99/D-137）：中文五调
+/// āáǎàa，轻声不标调；全元音
+/// āáǎàa ēéěèe īíǐìi ōóǒòo ūúǔùu ǖǘǚǜü。
+/// 存储/显示轻声无调，Azure sapi 轻声用数字调 5。
 enum PinyinTone {
     private static let table: [(Character, [Character])] = [
         ("a", ["ā", "á", "ǎ", "à"]),
@@ -150,7 +152,7 @@ enum PinyinTone {
         ("ü", ["ǖ", "ǘ", "ǚ", "ǜ"]),
     ]
 
-    /// 任意输入（带调/数字调）→ 带调；非法 nil
+    /// 任意输入（五调/数字调）→ 五调显示；非法 nil
     static func marked(_ raw: String) -> String? {
         guard let sapi = sapi(raw) else { return nil }
         return sapi.split(separator: " ").map { syllable in
@@ -194,7 +196,7 @@ enum PinyinTone {
         }.joined(separator: " ")
     }
 
-    /// 任意输入（带调/数字调）→ sapi 数字调；非法 nil
+    /// 任意输入（五调/数字调）→ sapi 数字调（轻声 5）；非法 nil
     static func sapi(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespaces)
             .lowercased()
@@ -225,8 +227,11 @@ enum PinyinTone {
                 }
             }
             guard !letters.isEmpty else { return nil }
-            syllables.append(
-                letters + (tone.map { String($0) } ?? ""))
+            // 无调/0 调即轻声（第五调），sapi 统一标 5，
+            // 否则 Azure 注音丢轻声标记
+            let normalized = (tone == nil || tone == 0)
+                ? 5 : tone!
+            syllables.append(letters + String(normalized))
         }
         guard !syllables.isEmpty else { return nil }
         return syllables.joined(separator: " ")
@@ -407,7 +412,7 @@ enum TextRuleEngine {
         rules.filter { $0.applies(to: bookID) && $0.isValid }
     }
 
-    /// 拼音合法性：带调/数字调均可，返回 sapi
+    /// 拼音合法性：五调/数字调均可，返回 sapi
     /// 数字调（SSML 用）；非法 nil 防注入
     static func normalizedPinyin(_ raw: String) -> String? {
         PinyinTone.sapi(raw)
@@ -456,7 +461,7 @@ enum TextRuleEngine {
     }
 
     /// 导入引擎读音口径：命中位置换同音字，
-    /// 否则换带调拼音文本
+    /// 否则换拼音文本（轻声无调）
     static func applyForImportedEngine(
         _ text: String, rules: [PronunciationRule]) -> String {
         let hits = pronunciationHits(text, rules: rules)

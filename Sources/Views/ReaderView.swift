@@ -4817,7 +4817,7 @@ extension ReaderView {
             TextField("多音字（单个字）", text: $ruleSource)
             TextField("词条件（可空，须含该字）",
                       text: $ruleContext)
-            TextField("带调拼音（如 chóng、xíng）",
+            TextField("拼音五调 āáǎàa（如 chóng、轻声 de）",
                       text: $rulePinyin)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
@@ -4828,7 +4828,7 @@ extension ReaderView {
                     Text($0.rawValue).tag($0)
                 }
             }
-            Text("先填多音字，再填词条件：字在词前/中/后都可以，如「重」在「重复」中读 chóng、「行」在「银行」中读 háng。词条件空时该字全书统一读音。Azure 按带调拼音注音；导入引擎有同音字换同音字。显示文本不变。")
+            Text("先填多音字，再填词条件：字在词前/中/后都可以，如「重」在「重复」中读 chóng、「行」在「银行」中读 háng。拼音五调 āáǎàa，轻声不标调，如「的」de。词条件空时该字全书统一读音。Azure 按拼音注音；导入引擎有同音字换同音字。显示文本不变。")
                 .font(.caption2).foregroundStyle(.secondary)
             if !ruleContext.isEmpty, !ruleSource.isEmpty,
                !ruleContext.contains(
@@ -4839,7 +4839,7 @@ extension ReaderView {
             }
             if !rulePinyin.isEmpty,
                PinyinTone.marked(rulePinyin) == nil {
-                Text("拼音格式不对：用带调拼音，如 chóng、xíng、lǜ。")
+                Text("拼音格式不对：五调 āáǎàa，轻声不标调，如 chóng、lǜ、de。")
                     .font(.caption2).foregroundStyle(.red)
             }
         }
