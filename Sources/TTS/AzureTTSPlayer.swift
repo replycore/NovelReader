@@ -105,6 +105,19 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
 
     // 提前缓存：已合成音频 / 合成中任务 / 待合成队列 / 预合成失败句
     private var audioCache: [Int: Data] = [:]
+    /// 探盘命中下标（D-138）：重启前落盘、当前合成
+    /// 上下文下 load 能命中的句子。只记下标不预读
+    /// 数据，播到该句 audioData 再 load；计入缓存
+    /// 进度且不排合成队列。换设置/换章 clearCache 清。
+    private var diskCachedIndices: Set<Int> = []
+
+    /// 有效已缓存下标（内存 ∪ 探盘，模拟断网只认内存）
+    private var effectiveCachedIndices: Set<Int> {
+        DiskCacheProbePolicy.effectiveCachedIndices(
+            memory: Set(audioCache.keys),
+            disk: diskCachedIndices,
+            simulatingOutage: simulateNetworkOutage)
+    }
     /// 合成任务带身份令牌（审计 B M-1）：换设置/换章后旧任务
     /// 完成不顶掉新任务记账、不写旧音进缓存
     private var inFlight: [Int: (token: UUID,
@@ -534,7 +547,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         cacheProgress = SynthesisCacheProgress.compute(
             sentenceLengths: sentences.map(\.count),
             currentIndex: currentSentenceIndex,
-            cachedIndices: Set(audioCache.keys),
+            cachedIndices: effectiveCachedIndices,
             targetChars: settings.preCacheChars,
             synthesizingIndices: Set(inFlight.keys)
                 .union(pendingQueue))
@@ -546,6 +559,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         inFlight = [:]
         pendingQueue = []
         audioCache = [:]
+        diskCachedIndices = []
         failedIndices = []
         retriedIndices = []
         runningCount = 0
@@ -566,6 +580,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             sentenceLengths: sentences.map(\.count),
             currentIndex: currentSentenceIndex,
             targetChars: settings.preCacheChars)
+        // 先探盘（D-138）：重启前落盘的窗口句直接
+        // 计入已缓存，不排合成队列等任务逐个命中
+        probeDiskCache(window: currentSentenceIndex..<end)
         // 正在播/暂停的当前句音频已在播放器里，不重复合成
         let start = (state == .playing || state == .paused)
             ? currentSentenceIndex + 1 : currentSentenceIndex
@@ -575,13 +592,52 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             publishCacheProgress()
             return
         }
-        for index in start..<end
-        where audioCache[index] == nil && inFlight[index] == nil
-            && !pendingQueue.contains(index) && !failedIndices.contains(index) {
-            pendingQueue.append(index)
-        }
+        pendingQueue.append(contentsOf:
+            DiskCacheProbePolicy.indicesNeedingSynthesis(
+                window: start..<end,
+                memory: Set(audioCache.keys),
+                disk: diskCachedIndices,
+                inFlight: Set(inFlight.keys),
+                pending: Set(pendingQueue),
+                failed: failedIndices,
+                simulatingOutage: simulateNetworkOutage))
         pumpQueue()
         publishCacheProgress()
+    }
+
+    /// 探盘（D-138）：窗口内未在内存/未探中过的句子
+    /// 按当前合成上下文算落盘键，盘上有且未过期即
+    /// 记 diskCachedIndices。键计算与合成入口同一
+    /// cacheKey（对话音色快照同 pumpQueue），防探中
+    /// 的键与播时取的键不一致。模拟断网落盘不读
+    /// （D-122），不探；离线引擎无落盘音频不探。
+    /// 未探中的不记账，下次补缓存再探——整章下载
+    /// 并发落盘的句子能被后续探盘认到。
+    private func probeDiskCache(window: Range<Int>) {
+        guard settings.engine != .offline,
+              !simulateNetworkOutage else { return }
+        for index in window
+        where audioCache[index] == nil
+            && !diskCachedIndices.contains(index)
+            && sentences.indices.contains(index) {
+            guard let key = diskCacheKey(for: index),
+                  TTSAudioCache.isAvailable(
+                    key: key, days: settings.audioCacheDays)
+            else { continue }
+            diskCachedIndices.insert(index)
+        }
+    }
+
+    /// 某句落盘键（当前合成上下文，探盘/load 共用）
+    private func diskCacheKey(for index: Int) -> String? {
+        guard sentences.indices.contains(index) else { return nil }
+        let snapshot = settings.synthesisSettings(
+            isDialogue: dialogueFlags.indices.contains(index)
+                && dialogueFlags[index])
+        return Self.cacheKey(
+            sentence: sentences[index], settings: snapshot,
+            nrsConfig: nrsConfig,
+            pronunciation: pronunciationRules)
     }
 
     private func pumpQueue() {
@@ -666,6 +722,20 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     private func audioData(for index: Int, generation gen: Int) async -> Data? {
         while gen == generation {
             if let data = audioCache[index] { return data }
+            // 探盘命中句播时直接 load（D-138），不排
+            // 合成队列；load 落空（探后被清/过期）摘
+            // 记账落回正常合成路径，不假装已缓存
+            if diskCachedIndices.contains(index),
+               !simulateNetworkOutage {
+                if let key = diskCacheKey(for: index),
+                   let data = TTSAudioCache.load(
+                    key: key, days: settings.audioCacheDays) {
+                    audioCache[index] = data
+                    return data
+                }
+                diskCachedIndices.remove(index)
+                publishCacheProgress()
+            }
             if failedIndices.contains(index) {
                 // 播到失败句重试一次（走队列限流）；再失败明确报错不跳过
                 guard !retriedIndices.contains(index) else { return nil }
@@ -718,7 +788,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             // 恢复在线（D-121）：探活已宣布且本句已缓存，
             // 本句起在线读——即本地已读句的下一句，不重复
             if isNetworkFallbackOffline, recoveryAnnounced,
-               audioCache[i] != nil {
+               effectiveCachedIndices.contains(i) {
                 isNetworkFallbackOffline = false
                 recoveryAnnounced = false
                 fallbackProbeTask?.cancel(); fallbackProbeTask = nil
@@ -730,10 +800,12 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 if pendingJump != nil { continue }
             }
             currentSentenceIndex = i
-            publishCacheProgress()
-            if audioCache[i] == nil, !pauseRequested { state = .synthesizing }
-            updateNowPlaying()
+            // 先补缓存（含探盘 D-138）再判状态：盘上
+            // 已有的句不闪「合成中」、进度一开始就对
             refillCache()
+            if !effectiveCachedIndices.contains(i),
+               !pauseRequested { state = .synthesizing }
+            updateNowPlaying()
             if settings.engine == .offline || isNetworkFallbackOffline {
                 // 离线驱动（D-79）：系统合成器逐句直读，
                 // 停顿间隙/跳句/暂停与在线同口径
@@ -798,7 +870,12 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             // 暂停期间换了合成设置：旧音不播，重新取音（审计 B M-1）
             if versionBeforePause != settingsVersion { continue }
             do {
-                let audioPlayer = try AVAudioPlayer(data: data)
+                // 正音量播放端增益（D-139）：引擎 SSML
+                // volume 默认已上限，+值靠这里真放大；
+                // 缓存原音不动，负值仍走引擎降低
+                let audioPlayer = try AVAudioPlayer(
+                    data: AudioGain.amplified(
+                        data, volumePercent: settings.volume))
                 audioPlayer.delegate = self
                 player = audioPlayer
                 currentSentenceIsLast = i == sentences.count - 1
@@ -1178,7 +1255,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                    NetworkFallbackPolicy.shouldWarnLastCached(
                        currentIndex: index,
                        sentenceCount: self.sentences.count,
-                       cachedIndices: Set(self.audioCache.keys),
+                       cachedIndices: self.effectiveCachedIndices,
                        failedIndices: self.failedIndices,
                        lastFailureRetryable:
                            self.lastSynthesisRetryable) {
@@ -1214,7 +1291,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                    NetworkFallbackPolicy.recoveryReady(
                        sentenceLengths: self.sentences.map(\.count),
                        currentIndex: self.currentSentenceIndex,
-                       cachedIndices: Set(self.audioCache.keys),
+                       cachedIndices: self.effectiveCachedIndices,
                        targetChars: self.settings.preCacheChars) {
                     self.recoveryAnnounced = true
                     self.playMixedPrompt(

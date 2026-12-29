@@ -183,6 +183,27 @@ enum TTSAudioCache {
         try? url.setResourceValues(values)
     }
 
+    /// 某键现在 load 能否命中（D-138）：与 load 同口径
+    /// 只探不读——钉住豁免天数/过期，未钉住 days<=0
+    /// 不命中、超期不命中、空文件不命中。播放器起播
+    /// 探盘据此把重启前落盘的句子直接计入缓存进度，
+    /// 不必等合成任务逐个跑到才发现盘上有。探盘不
+    /// 删除超期文件（load/prune 负责），不更新访问时间。
+    static func isAvailable(key: String, days: Int,
+                            now: Date = Date()) -> Bool {
+        let pinned = isPinned(key: key)
+        guard days > 0 || pinned else { return false }
+        let url = fileURL(key: key)
+        let values = try? url.resourceValues(
+            forKeys: [.fileSizeKey, .contentModificationDateKey])
+        guard (values?.fileSize ?? 0) > 0 else { return false }
+        if !pinned, let modified = values?.contentModificationDate,
+           isExpired(lastAccess: modified, now: now, days: days) {
+            return false
+        }
+        return true
+    }
+
     /// 命中返回音频并更新最后访问时间（文件修改时间）；
     /// days<=0 不读盘——但下载钉住的句子例外（D-131）：
     /// 豁免保留天数与过期判定，下载了就能离线播。

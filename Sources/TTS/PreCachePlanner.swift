@@ -89,6 +89,39 @@ struct SynthesisCacheProgress: Equatable {
     }
 }
 
+/// 磁盘缓存探盘口径（D-138）：落盘音频跨重启有效
+/// （保留天数内），但旧进度只数内存 audioCache，
+/// 重启后内存为空、窗口句全排进合成队列，任务逐个
+/// 跑到 synthesizeOnce 才命中磁盘，进度从 1 慢慢涨，
+/// 看起来像缓存只活在本生命周期。修：起播/补缓存
+/// 先探盘，盘上有的直接计入已缓存且不排合成队列，
+/// 播到该句再 load。模拟断网（D-122）落盘不读，
+/// 探盘结果一律不计，降级链口径不变。
+enum DiskCacheProbePolicy {
+    /// 有效已缓存下标：内存 ∪ 探盘命中；
+    /// 模拟断网时只认内存（落盘被拦截不读）
+    static func effectiveCachedIndices(
+        memory: Set<Int>, disk: Set<Int>,
+        simulatingOutage: Bool) -> Set<Int> {
+        simulatingOutage ? memory : memory.union(disk)
+    }
+
+    /// 窗口内真正需要排合成队列的下标：内存/盘上已有、
+    /// 合成中、已排队、已失败记账的都不重排
+    static func indicesNeedingSynthesis(
+        window: Range<Int>, memory: Set<Int>, disk: Set<Int>,
+        inFlight: Set<Int>, pending: Set<Int>,
+        failed: Set<Int>, simulatingOutage: Bool) -> [Int] {
+        let cached = effectiveCachedIndices(
+            memory: memory, disk: disk,
+            simulatingOutage: simulatingOutage)
+        return window.filter {
+            !cached.contains($0) && !inFlight.contains($0)
+                && !pending.contains($0) && !failed.contains($0)
+        }
+    }
+}
+
 /// 合成失败重试退避（第十一波）：网络/限流/服务端错误自动重试，
 /// 配置类错误（密钥/区域/配置缺失/解析规则）不重试直接报错。
 enum SynthesisRetryPolicy {
