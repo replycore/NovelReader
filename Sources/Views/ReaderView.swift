@@ -81,6 +81,13 @@ struct ReaderView: View {
     // 第九波 D-46：目录/书签页签、全文搜索、内嵌图放大、
     // 跨章连续等待、阅读计时、跳段定位
     @State private var tocTab = 0 // 0 目录 1 书签
+    /// 目录页章节标题搜索（D-135）：输入即过滤目录，
+    /// 点结果跳章；关目录清空，下次打开是完整目录
+    @State private var tocSearchQuery = ""
+    /// 目录分卷展开集（D-135）：nil=未手动展开过，
+    /// 默认只展开当前章所在卷；手动展开/收起后以
+    /// 本集为准，关目录重置回默认
+    @State private var tocExpandedGroupIDs: Set<String>?
     @State private var showSearch = false
     @State private var searchQuery = ""
     @State private var searchHits: [BookSearchHit] = []
@@ -919,6 +926,12 @@ struct ReaderView: View {
     private func readerSheetModifiers<Content: View>(_ content: Content) -> some View {
         content
             .sheet(isPresented: $showTOC) { tocSheet }
+            .onChange(of: showTOC) { _, open in
+                if !open {
+                    tocSearchQuery = ""
+                    tocExpandedGroupIDs = nil
+                }
+            }
             .sheet(isPresented: $showSleepTimer) {
                 sleepTimerSheet
             }
@@ -3325,7 +3338,9 @@ struct ReaderView: View {
     }
 
     @ViewBuilder
-    private func tocChapterRow(_ item: Chapter) -> some View {
+    private func tocChapterRow(_ item: Chapter,
+                               volume: String? = nil)
+        -> some View {
         let status = downloads.status(
             bookID: book.id, chapterIndex: item.index,
             currentFingerprint: currentDownloadFingerprint)
@@ -3336,7 +3351,8 @@ struct ReaderView: View {
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(display(item.title)).lineLimit(1)
+                        Text(tocTitleText(item, volume: volume))
+                            .lineLimit(1)
                             .foregroundStyle(
                                 item.index == chapterIndex
                                     ? Color.accentColor : .primary)
@@ -3583,15 +3599,181 @@ struct ReaderView: View {
                     store.pronunciationRules, bookID: book.id))
     }
 
+    /// 目录分卷分组（D-135）：无卷书只有一个无标题
+    /// 组平铺，与旧目录一致；搜索在原分组内过滤，
+    /// 跨卷结果保留卷头
+    private var tocGroups: [ChapterVolumeGroup] {
+        ChapterVolumeGrouping.filteredGroups(
+            groups: ChapterVolumeGrouping.groups(
+                chapters: chapters),
+            chapters: chapters,
+            displayTitles: chapters.map { display($0.title) },
+            query: tocSearchQuery)
+    }
+
+    private var tocFilteredCount: Int {
+        tocGroups.reduce(0) { $0 + $1.chapters.count }
+    }
+
+    /// 卷是否展开：搜索中全展开（跨卷结果都要看得
+    /// 见）；未手动操作过默认只展开当前章所在卷
+    private func tocGroupExpanded(
+        _ group: ChapterVolumeGroup) -> Bool {
+        if ChapterTitleSearch.isActive(tocSearchQuery) {
+            return true
+        }
+        if let expanded = tocExpandedGroupIDs {
+            return expanded.contains(group.id)
+        }
+        return group.contains(chapterIndex: chapterIndex)
+    }
+
+    private func toggleTOCGroup(_ group: ChapterVolumeGroup) {
+        var expanded = tocExpandedGroupIDs ?? Set(
+            tocGroups.filter {
+                $0.contains(chapterIndex: chapterIndex)
+            }.map(\.id))
+        if expanded.contains(group.id) {
+            expanded.remove(group.id)
+        } else {
+            expanded.insert(group.id)
+        }
+        tocExpandedGroupIDs = expanded
+    }
+
+    private var tocSearchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("搜索章节标题或章号", text: $tocSearchQuery)
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if ChapterTitleSearch.isActive(tocSearchQuery) {
+                Text("找到 \(tocFilteredCount) 章")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Button {
+                    tocSearchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(menuPalette.chip,
+                    in: RoundedRectangle(cornerRadius: 9))
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+
+    /// 目录行标题：组内只显示章名（卷名在卷头），
+    /// 搜索中命中片段高亮（D-135）
+    private func tocTitleText(_ item: Chapter,
+                              volume: String? = nil)
+        -> AttributedString {
+        let title = display(ChapterVolumeGrouping.ownTitle(
+            item.title, volume: volume))
+        var attributed = AttributedString(title)
+        guard ChapterTitleSearch.isActive(tocSearchQuery)
+        else { return attributed }
+        for match in ChapterTitleSearch.matchRanges(
+            in: title, query: tocSearchQuery) {
+            let lower = attributed.index(
+                attributed.startIndex,
+                offsetByCharacters: match.offset)
+            let upper = attributed.index(
+                lower, offsetByCharacters: match.length)
+            attributed[lower..<upper].foregroundColor =
+                Color.accentColor
+            attributed[lower..<upper].backgroundColor =
+                Color.accentColor.opacity(0.18)
+        }
+        return attributed
+    }
+
+    /// 分卷目录列表（D-135）：卷头点按展开/收起，
+    /// 当前卷默认展开、无卷组平铺；行仍是原目录行
+    /// （下载/修正入口都在），点行跳章关目录
+    private var tocGroupedList: some View {
+        List {
+            ForEach(tocGroups) { group in
+                Section {
+                    if group.title == nil
+                        || tocGroupExpanded(group) {
+                        ForEach(group.chapters) { item in
+                            tocChapterRow(item,
+                                          volume: group.title)
+                        }
+                    }
+                } header: {
+                    if let volume = group.title {
+                        tocGroupHeader(group, volume: volume)
+                    }
+                }
+                .readerMenuRow(menuPalette)
+            }
+        }
+    }
+
+    private func tocGroupHeader(_ group: ChapterVolumeGroup,
+                                volume: String) -> some View {
+        let searching = ChapterTitleSearch
+            .isActive(tocSearchQuery)
+        return Button {
+            if !searching { toggleTOCGroup(group) }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: tocGroupExpanded(group)
+                      ? "chevron.down" : "chevron.right")
+                    .font(.caption.bold())
+                Text(display(volume))
+                    .font(.subheadline.bold())
+                    .lineLimit(1)
+                if group.contains(chapterIndex: chapterIndex) {
+                    Text("当前卷")
+                        .font(.caption2)
+                        .foregroundStyle(Color.accentColor)
+                }
+                Spacer()
+                Text("\(group.chapters.count) 章")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .textCase(nil)
+        .accessibilityLabel(
+            "\(volume)，\(group.chapters.count) 章，"
+            + (tocGroupExpanded(group) ? "已展开" : "已收起"))
+    }
+
     @ViewBuilder
     private var tocTabContent: some View {
         if tocTab == 0 {
             VStack(spacing: 0) {
-                tocChapterEditBar
-                tocDownloadBar
-                List(chapters) { item in
-                    tocChapterRow(item)
-                        .readerMenuRow(menuPalette)
+                tocSearchBar
+                if ChapterTitleSearch.isActive(tocSearchQuery) {
+                    // 搜索中隐藏修正/下载整栏：整栏动作按
+                    // 当前章起算，过滤列表里易误读；每行
+                    // 的修正/下载入口仍在
+                    if tocFilteredCount == 0 {
+                        ContentUnavailableView(
+                            "没有匹配的章节",
+                            systemImage: "text.magnifyingglass",
+                            description: Text(
+                                "换个关键词，或点搜索框右侧 × 看完整目录。"))
+                            .frame(maxHeight: .infinity)
+                    } else {
+                        tocGroupedList
+                    }
+                } else {
+                    tocChapterEditBar
+                    tocDownloadBar
+                    tocGroupedList
                 }
             }
         } else if tocTab == 2 {

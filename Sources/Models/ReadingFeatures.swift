@@ -133,6 +133,243 @@ enum BookSearch {
     }
 }
 
+/// 目录页章节标题搜索（D-135）：只搜章名不搜正文，
+/// 输入即过滤。口径与全文搜索一致：大小写不敏感、
+/// 简繁变体双向都认（D-52）；空格分多个关键词须
+/// 全部命中（「614 保护」）；纯数字词还认章序
+/// （第 N 章，标题里没写章号也能按号找）。
+/// 原始标题与显示标题（简繁+正文替换后）任一命中
+/// 即算，替换改名后新旧名都能搜到。
+enum ChapterTitleSearch {
+    static func tokens(_ query: String) -> [String] {
+        query.split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+    }
+
+    static func isActive(_ query: String) -> Bool {
+        !tokens(query).isEmpty
+    }
+
+    static func matches(titles: [String], chapterIndex: Int,
+                        query: String) -> Bool {
+        let words = tokens(query)
+        guard !words.isEmpty else { return true }
+        return words.allSatisfy { word in
+            if let number = Int(word), number == chapterIndex + 1 {
+                return true
+            }
+            return BookSearch.queryVariants(word).contains { variant in
+                titles.contains {
+                    $0.range(of: variant,
+                             options: .caseInsensitive) != nil
+                }
+            }
+        }
+    }
+
+    /// displayTitles 与 chapters 等长平行（显示形态章名）；
+    /// 不等长时只按原始标题搜，不错位套用。
+    static func filter(chapters: [Chapter],
+                       displayTitles: [String],
+                       query: String) -> [Chapter] {
+        guard isActive(query) else { return chapters }
+        let aligned = displayTitles.count == chapters.count
+        return chapters.enumerated().compactMap { offset, chapter in
+            let titles = aligned
+                ? [chapter.title, displayTitles[offset]]
+                : [chapter.title]
+            return matches(titles: titles,
+                           chapterIndex: chapter.index,
+                           query: query) ? chapter : nil
+        }
+    }
+
+    /// 命中在标题中的字符区间（高亮用）：各关键词简繁
+    /// 变体的全部出现位置，合并重叠后按序返回
+    /// （offset/length 均为字符数）。
+    static func matchRanges(in title: String, query: String)
+        -> [(offset: Int, length: Int)] {
+        var ranges: [(offset: Int, length: Int)] = []
+        for word in tokens(query) {
+            for variant in BookSearch.queryVariants(word) {
+                var start = title.startIndex
+                while start < title.endIndex,
+                      let range = title.range(
+                        of: variant, options: .caseInsensitive,
+                        range: start..<title.endIndex) {
+                    ranges.append((
+                        title.distance(from: title.startIndex,
+                                       to: range.lowerBound),
+                        title.distance(from: range.lowerBound,
+                                       to: range.upperBound)))
+                    start = range.upperBound > range.lowerBound
+                        ? range.upperBound
+                        : title.index(after: range.lowerBound)
+                }
+            }
+        }
+        var merged: [(offset: Int, length: Int)] = []
+        for range in ranges.sorted(by: { $0.offset < $1.offset }) {
+            if let last = merged.last,
+               range.offset < last.offset + last.length {
+                let end = max(last.offset + last.length,
+                              range.offset + range.length)
+                merged[merged.count - 1] = (
+                    last.offset, end - last.offset)
+            } else {
+                merged.append(range)
+            }
+        }
+        return merged
+    }
+}
+
+/// 目录分卷分组（D-135）：卷信息只存在于章标题
+/// 「卷名 · 章名」前缀（TXT 分章 D-49 卷分级；
+/// EPUB 等无卷层级时标题无此形态）。前缀带卷标记
+/// （第X卷/篇/集/部、卷X、上/下卷、上/下部、
+/// Volume N 等）即成卷；无标记但同前缀连续 ≥3 章
+/// 也成卷（卷名是纯副题如「风起云涌 · 第一章」）。
+/// 无卷章节归无标题组平铺。搜索在原分组内过滤，
+/// 跨卷结果保留卷头，不因过滤后章数变少丢分组。
+struct ChapterVolumeGroup: Identifiable, Equatable {
+    var title: String?
+    var chapters: [Chapter]
+    var id: String {
+        "\(chapters.first?.index ?? -1)-\(title ?? "")"
+    }
+    func contains(chapterIndex: Int) -> Bool {
+        chapters.contains { $0.index == chapterIndex }
+    }
+}
+
+enum ChapterVolumeGrouping {
+    static let separator = " · "
+
+    /// 拆「卷名 · 章名」前缀；无分隔符返回 nil
+    static func splitPrefix(_ title: String)
+        -> (volume: String, own: String)? {
+        guard let range = title.range(of: separator)
+        else { return nil }
+        let volume = String(title[..<range.lowerBound])
+            .trimmingCharacters(in: .whitespaces)
+        let own = String(title[range.upperBound...])
+            .trimmingCharacters(in: .whitespaces)
+        guard !volume.isEmpty, !own.isEmpty else { return nil }
+        return (volume, own)
+    }
+
+    static func isVolumeMarked(_ volume: String) -> Bool {
+        let numerals = "0123456789一二三四五六七八九十百千零〇两"
+        func isNumeralRun(_ text: Substring) -> Bool {
+            !text.isEmpty && text.allSatisfy {
+                numerals.contains($0)
+            }
+        }
+        // 第X卷/篇/集/部（可带副题，如「第一卷 风起」）
+        if volume.hasPrefix("第") {
+            let rest = volume.dropFirst()
+            if let mark = rest.firstIndex(where: {
+                "卷篇集部".contains($0)
+            }), isNumeralRun(rest[..<mark]) {
+                return true
+            }
+        }
+        // 卷X / 篇X
+        if let first = volume.first, "卷篇".contains(first),
+           isNumeralRun(volume.dropFirst().prefix(while: {
+               numerals.contains($0)
+           })) {
+            return true
+        }
+        // 上卷/下卷/上部/下部/前篇/后篇 等
+        if ["上卷", "下卷", "上部", "下部", "前篇", "后篇",
+            "上篇", "下篇"].contains(where: {
+                volume.hasPrefix($0)
+            }) {
+            return true
+        }
+        let lower = volume.lowercased()
+        return lower.hasPrefix("volume ")
+            || lower.hasPrefix("part ")
+            || lower.hasPrefix("book ")
+    }
+
+    static func groups(chapters: [Chapter])
+        -> [ChapterVolumeGroup] {
+        // 先按同前缀连续段切分，再判每段是否成卷
+        var runs: [(volume: String?, chapters: [Chapter])] = []
+        for chapter in chapters {
+            let volume = splitPrefix(chapter.title)?.volume
+            if var last = runs.last, last.volume == volume {
+                last.chapters.append(chapter)
+                runs[runs.count - 1] = last
+            } else {
+                runs.append((volume, [chapter]))
+            }
+        }
+        var result: [ChapterVolumeGroup] = []
+        for run in runs {
+            let isVolume = run.volume.map {
+                isVolumeMarked($0) || run.chapters.count >= 3
+            } ?? false
+            if isVolume, let volume = run.volume {
+                result.append(ChapterVolumeGroup(
+                    title: volume, chapters: run.chapters))
+            } else if var last = result.last, last.title == nil {
+                last.chapters += run.chapters
+                result[result.count - 1] = last
+            } else {
+                result.append(ChapterVolumeGroup(
+                    title: nil, chapters: run.chapters))
+            }
+        }
+        return result
+    }
+
+    /// 组内行标题：去掉卷名前缀只留章名；非本组
+    /// 前缀原样返回
+    static func ownTitle(_ title: String,
+                         volume: String?) -> String {
+        guard let volume,
+              let split = splitPrefix(title),
+              split.volume == volume
+        else { return title }
+        return split.own
+    }
+
+    /// 搜索过滤保留分组（D-135 跨卷搜索）：组内按
+    /// 标题搜索过滤，空组丢弃；displayTitles 与全部
+    /// 章节等长平行，不等长只按原始标题
+    static func filteredGroups(
+        groups: [ChapterVolumeGroup], chapters: [Chapter],
+        displayTitles: [String], query: String)
+        -> [ChapterVolumeGroup] {
+        guard ChapterTitleSearch.isActive(query) else {
+            return groups
+        }
+        let aligned = displayTitles.count == chapters.count
+        let displayByIndex = aligned
+            ? Dictionary(uniqueKeysWithValues:
+                zip(chapters.map(\.index), displayTitles))
+            : [:]
+        return groups.compactMap { group in
+            let kept = group.chapters.filter { chapter in
+                var titles = [chapter.title]
+                if let display = displayByIndex[chapter.index] {
+                    titles.append(display)
+                }
+                return ChapterTitleSearch.matches(
+                    titles: titles,
+                    chapterIndex: chapter.index, query: query)
+            }
+            guard !kept.isEmpty else { return nil }
+            return ChapterVolumeGroup(title: group.title,
+                                      chapters: kept)
+        }
+    }
+}
+
 /// 跨书全文搜索跳转目标（D-89）：首页搜全部书籍正文，
 /// 点结果进书定位章+段并高亮搜索词（简繁变体同书内口径）。
 struct SearchJumpTarget: Equatable, Hashable {
