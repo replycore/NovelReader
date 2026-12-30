@@ -71,3 +71,86 @@ enum AudioInterruptionPolicy {
     static let resumeRetryDelaysSeconds: [TimeInterval] =
         [0, 0.6, 1.5, 3]
 }
+
+/// 音频路由变化判定（D-144，纯函数可单测）：
+/// AirPods 取下一只/两只都取下/耳机断开时自动
+/// 暂停，戴回/重连时恢复。旧实现完全没有路由
+/// 变化处理：耳机断开后音频改走扬声器继续播，
+/// 系统入耳检测发来的暂停/恢复也无从判别。
+/// 信号面（真机日志判别，面包屑全记）：
+/// - oldDeviceUnavailable 且私密输出（耳机/蓝牙）
+///   消失：暂停等重连（Apple 路由指南口径）。
+/// - newDeviceAvailable 且私密输出回来：恢复。
+/// - routeConfigurationChange 且蓝牙输出声道
+///   2→1：疑似取下一只耳机（单耳），暂停；
+///   1→2：两只都戴上，恢复。此信号未真机证，
+///   日志记声道数变化供判别，不成立再调整。
+enum AudioRoutePolicy {
+    enum Action: Equatable {
+        case none, pauseAwaitReconnect, resume
+    }
+
+    /// 路由原因原始值（AVAudioSession.RouteChangeReason）：
+    /// unknown 0 / newDeviceAvailable 1 /
+    /// oldDeviceUnavailable 2 / categoryChange 3 /
+    /// override 4 / wakeFromSleep 6 /
+    /// noSuitableRouteForCategory 7 /
+    /// routeConfigurationChange 8。用原始值保持
+    /// 纯函数不依赖 AVFoundation 可单测。
+    static let reasonNewDevice = 1
+    static let reasonOldDeviceUnavailable = 2
+    static let reasonRouteConfigurationChange = 8
+
+    static func action(
+        reason: Int,
+        previousHadPrivateOutput: Bool,
+        currentHasPrivateOutput: Bool,
+        previousBluetoothChannels: Int,
+        currentBluetoothChannels: Int,
+        isPlayingOrSynthesizing: Bool,
+        awaitingReconnectResume: Bool) -> Action {
+        // 耳机断开/两只都取下：私密输出消失即暂停，
+        // 不改走扬声器继续播
+        if reason == reasonOldDeviceUnavailable,
+           previousHadPrivateOutput,
+           !currentHasPrivateOutput,
+           isPlayingOrSynthesizing {
+            return .pauseAwaitReconnect
+        }
+        // 取下一只：路由仍在蓝牙但声道 2→1
+        if reason == reasonRouteConfigurationChange,
+           previousBluetoothChannels >= 2,
+           currentBluetoothChannels == 1,
+           isPlayingOrSynthesizing {
+            return .pauseAwaitReconnect
+        }
+        guard awaitingReconnectResume else { return .none }
+        // 戴回/重连：私密输出回来，或声道 1→2
+        if reason == reasonNewDevice,
+           currentHasPrivateOutput {
+            return .resume
+        }
+        if reason == reasonRouteConfigurationChange,
+           previousBluetoothChannels == 1,
+           currentBluetoothChannels >= 2 {
+            return .resume
+        }
+        // 其它原因下私密输出已回来也恢复（系统
+        // 信号形态与预期不同时不卡死在暂停态）
+        if currentHasPrivateOutput,
+           currentBluetoothChannels >= 2,
+           reason != reasonOldDeviceUnavailable {
+            return .resume
+        }
+        return .none
+    }
+
+    /// 私密输出端口类型（AVAudioSession.Port 原始值）：
+    /// headphones / bluetoothA2DP / bluetoothHFP /
+    /// bluetoothLE。扬声器/听筒不算。
+    static func isPrivateOutput(portTypeRawValue: String) -> Bool {
+        ["Headphones", "BluetoothA2DP",
+         "BluetoothHFP", "BluetoothLE"]
+            .contains(portTypeRawValue)
+    }
+}

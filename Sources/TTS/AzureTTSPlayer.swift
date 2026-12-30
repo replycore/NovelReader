@@ -102,6 +102,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// didCancel、在线播放器 finish successfully=false）：
     /// 不放行播放循环推进下一句，resume 时重读本句
     /// （D-141），否则跳过本句剩余或假播放卡死。
+    /// 路由暂停等重连恢复（D-144）：AirPods 取下/
+    /// 耳机断开自动暂停，戴回/重连自动恢复；
+    /// 用户手动暂停/停止取消，不擅自续
+    private var routePausedAwaitingReconnect = false
     private var offlineUtteranceCancelledWhilePaused = false
     private var onlinePlayerFailedWhilePaused = false
     private var currentUtterance: AVSpeechUtterance?
@@ -191,6 +195,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             self, selector: #selector(handleSilenceHint(_:)),
             name: AVAudioSession.silenceSecondaryAudioHintNotification,
             object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleRouteChange(_:)),
+            name: AVAudioSession.routeChangeNotification,
+            object: nil)
     }
 
     /// 锁屏/控制中心远程命令：播放/暂停/上下句（D-40）。
@@ -198,17 +206,26 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     private func registerRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.addTarget { [weak self] _ in
+            DebugLog.log("remote", "play_command")
             Task { @MainActor in self?.resume() }
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.pause() }
+            DebugLog.log("remote", "pause_command")
+            Task { @MainActor in
+                self?.pause(fromRemoteCommand: true)
+            }
             return .success
         }
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            DebugLog.log("remote", "toggle_command")
             Task { @MainActor in
                 guard let self else { return }
-                if self.state == .paused { self.resume() } else { self.pause() }
+                if self.state == .paused {
+                    self.resume()
+                } else {
+                    self.pause(fromRemoteCommand: true)
+                }
             }
             return .success
         }
@@ -315,6 +332,94 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             self.deferredInterruptionResume = false
             DebugLog.log("interrupt", "silence_hint_resume")
             self.attemptInterruptionResume()
+        }
+    }
+
+    /// 音频路由变化（D-144）：AirPods 取下一只/
+    /// 两只都取下/耳机断开自动暂停，戴回/重连
+    /// 恢复。全部路由事件记面包屑（原因/前后
+    /// 输出端口与声道数），真机判别单耳信号形态。
+    @objc private nonisolated func handleRouteChange(
+        _ notification: Notification) {
+        let info = notification.userInfo
+        let reasonRaw = info?[
+            AVAudioSessionRouteChangeReasonKey] as? UInt
+        let previous = info?[
+            AVAudioSessionRouteChangePreviousRouteKey]
+            as? AVAudioSessionRouteDescription
+        Task { @MainActor in
+            let current = AVAudioSession.sharedInstance()
+                .currentRoute
+            func describe(
+                _ route: AVAudioSessionRouteDescription?)
+                -> String {
+                guard let route else { return "-" }
+                return route.outputs.map {
+                    "\($0.portType.rawValue)"
+                        + "(ch=\($0.channels?.count ?? -1))"
+                }.joined(separator: "+")
+            }
+            func privateChannels(
+                _ route: AVAudioSessionRouteDescription?)
+                -> (hasPrivate: Bool, bluetoothChannels: Int) {
+                guard let route else { return (false, 0) }
+                var hasPrivate = false
+                var channels = 0
+                for output in route.outputs {
+                    if AudioRoutePolicy.isPrivateOutput(
+                        portTypeRawValue:
+                            output.portType.rawValue) {
+                        hasPrivate = true
+                    }
+                    if output.portType == .bluetoothA2DP
+                        || output.portType == .bluetoothLE {
+                        channels = max(
+                            channels,
+                            output.channels?.count ?? 0)
+                    }
+                }
+                return (hasPrivate, channels)
+            }
+            let prev = privateChannels(previous)
+            let curr = privateChannels(current)
+            let reason = Int(reasonRaw ?? 0)
+            let action = AudioRoutePolicy.action(
+                reason: reason,
+                previousHadPrivateOutput: prev.hasPrivate,
+                currentHasPrivateOutput: curr.hasPrivate,
+                previousBluetoothChannels:
+                    prev.bluetoothChannels,
+                currentBluetoothChannels:
+                    curr.bluetoothChannels,
+                isPlayingOrSynthesizing:
+                    self.state == .playing
+                    || self.state == .synthesizing,
+                awaitingReconnectResume:
+                    self.routePausedAwaitingReconnect)
+            DebugLog.log("route", "change",
+                "reason=\(reason) "
+                + "prev=[\(describe(previous))] "
+                + "curr=[\(describe(current))] "
+                + "action=\(action) state=\(self.state) "
+                + "awaiting=\(self.routePausedAwaitingReconnect) "
+                + self.debugSnapshot)
+            switch action {
+            case .pauseAwaitReconnect:
+                self.routePausedAwaitingReconnect = true
+                self.pauseForInterruption()
+            case .resume:
+                self.routePausedAwaitingReconnect = false
+                let resumed = self.resume()
+                DebugLog.log("route", "resume_result",
+                    "ok=\(resumed) state=\(self.state)")
+                if !resumed, self.state == .paused {
+                    // 恢复失败保留等待，下一次路由
+                    // 事件再试，不假装已恢复
+                    self.routePausedAwaitingReconnect = true
+                }
+            case .none:
+                break
+            }
         }
     }
 
@@ -493,7 +598,13 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 手动/远程/后台动作暂停：中断期间手动暂停
     /// 取消自动恢复记账（D-141），哪怕状态已是
     /// 中断暂停态、下面的 guard 会直接返回。
-    func pause() {
+    func pause(fromRemoteCommand: Bool = false) {
+        // 手动暂停取消路由重连自动恢复（D-144）；
+        // 远程暂停可能是入耳检测发出，保留等待，
+        // 戴回时远程播放或路由恢复任一即可续
+        if !fromRemoteCommand {
+            routePausedAwaitingReconnect = false
+        }
         if interruptionBeganAt != nil
             || deferredInterruptionResume {
             userPausedDuringInterruption = true
@@ -652,6 +763,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         pauseRequested = false
         pendingJump = nil
         clearInterruptionAccounting()
+        routePausedAwaitingReconnect = false
         interruptionResumeTask?.cancel()
         interruptionResumeTask = nil
         offlineUtteranceCancelledWhilePaused = false
