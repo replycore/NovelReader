@@ -85,6 +85,14 @@ enum AudioInterruptionPolicy {
 ///   2→1：疑似取下一只耳机（单耳），暂停；
 ///   1→2：两只都戴上，恢复。此信号未真机证，
 ///   日志记声道数变化供判别，不成立再调整。
+/// 2026-12-30 真机日志（D-145）：取下为
+/// reason=2 BluetoothA2DPOutput(ch=2)→Speaker，
+/// 戴回为 reason=1 Speaker→BluetoothA2DPOutput
+/// (ch=2)，全程无声道 2→1、无 reason=8；
+/// 且端口原始值是 BluetoothA2DPOutput 而非
+/// BluetoothA2DP，旧匹配表写错导致私密输出
+/// 永远判否、action 恒 none（暂停靠系统中断，
+/// 恢复靠手动）。
 enum AudioRoutePolicy {
     enum Action: Equatable {
         case none, pauseAwaitReconnect, resume
@@ -108,20 +116,28 @@ enum AudioRoutePolicy {
         previousBluetoothChannels: Int,
         currentBluetoothChannels: Int,
         isPlayingOrSynthesizing: Bool,
-        awaitingReconnectResume: Bool) -> Action {
+        awaitingReconnectResume: Bool,
+        interruptionPausedWasPlaying: Bool = false) -> Action {
+        // 中断先到已暂停、路由后到时 state 已是
+        // paused，但中断前在播且用户没手动暂停的，
+        // 同样记等待重连（D-145 竞态）：否则中断
+        // ended 自动恢复会改走扬声器，戴回也不续。
+        // 手动暂停时此项为 false，不擅自记等待。
+        let effectivelyPlaying = isPlayingOrSynthesizing
+            || interruptionPausedWasPlaying
         // 耳机断开/两只都取下：私密输出消失即暂停，
         // 不改走扬声器继续播
         if reason == reasonOldDeviceUnavailable,
            previousHadPrivateOutput,
            !currentHasPrivateOutput,
-           isPlayingOrSynthesizing {
+           effectivelyPlaying {
             return .pauseAwaitReconnect
         }
         // 取下一只：路由仍在蓝牙但声道 2→1
         if reason == reasonRouteConfigurationChange,
            previousBluetoothChannels >= 2,
            currentBluetoothChannels == 1,
-           isPlayingOrSynthesizing {
+           effectivelyPlaying {
             return .pauseAwaitReconnect
         }
         guard awaitingReconnectResume else { return .none }
@@ -147,9 +163,13 @@ enum AudioRoutePolicy {
 
     /// 私密输出端口类型（AVAudioSession.Port 原始值）：
     /// headphones / bluetoothA2DP / bluetoothHFP /
-    /// bluetoothLE。扬声器/听筒不算。
+    /// bluetoothLE。扬声器/听筒不算。注意
+    /// bluetoothA2DP 的原始值是 BluetoothA2DPOutput
+    /// （2026-12-30 真机日志实证，D-145），旧表写
+    /// BluetoothA2DP 永远匹配不上，AirPods 路由
+    /// 暂停/恢复因此全失效。
     static func isPrivateOutput(portTypeRawValue: String) -> Bool {
-        ["Headphones", "BluetoothA2DP",
+        ["Headphones", "BluetoothA2DPOutput",
          "BluetoothHFP", "BluetoothLE"]
             .contains(portTypeRawValue)
     }

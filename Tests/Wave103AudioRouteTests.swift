@@ -79,7 +79,7 @@ final class Wave103AudioRouteTests: XCTestCase {
 
     func testPrivateOutputPortTypes() {
         XCTAssertTrue(AudioRoutePolicy.isPrivateOutput(
-            portTypeRawValue: "BluetoothA2DP"))
+            portTypeRawValue: "BluetoothA2DPOutput"))
         XCTAssertTrue(AudioRoutePolicy.isPrivateOutput(
             portTypeRawValue: "Headphones"))
         XCTAssertFalse(AudioRoutePolicy.isPrivateOutput(

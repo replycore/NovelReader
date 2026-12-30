@@ -3541,3 +3541,30 @@ Change 声道变化）未真机证，全部记面包屑判别。
 下一只应暂停、戴回恢复；两只都取下暂停不走
 扬声器；手动暂停后戴回不擅自续；日志 route
 行核信号形态。
+
+## D-145 AirPods 路由真机日志定案（2026-12-30）
+
+srv 导出调试日志（0.11.12(29)，iOS 27.3.1）：
+21:49:14 reason=1 Speaker→BluetoothA2DP
+Output(ch=2) 戴上；21:49:28.197 reason=2
+BluetoothA2DPOutput(ch=2)→Speaker 取下，
+action=none，紧跟 interrupt began 才暂停；
+21:49:29.990 reason=1 Speaker→Bluetooth
+A2DPOutput(ch=2) 戴回，action=none awaiting
+=false，21:49:32 靠手动 resume。全程无
+reason=8、无声道 2→1，声道恒 2。根因：
+isPrivateOutput 匹配表写 BluetoothA2DP，
+AVAudioSession.Port.bluetoothA2DP 原始值实为
+BluetoothA2DPOutput，私密输出永远判否，
+D-144 暂停/恢复全失效，Wave103 单测用了
+同一错误原始值故未拦住。修：匹配表改
+BluetoothA2DPOutput；中断先到已暂停、路由
+后到时凭中断前在播记账仍记等待重连，并
+取消中断自动恢复（恢复归路由管），中断
+ended 时耳机已回来才补续、没回来不走扬
+声器；手动暂停不记等待口径不变。Wave104
++3 单测（真机原始值/日志序列/中断竞态），
+总计约 585。真机清单：朗读取下耳机应自动
+暂停不走扬声器、戴回自动恢复不需手动；
+手动暂停后摘戴不擅自续；日志 route 行
+action 应为 pauseAwaitReconnect/resume。

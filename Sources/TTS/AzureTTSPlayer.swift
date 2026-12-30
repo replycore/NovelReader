@@ -286,6 +286,34 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                     + "otherAudio=\(otherAudioPlaying) "
                     + "wasPlaying=\(self.wasPlayingBeforeInterruption) "
                     + "userPaused=\(self.userPausedDuringInterruption)")
+                // 路由暂停等重连时恢复归路由管（D-145）：
+                // 耳机还没戴回不改走扬声器自动恢复；
+                // 已戴回但路由恢复当时因中断失败的，
+                // 中断结束在此补续一次
+                if self.routePausedAwaitingReconnect {
+                    let hasPrivate = AVAudioSession.sharedInstance()
+                        .currentRoute.outputs.contains {
+                            AudioRoutePolicy.isPrivateOutput(
+                                portTypeRawValue:
+                                    $0.portType.rawValue)
+                        }
+                    DebugLog.log("route", "interrupt_ended",
+                        "hasPrivate=\(hasPrivate) "
+                        + "state=\(self.state)")
+                    self.clearInterruptionAccounting()
+                    if hasPrivate, self.state == .paused {
+                        let resumed = self.resume()
+                        DebugLog.log("route", "resume_result",
+                            "ok=\(resumed) "
+                            + "state=\(self.state) "
+                            + "via=interrupt_ended")
+                        if resumed {
+                            self.routePausedAwaitingReconnect =
+                                false
+                        }
+                    }
+                    return
+                }
                 if AudioInterruptionPolicy.shouldAutoResume(
                     wasPlayingBeforeInterruption:
                         self.wasPlayingBeforeInterruption,
@@ -395,7 +423,15 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                     self.state == .playing
                     || self.state == .synthesizing,
                 awaitingReconnectResume:
-                    self.routePausedAwaitingReconnect)
+                    self.routePausedAwaitingReconnect,
+                // 中断先到已暂停时路由后到（D-145）：
+                // 中断前在播且用户没手动暂停的仍记
+                // 等待重连，防中断 ended 走扬声器恢复
+                interruptionPausedWasPlaying:
+                    (self.interruptionBeganAt != nil
+                        || self.deferredInterruptionResume)
+                    && self.wasPlayingBeforeInterruption
+                    && !self.userPausedDuringInterruption)
             DebugLog.log("route", "change",
                 "reason=\(reason) "
                 + "prev=[\(describe(previous))] "
@@ -406,6 +442,16 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             switch action {
             case .pauseAwaitReconnect:
                 self.routePausedAwaitingReconnect = true
+                // 恢复改归路由管：取消中断自动恢复，
+                // 中断 ended 只在耳机已回来时补续
+                // （handleInterruption 路由分支，D-145）
+                if self.interruptionBeganAt != nil
+                    || self.deferredInterruptionResume {
+                    self.userPausedDuringInterruption = true
+                    self.deferredInterruptionResume = false
+                    self.interruptionResumeTask?.cancel()
+                    self.interruptionResumeTask = nil
+                }
                 self.pauseForInterruption()
             case .resume:
                 self.routePausedAwaitingReconnect = false
