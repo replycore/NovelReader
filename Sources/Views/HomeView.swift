@@ -9,6 +9,9 @@ struct HomeView: View {
     @State private var homeBallExpanded = false
     /// 首页封面球点按展开全屏听书（D-100，不进书）
     @State private var showHomeFullscreen = false
+    /// 全屏右上角定位（D-150）：收起后进书定位
+    /// 当前朗读句，只定位不重播
+    @State private var locateAfterHomeFullscreenDismiss = false
     /// 首页球面板进入配置（D-114）
     @State private var showHomeTTS = false
     /// 首页快速朗读（D-85/D-91）：失败明示/续章。
@@ -478,7 +481,31 @@ struct HomeView: View {
                 showHomeFullscreen = true
             }
         }
-        .fullScreenCover(isPresented: $showHomeFullscreen) {
+        .fullScreenCover(isPresented: $showHomeFullscreen,
+                         onDismiss: {
+            if locateAfterHomeFullscreenDismiss {
+                locateAfterHomeFullscreenDismiss = false
+                // 进书定位当前句（D-150）：段锚点取
+                // 播放器实时段下标，只定位不重播、
+                // 朗读不中断（D-82 口径）
+                guard let bookID = ttsPlayer.currentBookID,
+                      ttsPlayer.currentChapterIndex >= 0
+                else { return }
+                let target = FullscreenLocatePolicy.target(
+                    listeningChapter: ttsPlayer.currentChapterIndex,
+                    paragraphIndices: ttsPlayer.paragraphIndices,
+                    sentenceIndex: ttsPlayer.currentSentenceIndex)
+                autoReadRoute = AutoReadRoute(entry:
+                    HomeListeningBallPolicy.resumeEntry(
+                        bookID: bookID,
+                        bookTitle: ttsPlayer.nowPlayingTitle,
+                        chapterIndex: ttsPlayer.currentChapterIndex,
+                        chapterTitle: ttsPlayer.nowPlayingChapter,
+                        sentenceIndex: ttsPlayer.currentSentenceIndex,
+                        paragraphIndex: target?.paragraph,
+                        history: store.listeningHistory))
+            }
+        }) {
             FullscreenListeningView(
                 bookTitle: ttsPlayer.nowPlayingTitle,
                 chapterTitle: ttsPlayer.nowPlayingChapter,
@@ -487,7 +514,11 @@ struct HomeView: View {
                         ttsPlayer.resume()
                     }
                 },
-                onStop: { ttsPlayer.stopAndClearCallbacks() })
+                onStop: { ttsPlayer.stopAndClearCallbacks() },
+                onLocate: {
+                    locateAfterHomeFullscreenDismiss = true
+                    showHomeFullscreen = false
+                })
                 .environmentObject(store)
                 .environmentObject(ttsPlayer)
         }

@@ -932,6 +932,19 @@ enum ReadFromHerePolicy {
     }
 }
 
+/// 可朗读文本判定（D-150）：含字母或数字才有
+/// 可合成内容。单独一行省略号「……」（srv 截图
+/// 证实洞句形态）、纯标点/符号/表情句送引擎
+/// 确定性返回空音频，成洞触发降级双提示；
+/// 句计划层剔除、不请求引擎，停顿并入前句。
+enum SpeakableTextPolicy {
+    static func isSpeakable(_ text: String) -> Bool {
+        text.unicodeScalars.contains {
+            CharacterSet.alphanumerics.contains($0)
+        }
+    }
+}
+
 enum ChapterSentencePlanner {
     static func fingerprint(chapter: Chapter, settings: TTSSettings,
                             rules: [FilterRule],
@@ -1048,12 +1061,36 @@ enum ChapterSentencePlanner {
                     ? settings.pauses.title : settings.pauses.paragraph
             }
         }
+        // 纯标点句剔除（D-150）：「……」单独成段
+        // 两条分句路径都会成句，统一在此收口；
+        // 其句后停顿并入前句（取较大，省略号的
+        // 段落停顿不丢），章首纯标点无前句直接丢
+        var keptSentences: [String] = []
+        var keptDialogue: [Bool] = []
+        var keptParagraphs: [Int] = []
+        var keptPauses: [Int: Int] = [:]
+        for index in sentences.indices {
+            if SpeakableTextPolicy.isSpeakable(sentences[index]) {
+                keptSentences.append(sentences[index])
+                keptDialogue.append(dialogueFlags.indices
+                    .contains(index) ? dialogueFlags[index] : false)
+                keptParagraphs.append(paragraphIndices.indices
+                    .contains(index) ? paragraphIndices[index] : -1)
+                if let pause = pauseOverrides[index] {
+                    keptPauses[keptSentences.count - 1] = pause
+                }
+            } else if let pause = pauseOverrides[index],
+                      !keptSentences.isEmpty {
+                let last = keptSentences.count - 1
+                keptPauses[last] = max(keptPauses[last] ?? 0, pause)
+            }
+        }
         return ChapterSentencePlan(
             chapterIndex: chapter.index,
-            sentences: sentences,
-            dialogueFlags: dialogueFlags,
-            paragraphIndices: paragraphIndices,
-            pauseOverrides: pauseOverrides,
+            sentences: keptSentences,
+            dialogueFlags: keptDialogue,
+            paragraphIndices: keptParagraphs,
+            pauseOverrides: keptPauses,
             fingerprint: fingerprint(
                 chapter: chapter, settings: settings, rules: rules,
                 skippedParagraphs: skippedParagraphs),

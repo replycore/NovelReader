@@ -176,6 +176,7 @@ enum HomeListeningBallPolicy {
     static func resumeEntry(bookID: UUID, bookTitle: String,
                             chapterIndex: Int, chapterTitle: String,
                             sentenceIndex: Int,
+                            paragraphIndex: Int? = nil,
                             history: [ListeningHistoryEntry])
         -> ListeningHistoryEntry {
         let anchor = history.first {
@@ -186,8 +187,31 @@ enum HomeListeningBallPolicy {
             chapterIndex: max(chapterIndex, 0),
             chapterTitle: chapterTitle,
             sentenceIndex: max(sentenceIndex, 0),
-            paragraphIndex: anchor?.paragraphIndex,
+            // 播放器实时段下标优先（D-150）：历史记录
+            // 按句落盘但可能滞后当前句，实时值在场
+            // 不用旧锚点
+            paragraphIndex: paragraphIndex.flatMap {
+                $0 >= 0 ? $0 : nil
+            } ?? anchor?.paragraphIndex,
             sentenceExcerpt: anchor?.sentenceExcerpt ?? "")
+    }
+}
+
+/// 全屏听书右上角定位（D-150）：目标章取朗读章
+/// （跨章续播后与阅读章可不同），段取句计划
+/// 实时段下标；标题句段 -1 落章首段。无朗读章
+/// 身份返回 nil，调用方只收起全屏不乱跳。
+enum FullscreenLocatePolicy {
+    static func target(listeningChapter: Int?,
+                       paragraphIndices: [Int],
+                       sentenceIndex: Int)
+        -> (chapter: Int, paragraph: Int)? {
+        guard let listeningChapter, listeningChapter >= 0
+        else { return nil }
+        let paragraph = paragraphIndices.indices
+            .contains(sentenceIndex)
+            ? max(paragraphIndices[sentenceIndex], 0) : 0
+        return (listeningChapter, paragraph)
     }
 }
 

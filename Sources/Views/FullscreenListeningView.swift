@@ -28,6 +28,10 @@ struct FullscreenListeningView: View {
     /// 未朗读时开始朗读（进入直接播放/点播放钮）
     var onPlay: () -> Void
     var onStop: () -> Void
+    /// 右上角书本图标定位当前朗读句（D-150）：
+    /// 宿主负责收起全屏并在阅读页定位高亮；
+    /// nil 时退化为只收起
+    var onLocate: (() -> Void)? = nil
 
     private enum ControlSheet: String, Identifiable {
         case voice, sleep, rate, pitch, volume
@@ -156,11 +160,13 @@ struct FullscreenListeningView: View {
             Text(bookTitle)
                 .font(.headline).lineLimit(1)
             Spacer()
-            Button { dismiss() } label: {
+            Button {
+                if let onLocate { onLocate() } else { dismiss() }
+            } label: {
                 Image(systemName: "book")
                     .font(.title3)
             }
-            .accessibilityLabel("回到阅读")
+            .accessibilityLabel("定位到当前朗读句")
         }
         .foregroundStyle(palette.primaryText.opacity(0.85))
         .padding(.horizontal, 20)

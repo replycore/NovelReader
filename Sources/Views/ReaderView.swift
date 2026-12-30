@@ -60,6 +60,10 @@ struct ReaderView: View {
     @State private var hasUndoOverride = false
     /// 全屏听书（D-79）
     @State private var showFullscreenListening = false
+    /// 全屏右上角定位（D-150）：收起动画完成
+    /// （onDismiss）后再定位，防滚动/跳页被
+    /// cover 盖住或与收起动画抢帧
+    @State private var locateAfterFullscreenDismiss = false
     /// 翻页自动播放抑制：朗读跟随/自动续章引起的
     /// 锚点/章变化不算用户翻页，不触发重播
     @State private var suppressPageAutoPlay = false
@@ -952,7 +956,13 @@ struct ReaderView: View {
                     showFullscreenListening = true
                 }
             }
-            .fullScreenCover(isPresented: $showFullscreenListening) {
+            .fullScreenCover(isPresented: $showFullscreenListening,
+                             onDismiss: {
+                if locateAfterFullscreenDismiss {
+                    locateAfterFullscreenDismiss = false
+                    locateCurrentSentence()
+                }
+            }) {
                 FullscreenListeningView(
                     dark: ListeningPalette.readerDark(
                         settings: displaySettings),
@@ -966,7 +976,11 @@ struct ReaderView: View {
                             fromSentence: pendingResumeSentence ?? 0)
                         pendingResumeSentence = nil
                     },
-                    onStop: { stopPlayback() })
+                    onStop: { stopPlayback() },
+                    onLocate: {
+                        locateAfterFullscreenDismiss = true
+                        showFullscreenListening = false
+                    })
                     .environmentObject(store)
                     .environmentObject(ttsPlayer)
             }
@@ -1074,7 +1088,15 @@ struct ReaderView: View {
                    chapters[resumeEntry.chapterIndex]
                        .paragraphs.indices.contains(paragraph) {
                     pendingAnchor = paragraph
+                    pendingCurlPara = paragraph
+                    pendingCurlChunk = 0
                     anchorParagraph = paragraph
+                    curlAnchorPara = paragraph
+                    curlAnchorChunk = 0
+                    // 滚动请求令牌（D-150）：锚点同值时
+                    // onChange 不触发，强制滚到定位段
+                    scrollRequestPara = paragraph
+                    scrollRequestToken += 1
                 } else {
                     let needle = String(
                         resumeEntry.sentenceExcerpt.prefix(20))
@@ -4126,6 +4148,46 @@ struct ReaderView: View {
             sentenceLengths: ttsPlayer.sentences.map(\.count),
             paragraphIndices: currentPlanParagraphIndices,
             currentIndex: ttsPlayer.currentSentenceIndex)
+    }
+
+    /// 全屏右上角定位当前朗读句（D-150）：旧实现
+    /// 书本图标只 dismiss，落点是进全屏前的阅读
+    /// 位置——滚动/点按模式本无朗读跟随、跨章续播
+    /// 后阅读章更与朗读章不同，点完找不到当前句。
+    /// 现按朗读章+实时段下标定位：跨章先切章
+    /// （pending 锚点防 onChange 清零），锚点/卷页
+    /// 锚点/滚动请求令牌一并写（D-103 同口径，
+    /// 锚点同值也强制滚到该段）；当前句蓝底高亮
+    /// 本就按句文本匹配渲染，落段即见。只定位
+    /// 不重播：目标即朗读章当前段，翻页自动播放
+    /// 的同段/同章守卫不触发重播，朗读不中断。
+    private func locateCurrentSentence() {
+        let planIndices = currentPlanParagraphIndices.isEmpty
+            ? ttsPlayer.paragraphIndices
+            : currentPlanParagraphIndices
+        guard let target = FullscreenLocatePolicy.target(
+            listeningChapter: listeningChapterIndex
+                ?? (ttsPlayer.currentChapterIndex >= 0
+                    ? ttsPlayer.currentChapterIndex : nil),
+            paragraphIndices: planIndices,
+            sentenceIndex: ttsPlayer.currentSentenceIndex),
+            chapters.indices.contains(target.chapter)
+        else { return }
+        let para = ReadingPositionPolicy.clampedParagraph(
+            saved: target.paragraph,
+            paragraphCount: chapters[target.chapter]
+                .paragraphs.count)
+        if target.chapter != chapterIndex {
+            pendingAnchor = para
+            pendingCurlPara = para
+            pendingCurlChunk = 0
+            chapterIndex = target.chapter
+        }
+        anchorParagraph = para
+        curlAnchorPara = para
+        curlAnchorChunk = 0
+        scrollRequestPara = para
+        scrollRequestToken += 1
     }
 
     private func stopPlayback() {
