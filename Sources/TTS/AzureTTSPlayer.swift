@@ -745,6 +745,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         // 续播成功才清中断记账；手动续播同时取消
         // 挂起的自动恢复重试，ended 不再重复续
         clearInterruptionAccounting()
+        // 暂停期间失败句重置守望停摆（D-149），
+        // 恢复播放立即补一轮到期重置+补缓存
+        refillCache()
         if !fromInterruptionResume {
             interruptionResumeTask?.cancel()
             interruptionResumeTask = nil
@@ -1159,7 +1162,12 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 try? await Task.sleep(
                     nanoseconds: 1_000_000_000)
                 guard !Task.isCancelled else { break }
-                if !self.failedRetryableIndices.isEmpty {
+                // 暂停时不重置重试（D-149 日志：
+                // 暂停/后台 12 分钟对确定性空音频
+                // 句反复请求）；恢复播放时 resume
+                // 主动 refill，到期失败句随即重排
+                if self.state == .playing,
+                   !self.failedRetryableIndices.isEmpty {
                     self.refillCache()
                 }
             }
@@ -1396,6 +1404,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                     "idx=\(i) " + debugSnapshot)
                 isNetworkFallbackOffline = false
                 recoveryAnnounced = false
+                warnedLastCachedIndex = nil
                 fallbackProbeTask?.cancel(); fallbackProbeTask = nil
                 lastSynthesisRetryable = false
                 // 衔接停顿（D-123）：本地句计划停顿为 0 时
@@ -1962,7 +1971,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                        retryableFailedIndices:
                            self.failedRetryableIndices,
                        nextInFlightSeconds: nextInFlight,
-                       remainingSeconds: remaining) {
+                       remainingSeconds: remaining,
+                       sentenceLengths:
+                           self.sentences.map(\.count)) {
                     self.warnedLastCachedIndex = index
                     DebugLog.log("warn", "last_cached_prompt",
                         "idx=\(index) next=\(index + 1) "
@@ -2029,11 +2040,21 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                        cachedIndices: self.effectiveCachedIndices,
                        targetChars: self.settings.preCacheChars) {
                     self.recoveryAnnounced = true
-                    DebugLog.log("fallback", "recovery_announced",
-                        self.debugSnapshot)
-                    self.playMixedPrompt(
-                        text: "网络已恢复，恢复在线语音",
-                        ascending: true)
+                    // 没发过降级提醒（孤立短句洞静默
+                    // 离线 D-149）就不发恢复提醒，
+                    // 防双提示噪音；发过才成对提示
+                    if self.warnedLastCachedIndex != nil {
+                        DebugLog.log("fallback",
+                            "recovery_announced",
+                            self.debugSnapshot)
+                        self.playMixedPrompt(
+                            text: "网络已恢复，恢复在线语音",
+                            ascending: true)
+                    } else {
+                        DebugLog.log("fallback",
+                            "recovery_announced_silent",
+                            self.debugSnapshot)
+                    }
                     return
                 }
                 try? await Task.sleep(nanoseconds: 3_000_000_000)

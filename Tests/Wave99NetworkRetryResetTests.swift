@@ -11,8 +11,9 @@ final class Wave99NetworkRetryResetTests: XCTestCase {
             NetworkFallbackPolicy.retryResetDelaySeconds(round: 3), 20)
         XCTAssertEqual(
             NetworkFallbackPolicy.retryResetDelaySeconds(round: 4), 30)
+        // D-149：后段继续拉长，300 秒封顶
         XCTAssertEqual(
-            NetworkFallbackPolicy.retryResetDelaySeconds(round: 9), 30)
+            NetworkFallbackPolicy.retryResetDelaySeconds(round: 9), 300)
     }
 
     func testResetOnlyRetryableAfterDelay() {

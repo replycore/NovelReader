@@ -86,12 +86,41 @@ enum NetworkFallbackPolicy {
     /// 间隔越长（5/10/20/30 封顶），网络恢复后自动
     /// 补满提前缓存目标，不用等播到见底才发现。
     static func retryResetDelaySeconds(round: Int) -> Double {
+        // D-149 真机日志：单句确定性空音频 12 分钟
+        // 重试 11 轮、暂停后台也不停。30 秒封顶
+        // 太密，后段继续拉长到 300 秒封顶，网络
+        // 真恢复时最迟 5 分钟补上，播到洞句仍
+        // 0 等待降级不卡听。
         switch round {
         case ...1: return 5
         case 2: return 10
         case 3: return 20
-        default: return 30
+        case 4: return 30
+        case 5: return 60
+        case 6: return 120
+        default: return 300
         }
+    }
+
+    /// 孤立短句洞（D-149）：下一句未缓存但再
+    /// 下一句已缓存（或下一句是章末），且洞句
+    /// 本身短。真机日志 idx64 仅 2 字、65-94
+    /// 全缓存，却混音提示网络异常、离线读一
+    /// 短句、紧接着又提示网络恢复——双提示
+    /// 纯噪音。此形静默离线读完洞句即回在线，
+    /// 不提示；洞句长或后面也未缓存（真见底）
+    /// 仍按原口径提醒。
+    static let isolatedHoleMaxChars = 20
+    static func isIsolatedShortHole(
+        currentIndex: Int, sentenceLengths: [Int],
+        cachedIndices: Set<Int>) -> Bool {
+        let next = currentIndex + 1
+        guard sentenceLengths.indices.contains(next),
+              !cachedIndices.contains(next),
+              sentenceLengths[next] <= isolatedHoleMaxChars
+        else { return false }
+        return next + 1 >= sentenceLengths.count
+            || cachedIndices.contains(next + 1)
     }
 
     /// 失败句是否到重置重试时间：仅网络类可重试失败；
@@ -123,11 +152,19 @@ enum NetworkFallbackPolicy {
         cachedIndices: Set<Int>,
         retryableFailedIndices: Set<Int>,
         nextInFlightSeconds: Double?,
-        remainingSeconds: Double) -> Bool {
+        remainingSeconds: Double,
+        sentenceLengths: [Int] = []) -> Bool {
         let next = currentIndex + 1
         guard next < sentenceCount,
               !cachedIndices.contains(next),
               remainingSeconds <= 6 else { return false }
+        // 孤立短句洞静默离线（D-149），不提示
+        if isIsolatedShortHole(
+            currentIndex: currentIndex,
+            sentenceLengths: sentenceLengths,
+            cachedIndices: cachedIndices) {
+            return false
+        }
         if retryableFailedIndices.contains(where: { $0 >= next }) {
             return true
         }
