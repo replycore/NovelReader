@@ -269,8 +269,16 @@ final class LibraryStore: ObservableObject {
 
     /// 书库占用：Books 目录递归文件大小（原书+章节缓存+页面图，D-39 设置页展示）
     func libraryDiskBytes() -> Int64 {
-        guard let enumerator = fm.enumerator(
-            at: booksDir, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey])
+        Self.directoryBytes(at: booksDir)
+    }
+
+    /// D-148：扫盘纯函数非隔离，设置页后台算不卡主线程；
+    /// booksDirectory 只暴露 URL 供后台任务捕获
+    var booksDirectory: URL { booksDir }
+
+    nonisolated static func directoryBytes(at dir: URL) -> Int64 {
+        guard let enumerator = FileManager.default.enumerator(
+            at: dir, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey])
         else { return 0 }
         var bytes: Int64 = 0
         for case let file as URL in enumerator {

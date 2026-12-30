@@ -40,6 +40,9 @@ struct NovelReaderApp: App {
                     books: store.books))
                 .environmentObject(store)
                 .environmentObject(ttsPlayer)
+                // D-148：设置页弱引用取播放器不订阅发布
+                .environment(\.ttsPlayerReference,
+                             TTSPlayerReference(ttsPlayer))
                 .environmentObject(liveActivity)
                 // 外观三档（D-41 撤 D-33 锁定浅色）：跟随系统（nil）/
                 // 浅色/深色，用户在设置页选，默认跟随系统。各页已

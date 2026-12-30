@@ -7,7 +7,10 @@ import UniformTypeIdentifiers
 /// 说明文案全部保留，只换容器与排版。
 struct SettingsView: View {
     @EnvironmentObject private var store: LibraryStore
-    @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
+    // D-148：播放器只调方法不读 @Published 状态，
+    // 改弱引用注入不订阅——朗读中逐句/缓存进度
+    // 发布不再整页重绘设置页（滑动卡顿源之一）
+    @Environment(\.ttsPlayerReference) private var ttsPlayerRef
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
@@ -22,7 +25,13 @@ struct SettingsView: View {
     }
     @State private var showTTS = false
     @State private var showWiFi = false
-    @State private var audioCacheStats = TTSAudioCache.stats()
+    // D-148：扫盘统计不在 init/onAppear 同步做，
+    // 后台算完回填（缓存目录可达上千文件）
+    @State private var audioCacheStats: (count: Int, bytes: Int64) = (0, 0)
+    // D-148：Azure 密钥有无只查一次缓存，
+    // 不在 body 每次重绘查 Keychain（IPC）
+    @State private var azureKeyPresent =
+        Keychain.loadAzureKey() != nil
     @State private var libraryBytes: Int64 = 0
     // 第十波 D-48：备份导出/导入
     @State private var backupDocument: BackupFileDocument?
@@ -63,7 +72,9 @@ struct SettingsView: View {
 
     private var settingsForm: some View {
         ScrollView {
-            VStack(alignment: .leading,
+            // D-148：懒加载，只布局渲染可见卡片，
+            // 屏外卡片（格式标签云/控件）不进层级
+            LazyVStack(alignment: .leading,
                    spacing: HomeStyle.sectionSpacing) {
                 overviewCard
                 appearanceSection
@@ -197,7 +208,7 @@ struct SettingsView: View {
                          ? (store.selectedNRSConfig?.name ?? "未选配置")
                          : store.ttsSettings.engine == .offline
                              ? "离线语音"
-                             : (Keychain.loadAzureKey() == nil ? "Azure 未填密钥" : "Azure 已填密钥"))
+                             : (azureKeyPresent ? "Azure 已填密钥" : "Azure 未填密钥"))
                         .font(.caption).foregroundStyle(.secondary)
                     Image(systemName: "chevron.right")
                         .font(.caption).foregroundStyle(.tertiary)
@@ -325,8 +336,8 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                 Button("清除") {
                     TTSAudioCache.clearAll()
-                    ttsPlayer.clearMemoryCache()
-                    audioCacheStats = TTSAudioCache.stats()
+                    ttsPlayerRef.player?.clearMemoryCache()
+                    refreshDiskStats()
                 }
                 .disabled(audioCacheStats.count == 0)
             }
@@ -379,6 +390,20 @@ struct SettingsView: View {
         }
     }
 
+    /// D-148：书库/缓存扫盘后台算，回主线程回填，
+    /// 打开设置页与滑动不被文件枚举堵主线程
+    private func refreshDiskStats() {
+        let booksDir = store.booksDirectory
+        Task.detached(priority: .utility) {
+            let stats = TTSAudioCache.stats()
+            let bytes = LibraryStore.directoryBytes(at: booksDir)
+            await MainActor.run {
+                audioCacheStats = stats
+                libraryBytes = bytes
+            }
+        }
+    }
+
     private func settingsChromeModifiers<Content: View>(_ content: Content) -> some View {
         content
                 .navigationTitle("设置")
@@ -388,7 +413,10 @@ struct SettingsView: View {
                         Button("完成") { dismiss() }
                     }
                 }
-                .sheet(isPresented: $showTTS) {
+                .sheet(isPresented: $showTTS, onDismiss: {
+                    // 听书页可能刚填/清 Azure 密钥，回页刷新一次
+                    azureKeyPresent = Keychain.loadAzureKey() != nil
+                }) {
                     TTSView(chapter: nil, onPlayChapter: nil).appAppearance()
                 }
                 .sheet(isPresented: $showDeveloperMode) {
@@ -407,11 +435,10 @@ struct SettingsView: View {
                 // 审计：旧实现只同步后台播放，在设置页朗读中
                 // 改睡眠定时/淡出不重排，要等下次朗读才生效）
                 .onChange(of: store.ttsSettings) { _, newValue in
-                    ttsPlayer.updateSettings(newValue, nrsConfig: store.selectedNRSConfig)
+                    ttsPlayerRef.player?.updateSettings(newValue, nrsConfig: store.selectedNRSConfig)
                 }
                 .onAppear {
-                    audioCacheStats = TTSAudioCache.stats()
-                    libraryBytes = store.libraryDiskBytes()
+                    refreshDiskStats()
                     // D-129：清旧版持久化残留，入口显隐
                     // 只认本次生命周期标记
                     DeveloperModePolicy.clearLegacyPersistedFlag()
@@ -462,15 +489,14 @@ struct SettingsView: View {
                                 try store.applyBackup(data: data)
                                 // 恢复后同步播放器（审计 M4）：新引擎/音色/
                                 // 停顿即时生效，缓存按新保留天数清理
-                                ttsPlayer.updateSettings(
+                                ttsPlayerRef.player?.updateSettings(
                                     store.ttsSettings,
                                     nrsConfig: store.selectedNRSConfig)
-                                ttsPlayer.invalidateCache()
+                                ttsPlayerRef.player?.invalidateCache()
                                 TTSAudioCache.prune(
                                     days: store.ttsSettings.audioCacheDays,
                                     maxMB: store.ttsSettings.audioCacheMaxMB)
-                                audioCacheStats = TTSAudioCache.stats()
-                                libraryBytes = store.libraryDiskBytes()
+                                refreshDiskStats()
                                 backupDoneMessage = "备份已导入合并。"
                             } catch {
                                 backupError = "导入失败：\(error.localizedDescription)"
@@ -576,5 +602,27 @@ struct SettingInfoButton: View {
             .frame(maxWidth: 320, alignment: .leading)
             .presentationCompactAdaptation(.popover)
         }
+    }
+}
+
+
+/// D-148：播放器弱引用盒。设置页只调用播放器方法
+/// （同步设置/清缓存），不读其 @Published 状态；
+/// 用 EnvironmentObject 会订阅逐句下标/缓存进度
+/// 发布，朗读中开设置页每句整页重绘。弱引用
+/// 不延长播放器生命周期，App 的 StateObject 持有。
+final class TTSPlayerReference {
+    weak var player: AzureTTSPlayer?
+    init(_ player: AzureTTSPlayer? = nil) { self.player = player }
+}
+
+private struct TTSPlayerReferenceKey: EnvironmentKey {
+    static let defaultValue = TTSPlayerReference()
+}
+
+extension EnvironmentValues {
+    var ttsPlayerReference: TTSPlayerReference {
+        get { self[TTSPlayerReferenceKey.self] }
+        set { self[TTSPlayerReferenceKey.self] = newValue }
     }
 }
