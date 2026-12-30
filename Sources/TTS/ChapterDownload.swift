@@ -246,7 +246,7 @@ final class ChapterDownloadManager: ObservableObject {
             await AzureTTSPlayer.synthesize(
                 sentence: sentence, settings: settings,
                 nrsConfig: config, pronunciation: pronunciation,
-                pinnedStore: true)
+                pinnedStore: true, logContext: "download")
         }
         self.isWiFi = isWiFi ?? {
             NetworkReachability.shared.isWiFi

@@ -135,6 +135,22 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             disk: diskCachedIndices,
             simulatingOutage: simulateNetworkOutage)
     }
+    /// 调试日志状态快照（D-143）：缓存/失败/合成中
+    /// 集合压区间，提醒与降级判定点同口径记录，
+    /// 判别「还有缓存却提示网络异常」时洞在哪一句
+    private var debugSnapshot: String {
+        "cur=\(currentSentenceIndex)/\(sentences.count) "
+            + "mem=[\(DebugLog.ranges(audioCache.keys))] "
+            + "disk=[\(DebugLog.ranges(diskCachedIndices))] "
+            + "failNet=[\(DebugLog.ranges(failedRetryableIndices))] "
+            + "failCfg=[\(DebugLog.ranges(failedIndices.subtracting(failedRetryableIndices)))] "
+            + "inFlight=[\(DebugLog.ranges(inFlight.keys))] "
+            + "pending=[\(DebugLog.ranges(pendingQueue))] "
+            + "degraded=\(isNetworkFallbackOffline) "
+            + "sim=\(simulateNetworkOutage) "
+            + "progress=\(cacheProgress.cachedSentences)/\(cacheProgress.plannedSentences)"
+    }
+
     /// 合成任务带身份令牌（审计 B M-1）：换设置/换章后旧任务
     /// 完成不顶掉新任务记账、不写旧音进缓存
     private var inFlight: [Int: (token: UUID,
@@ -155,6 +171,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 后台跑，先本地接读，补满窗口后探活恢复在线
     private var boundaryTimedOutIndex: Int?
     private var cacheRetryTask: Task<Void, Never>?
+    /// 调试日志补缓存快照去重（D-143）：守望每秒
+    /// refill 状态没变不重复记，变了才留面包屑
+    private var lastRefillLogSignature = ""
     private var runningCount = 0
     private static let maxConcurrentSynthesis = 2
 
@@ -232,6 +251,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 self.userPausedDuringInterruption = false
                 self.wasPlayingBeforeInterruption =
                     self.state == .playing || self.state == .synthesizing
+                DebugLog.log("interrupt", "began",
+                    "wasPlaying=\(self.wasPlayingBeforeInterruption) "
+                    + "state=\(self.state) "
+                    + self.debugSnapshot)
                 if self.wasPlayingBeforeInterruption {
                     self.pauseForInterruption()
                 }
@@ -240,6 +263,12 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                     .map { Date().timeIntervalSince($0) } ?? 0
                 let otherAudioPlaying = AVAudioSession.sharedInstance()
                     .secondaryAudioShouldBeSilencedHint
+                DebugLog.log("interrupt", "ended",
+                    "shouldResume=\(shouldResume) "
+                    + "duration=\(String(format: "%.1f", duration))s "
+                    + "otherAudio=\(otherAudioPlaying) "
+                    + "wasPlaying=\(self.wasPlayingBeforeInterruption) "
+                    + "userPaused=\(self.userPausedDuringInterruption)")
                 if AudioInterruptionPolicy.shouldAutoResume(
                     wasPlayingBeforeInterruption:
                         self.wasPlayingBeforeInterruption,
@@ -258,8 +287,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                     interruptionDuration: duration,
                     otherAudioPlaying: otherAudioPlaying) {
                     // 其它音频仍在播：挂起，等其结束通知
+                    DebugLog.log("interrupt", "resume_deferred")
                     self.deferredInterruptionResume = true
                 } else {
+                    DebugLog.log("interrupt", "resume_skipped")
                     self.clearInterruptionAccounting()
                 }
             @unknown default:
@@ -282,6 +313,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                   !self.userPausedDuringInterruption,
                   self.wasPlayingBeforeInterruption else { return }
             self.deferredInterruptionResume = false
+            DebugLog.log("interrupt", "silence_hint_resume")
             self.attemptInterruptionResume()
         }
     }
@@ -309,7 +341,11 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                       self.wasPlayingBeforeInterruption,
                       !self.userPausedDuringInterruption,
                       self.state == .paused else { return }
-                if self.resume(fromInterruptionResume: true) {
+                let resumed = self.resume(
+                    fromInterruptionResume: true)
+                DebugLog.log("interrupt", "resume_attempt",
+                    "delay=\(delay)s ok=\(resumed)")
+                if resumed {
                     self.clearInterruptionAccounting()
                     return
                 }
@@ -323,6 +359,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 挂起时本代码不运行，救不了（设置文案已注明）。
     func handleEnterBackground(backgroundPlaybackEnabled: Bool,
                                action: BackgroundPauseAction = .none) {
+        DebugLog.log("play", "enter_background",
+            "bgPlayback=\(backgroundPlaybackEnabled) "
+            + "action=\(action) state=\(state) "
+            + debugSnapshot)
         guard BackgroundPauseAction.shouldPause(
             action: action,
             backgroundPlaybackEnabled: backgroundPlaybackEnabled)
@@ -332,6 +372,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
 
     /// 远程命令上下句：停当前句音频放行播放循环，循环消费跳转目标。
     func jumpToSentence(_ index: Int) {
+        DebugLog.log("play", "jump_request",
+            "from=\(currentSentenceIndex) to=\(index) "
+            + "active=\(isActive)")
         guard isActive, sentences.indices.contains(index) else { return }
         pendingJump = index
         if speechSynthesizer.isSpeaking {
@@ -433,6 +476,17 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         } else {
             armSleepTimer(minutes: settings.sleepMinutes)
         }
+        DebugLog.log("play", "start",
+            "gen=\(gen) from=\(startIndex) "
+            + "sentences=\(sentences.count) "
+            + "engine=\(settings.engine.rawValue) "
+            + "preview=\(isPreview) "
+            + "preservedFallback=\(preservedFallback) "
+            + "chapter=\(chapterIndex) "
+            + "preCacheChars=\(settings.preCacheChars) "
+            + "cacheDays=\(settings.audioCacheDays) "
+            + "wifiOnly=\(settings.wifiOnlySynthesis) "
+            + "sim=\(simulateNetworkOutage)")
         Task { await playFrom(index: startIndex, generation: gen) }
     }
 
@@ -451,6 +505,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     }
 
     private func pauseForInterruption() {
+        DebugLog.log("play", "pause",
+            "state=\(state) " + debugSnapshot)
         guard state == .playing || state == .synthesizing else { return }
         pauseRequested = true
         // 冻结淡出（D-54）：取消按章渐弱任务，音量定格
@@ -477,6 +533,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 表现为假播放无声、播放循环永不推进。
     @discardableResult
     func resume(fromInterruptionResume: Bool = false) -> Bool {
+        DebugLog.log("play", "resume_request",
+            "state=\(state) fromInterrupt=\(fromInterruptionResume) "
+            + debugSnapshot)
         guard state == .paused else { return false }
         // 会话激活失败保留中断记账：自动恢复重试与
         // ended 后续播都还要靠它，不能先清（D-141）
@@ -555,6 +614,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     }
 
     func stop() {
+        DebugLog.log("play", "stop",
+            "state=\(state) " + debugSnapshot)
         generation += 1
         fallbackProbeTask?.cancel(); fallbackProbeTask = nil
         cacheRetryTask?.cancel(); cacheRetryTask = nil
@@ -655,6 +716,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         // 独占音频/锁屏显示档朗读中改立即生效（D-79）
         if exclusiveChanged, isActive { configureAudioSession() }
         if nowPlayingChanged, isActive { updateNowPlaying() }
+        DebugLog.log("settings", "update",
+            "synthesisChanged=\(synthesisChanged) "
+            + "engine=\(newSettings.engine.rawValue) "
+            + "preCacheChars=\(newSettings.preCacheChars)")
         guard isActive else { return }
         if synthesisChanged {
             clearCache()
@@ -680,6 +745,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 关=模拟恢复，清失败记账立即补缓存，降级中则
     /// 探活补满窗口后下一句恢复在线（D-121 同链）。
     func setSimulateNetworkOutage(_ on: Bool) {
+        DebugLog.log("debug", "simulate_outage",
+            "on=\(on) " + debugSnapshot)
         guard on != simulateNetworkOutage else { return }
         simulateNetworkOutage = on
         guard isActive, settings.engine != .offline else { return }
@@ -732,6 +799,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     }
 
     private func clearCache() {
+        DebugLog.log("cache", "clear", debugSnapshot)
         settingsVersion += 1
         for entry in inFlight.values { entry.task.cancel() }
         inFlight = [:]
@@ -779,6 +847,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         // 恢复窗口句排在后面迟迟补不上
         pendingQueue.removeAll { $0 < start }
         guard start < end else {
+            logRefillIfChanged(windowEnd: end, start: start)
             // 窗口缩到当前句时也要刷新进度口径（D-54
             // 审计：旧实现直接 return，进度条分母停在旧窗口）
             publishCacheProgress()
@@ -793,8 +862,18 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 pending: Set(pendingQueue),
                 failed: failedIndices,
                 simulatingOutage: simulateNetworkOutage))
+        logRefillIfChanged(windowEnd: end, start: start)
         pumpQueue()
         publishCacheProgress()
+    }
+
+    private func logRefillIfChanged(windowEnd: Int, start: Int) {
+        guard DebugLog.isEnabled else { return }
+        let signature = debugSnapshot
+            + " window=\(start)..<\(windowEnd)"
+        guard signature != lastRefillLogSignature else { return }
+        lastRefillLogSignature = signature
+        DebugLog.log("cache", "refill", signature)
     }
 
     /// 探盘（D-138）：窗口内未在内存/未探中过的句子
@@ -808,6 +887,15 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     private func probeDiskCache(window: Range<Int>) {
         guard settings.engine != .offline,
               !simulateNetworkOutage else { return }
+        var newlyProbed: [Int] = []
+        defer {
+            if !newlyProbed.isEmpty {
+                DebugLog.log("cache", "probe_hit",
+                    "window=\(window.lowerBound)..<\(window.upperBound) "
+                    + "hits=[\(DebugLog.ranges(newlyProbed))] "
+                    + "keyNext=\(DebugLog.shortKey(diskCacheKey(for: currentSentenceIndex + 1)))")
+            }
+        }
         for index in window
         where audioCache[index] == nil
             && !diskCachedIndices.contains(index)
@@ -817,6 +905,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                     key: key, days: settings.audioCacheDays)
             else { continue }
             diskCachedIndices.insert(index)
+            newlyProbed.append(index)
         }
     }
 
@@ -851,12 +940,21 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         }
         failedAt[index] = Date()
         failedRounds[index] = (failedRounds[index] ?? 0) + 1
+        DebugLog.log("synth", "failure_recorded",
+            "idx=\(index) retryable=\(retryable) "
+            + "round=\(failedRounds[index] ?? 1) "
+            + "nextResetSec=\(retryable ? NetworkFallbackPolicy.retryResetDelaySeconds(round: failedRounds[index] ?? 1) : -1) "
+            + "msg=\(message) " + debugSnapshot)
         lastSynthesisError = message
         lastSynthesisRetryable = retryable
         startCacheRetryWatch()
     }
 
     private func clearFailure(index: Int) {
+        if failedIndices.contains(index) {
+            DebugLog.log("synth", "failure_cleared",
+                "idx=\(index) round=\(failedRounds[index] ?? 0)")
+        }
         failedIndices.remove(index)
         failedRetryableIndices.remove(index)
         failedAt[index] = nil
@@ -880,6 +978,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                     round: failedRounds[index] ?? 1,
                     isDegraded: isNetworkFallbackOffline)
             else { continue }
+            DebugLog.log("synth", "failure_reset_due",
+                "idx=\(index) round=\(failedRounds[index] ?? 1) "
+                + "degraded=\(isNetworkFallbackOffline)")
             failedIndices.remove(index)
             failedRetryableIndices.remove(index)
             failedAt[index] = nil
@@ -924,12 +1025,17 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             let simulateSnapshot = simulateNetworkOutage
             let gen = generation
             let token = UUID()
+            DebugLog.log("synth", "queue_start",
+                "idx=\(index) len=\(sentence.count) "
+                + "running=\(runningCount) "
+                + "pending=[\(DebugLog.ranges(pendingQueue))]")
             let task = Task { [weak self] in
                 let result = await Self.synthesize(
                     sentence: sentence, settings: snapshot,
                     nrsConfig: configSnapshot,
                     pronunciation: pronunciationSnapshot,
-                    simulateOutage: simulateSnapshot)
+                    simulateOutage: simulateSnapshot,
+                    logContext: "idx=\(index)")
                 await self?.synthesisFinished(index: index, token: token,
                                               result: result,
                                               generation: gen)
@@ -944,10 +1050,18 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                                    result: SynthesisOutcome,
                                    generation gen: Int) {
         // 只认令牌（审计 B M-1）：旧任务不删新任务条目、不动计数
-        guard inFlight[index]?.token == token else { return }
+        guard inFlight[index]?.token == token else {
+            DebugLog.log("synth", "finished_stale_token",
+                "idx=\(index)")
+            return
+        }
         inFlight[index] = nil
         inFlightStartedAt[index] = nil
         runningCount = max(runningCount - 1, 0)
+        if gen != generation {
+            DebugLog.log("synth", "finished_stale_generation",
+                "idx=\(index) gen=\(gen) current=\(generation)")
+        }
         if gen == generation {
             switch result {
             case .success(let data):
@@ -964,6 +1078,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                             .simulatedFailureMessage,
                         retryable: true)
                 } else {
+                    DebugLog.log("synth", "finished_success",
+                        "idx=\(index) bytes=\(data.count) "
+                        + debugSnapshot)
                     audioCache[index] = data
                     clearFailure(index: index)
                 }
@@ -973,6 +1090,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                         simulating: simulateNetworkOutage,
                         message: message) {
                     // 已模拟恢复：迟到模拟失败不挡补缓存
+                    DebugLog.log("synth",
+                        "finished_simulated_failure_ignored",
+                        "idx=\(index)")
                 } else {
                     // 预合成失败逐句记账（D-140）：
                     // 已缓存的继续播，网络类失败间隔
@@ -1004,8 +1124,20 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         let deadline = waitLimit.map {
             Date().addingTimeInterval($0)
         }
+        let waitStartedAt = Date()
+        DebugLog.log("boundary", "audio_wait_start",
+            "idx=\(index) waitLimit="
+            + (waitLimit.map { "\($0)s" } ?? "none")
+            + " continuous=\(lastCompletedIndex == index - 1) "
+            + "knownNetFailure=\(failedRetryableIndices.contains(index)) "
+            + debugSnapshot)
         while gen == generation {
-            if let data = audioCache[index] { return data }
+            if let data = audioCache[index] {
+                DebugLog.log("boundary", "audio_memory_hit",
+                    "idx=\(index) waitedMs="
+                    + "\(Int(Date().timeIntervalSince(waitStartedAt) * 1000))")
+                return data
+            }
             // 探盘命中句播时直接 load（D-138），不排
             // 合成队列；load 落空（探后被清/过期）摘
             // 记账落回正常合成路径，不假装已缓存
@@ -1014,15 +1146,27 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 if let key = diskCacheKey(for: index),
                    let data = TTSAudioCache.load(
                     key: key, days: settings.audioCacheDays) {
+                    DebugLog.log("boundary", "audio_disk_hit",
+                        "idx=\(index) key=\(DebugLog.shortKey(key)) "
+                        + "bytes=\(data.count)")
                     audioCache[index] = data
                     return data
                 }
+                DebugLog.log("boundary", "audio_disk_load_miss",
+                    "idx=\(index) probedButLoadFailed=true "
+                    + debugSnapshot)
                 diskCachedIndices.remove(index)
                 publishCacheProgress()
             }
             if failedIndices.contains(index) {
                 // 已失败记账：网络类降级本地、配置类
                 // 报错，都不在播到时再整轮重试静默等
+                DebugLog.log("boundary", "audio_failed_bookkeeping",
+                    "idx=\(index) "
+                    + "retryable=\(failedRetryableIndices.contains(index)) "
+                    + "round=\(failedRounds[index] ?? 0) "
+                    + "waitedMs=\(Int(Date().timeIntervalSince(waitStartedAt) * 1000)) "
+                    + debugSnapshot)
                 return nil
             }
             if inFlight[index] == nil {
@@ -1039,13 +1183,23 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             }
             if let deadline, Date() >= deadline {
                 boundaryTimedOutIndex = index
+                DebugLog.log("boundary", "audio_wait_timeout",
+                    "idx=\(index) "
+                    + "inFlightAgeSec=\(inFlightStartedAt[index].map { String(format: "%.1f", Date().timeIntervalSince($0)) } ?? "-") "
+                    + debugSnapshot)
                 return nil
             }
             // 轮询等合成完成/失败记账/换设置清缓存；
             // stop/跳句由 generation 与播放循环复查
             try? await Task.sleep(nanoseconds: 100_000_000)
-            if pendingJump != nil { return nil }
+            if pendingJump != nil {
+                DebugLog.log("boundary", "audio_wait_jump",
+                    "idx=\(index) to=\(pendingJump ?? -1)")
+                return nil
+            }
         }
+        DebugLog.log("boundary", "audio_wait_stale",
+            "idx=\(index) gen=\(gen) current=\(generation)")
         return nil // stop/换章作废
     }
 
@@ -1057,6 +1211,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             guard gen == generation else { return }
             // 远程命令跳句优先消费（D-40）
             if let jump = pendingJump {
+                DebugLog.log("play", "jump_consume",
+                    "from=\(i) to=\(jump) " + debugSnapshot)
                 pendingJump = nil
                 lastSentenceEndedAt = nil
                 lastCompletedIndex = nil
@@ -1078,6 +1234,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             // 本句起在线读——即本地已读句的下一句，不重复
             if isNetworkFallbackOffline, recoveryAnnounced,
                effectiveCachedIndices.contains(i) {
+                DebugLog.log("fallback", "recovery_consume",
+                    "idx=\(i) " + debugSnapshot)
                 isNetworkFallbackOffline = false
                 recoveryAnnounced = false
                 fallbackProbeTask?.cancel(); fallbackProbeTask = nil
@@ -1089,6 +1247,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 if pendingJump != nil { continue }
             }
             currentSentenceIndex = i
+            DebugLog.log("play", "sentence_begin",
+                "idx=\(i) len=\(sentences[i].count) "
+                + "engine=\(settings.engine.rawValue) "
+                + debugSnapshot)
             // 先补缓存（含探盘 D-138）再判状态：盘上
             // 已有的句不闪「合成中」、进度一开始就对
             refillCache()
@@ -1101,6 +1263,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 await waitIfPaused(generation: gen)
                 guard gen == generation else { return }
                 if pendingJump != nil { continue }
+                DebugLog.log("play", "sentence_offline_speak",
+                    "idx=\(i) degraded=\(isNetworkFallbackOffline)")
                 speakOffline(sentence: sentences[i])
                 if isNetworkFallbackOffline { startFallbackProbe() }
                 state = .playing
@@ -1110,6 +1274,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 if pendingJump != nil { continue }
                 lastSentenceEndedAt = Date()
                 lastCompletedIndex = i
+                DebugLog.log("play", "sentence_offline_end",
+                    "idx=\(i) " + debugSnapshot)
                 let pauseMs = pauseOverrides[i]
                     ?? pauseAfter(sentence: sentences[i])
                 if pauseMs > 0, i + 1 < sentences.count {
@@ -1133,11 +1299,20 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             guard let data else {
                 // 网络类失败降级本地（D-121）：本句改本地读，
                 // 不跳句不重复上一句；配置错误仍明确报错
+                DebugLog.log("fallback", "boundary_no_audio",
+                    "idx=\(i) "
+                    + "netFailure=\(failedRetryableIndices.contains(i)) "
+                    + "boundaryTimeout=\(boundaryTimedOutIndex == i) "
+                    + "preview=\(isPreviewPlayback) "
+                    + "lastError=\(lastSynthesisError ?? "-") "
+                    + debugSnapshot)
                 if NetworkFallbackPolicy.shouldFallbackToOffline(
                     lastFailureRetryable:
                         failedRetryableIndices.contains(i)
                         || boundaryTimedOutIndex == i,
                     isPreview: isPreviewPlayback) {
+                    DebugLog.log("fallback", "enter_offline",
+                        "idx=\(i)")
                     isNetworkFallbackOffline = true
                     recoveryAnnounced = false
                     // 衔接停顿（D-123）：计划停顿+重试耗时
@@ -1148,6 +1323,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                     if pendingJump != nil { continue }
                     continue
                 }
+                DebugLog.log("play", "sentence_failed_state",
+                    "idx=\(i) error=\(lastSynthesisError ?? "-")")
                 state = .failed("第 \(i + 1) 句合成失败："
                     + (lastSynthesisError ?? "请检查引擎配置与网络"))
                 updateNowPlaying()
@@ -1176,7 +1353,11 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 applySleepFade(to: audioPlayer,
                                isLastSentence: currentSentenceIsLast,
                                audioRemaining: audioPlayer.duration)
-                audioPlayer.play()
+                let playOK = audioPlayer.play()
+                DebugLog.log("play", "sentence_online_play",
+                    "idx=\(i) duration="
+                    + "\(String(format: "%.2f", audioPlayer.duration))s "
+                    + "playOK=\(playOK)")
                 state = .playing
                 startWarnWatch(index: i, generation: gen)
                 updateNowPlaying()
@@ -1194,6 +1375,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             if pendingJump != nil { continue }
             lastSentenceEndedAt = Date()
             lastCompletedIndex = i
+            DebugLog.log("play", "sentence_online_end",
+                "idx=\(i) " + debugSnapshot)
             audioCache[i] = nil
             publishCacheProgress()
             // 句间停顿：段落/标题档覆盖优先（D-40 接线），否则按句末标点选档
@@ -1214,6 +1397,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             i += 1
         }
         if gen == generation {
+            DebugLog.log("play", "chapter_natural_finish",
+                "sentences=\(sentences.count)")
             state = .idle
             currentSentenceIndex = -1
             isPreviewPlayback = false
@@ -1307,23 +1492,40 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         nrsConfig: NRSConfig?,
         pronunciation: [PronunciationRule] = [],
         simulateOutage: Bool = false,
-        pinnedStore: Bool = false) async -> SynthesisOutcome {
+        pinnedStore: Bool = false,
+        logContext: String = "") async -> SynthesisOutcome {
         var attempt = 1
         while true {
+            let attemptStartedAt = Date()
             let result = await synthesizeOnce(
                 sentence: sentence, settings: settings,
                 nrsConfig: nrsConfig, pronunciation: pronunciation,
                 simulateOutage: simulateOutage,
-                pinnedStore: pinnedStore)
+                pinnedStore: pinnedStore,
+                logContext: logContext)
             switch result {
-            case .success:
+            case .success(let data):
+                DebugLog.log("synth", "attempt_success",
+                    "\(logContext) attempt=\(attempt) "
+                    + "bytes=\(data.count) "
+                    + "ms=\(Int(Date().timeIntervalSince(attemptStartedAt) * 1000))")
                 return result
-            case .failure(_, let retryable):
-                guard SynthesisRetryPolicy.shouldRetry(
-                        attempt: attempt, retryable: retryable),
-                      !Task.isCancelled else { return result }
+            case .failure(let message, let retryable):
+                let willRetry = SynthesisRetryPolicy.shouldRetry(
+                    attempt: attempt, retryable: retryable)
+                    && !Task.isCancelled
+                DebugLog.log("synth", "attempt_failure",
+                    "\(logContext) attempt=\(attempt) "
+                    + "retryable=\(retryable) willRetry=\(willRetry) "
+                    + "cancelled=\(Task.isCancelled) "
+                    + "ms=\(Int(Date().timeIntervalSince(attemptStartedAt) * 1000)) "
+                    + "msg=\(message)")
+                guard willRetry else { return result }
                 let delay = SynthesisRetryPolicy.delaySeconds(
                     afterAttempt: attempt)
+                DebugLog.log("synth", "attempt_retry_wait",
+                    "\(logContext) afterAttempt=\(attempt) "
+                    + "delaySec=\(delay)")
                 attempt += 1
                 try? await Task.sleep(
                     nanoseconds: UInt64(delay * 1_000_000_000))
@@ -1417,12 +1619,15 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         nrsConfig: NRSConfig?,
         pronunciation: [PronunciationRule] = [],
         simulateOutage: Bool = false,
-        pinnedStore: Bool = false) async -> SynthesisOutcome {
+        pinnedStore: Bool = false,
+        logContext: String = "") async -> SynthesisOutcome {
         // 模拟断网（D-122）：落盘缓存之前拦截强制网络类
         // 失败，重试退避/降级判定与真断网同链
         if NetworkFallbackPolicy.shouldBlockSynthesis(
             simulating: simulateOutage,
             engineIsOffline: settings.engine == .offline) {
+            DebugLog.log("synth", "blocked_simulated_outage",
+                logContext)
             return .failure(NetworkFallbackPolicy
                 .simulatedFailureMessage, retryable: true)
         }
@@ -1439,6 +1644,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         }
         if let cached = TTSAudioCache.load(key: cacheKey,
                                            days: settings.audioCacheDays) {
+            DebugLog.log("cache", "disk_hit_in_synthesis",
+                "\(logContext) key=\(DebugLog.shortKey(cacheKey)) "
+                + "bytes=\(cached.count)")
             return .success(cached)
         }
         // 仅 WiFi 合成（D-79）：缓存命中已在上面返回
@@ -1451,9 +1659,17 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             // 记可重试，降级本地+间隔重置探活，
             // 回到 WiFi 自动恢复；旧口径非可重试
             // 失败句永不重置，网络好了也卡离线
+            DebugLog.log("synth", "blocked_wifi_only",
+                "\(logContext) isWiFi="
+                + "\(NetworkReachability.shared.isWiFi)")
             return .failure(WiFiOnlySynthesisPolicy.blockedMessage,
                             retryable: true)
         }
+        DebugLog.log("synth", "request_start",
+            "\(logContext) engine=\(settings.engine.rawValue) "
+            + "key=\(DebugLog.shortKey(cacheKey)) "
+            + "len=\(sentence.count) "
+            + "isWiFi=\(NetworkReachability.shared.isWiFi)")
         let result: SynthesisOutcome
         switch settings.engine {
         case .azure:
@@ -1483,6 +1699,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             }
         }
         if case .success(let data) = result {
+            DebugLog.log("cache", "disk_store",
+                "\(logContext) key=\(DebugLog.shortKey(cacheKey)) "
+                + "bytes=\(data.count) pinned=\(pinnedStore) "
+                + "days=\(settings.audioCacheDays)")
             TTSAudioCache.store(data: data, key: cacheKey,
                                 days: settings.audioCacheDays,
                                 maxMB: settings.audioCacheMaxMB,
@@ -1511,8 +1731,12 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else {
+                DebugLog.log("synth", "azure_no_http_response")
                 return .failure("Azure 无响应", retryable: true)
             }
+            DebugLog.log("synth", "azure_http",
+                "status=\(http.statusCode) bytes=\(data.count) "
+                + "region=\(region)")
             guard http.statusCode == 200 else {
                 let hint = http.statusCode == 401 || http.statusCode == 403
                     ? "密钥无效或区域不对" : "请检查密钥与区域"
@@ -1525,9 +1749,13 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             }
             return .success(data)
         } catch let error as URLError where error.code == .timedOut {
+            DebugLog.log("synth", "azure_timeout",
+                "region=\(region)")
             return .failure("Azure 合成超时（30 秒），网络可能较慢",
                             retryable: true)
         } catch {
+            DebugLog.log("synth", "azure_network_error",
+                "region=\(region) error=\(error.localizedDescription)")
             return .failure("Azure 网络失败：\(error.localizedDescription)",
                             retryable: true)
         }
@@ -1546,6 +1774,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         guard settings.engine != .offline, !isPreviewPlayback,
               !isNetworkFallbackOffline else { return }
         warnWatchTask = Task { @MainActor [weak self] in
+            var loggedNearEndEvaluation = false
             while !Task.isCancelled {
                 guard let self, gen == self.generation,
                       self.currentSentenceIndex == index,
@@ -1556,6 +1785,15 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 let nextInFlight = self.inFlightStartedAt[
                     index + 1].map {
                     Date().timeIntervalSince($0)
+                }
+                if remaining <= 6, !loggedNearEndEvaluation {
+                    loggedNearEndEvaluation = true
+                    DebugLog.log("warn", "near_end_evaluation",
+                        "idx=\(index) next=\(index + 1) "
+                        + "nextCached=\(self.effectiveCachedIndices.contains(index + 1)) "
+                        + "remainingSec=\(String(format: "%.2f", remaining)) "
+                        + "nextInFlightSec=\(nextInFlight.map { String(format: "%.1f", $0) } ?? "-") "
+                        + self.debugSnapshot)
                 }
                 if self.warnedLastCachedIndex != index,
                    NetworkFallbackPolicy
@@ -1568,6 +1806,12 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                        nextInFlightSeconds: nextInFlight,
                        remainingSeconds: remaining) {
                     self.warnedLastCachedIndex = index
+                    DebugLog.log("warn", "last_cached_prompt",
+                        "idx=\(index) next=\(index + 1) "
+                        + "nextCached=\(self.effectiveCachedIndices.contains(index + 1)) "
+                        + "remainingSec=\(String(format: "%.2f", remaining)) "
+                        + "nextInFlightSec=\(nextInFlight.map { String(format: "%.1f", $0) } ?? "-") "
+                        + self.debugSnapshot)
                     self.playMixedPrompt(
                         text: "网络不稳定，即将切换本地语音",
                         ascending: false)
@@ -1583,7 +1827,12 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 无条件清记账锤请求）；补满后在当前本地句上
     /// 混音提醒，下一句恢复在线（不重复已读句）。
     private func startFallbackProbe() {
-        guard fallbackProbeTask == nil else { return }
+        guard fallbackProbeTask == nil else {
+            DebugLog.log("fallback", "probe_already_running",
+                debugSnapshot)
+            return
+        }
+        DebugLog.log("fallback", "probe_start", debugSnapshot)
         let gen = generation
         let token = UUID()
         fallbackProbeToken = token
@@ -1594,6 +1843,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             // 也起不了探活。只清自己这一代句柄，
             // 不误删 stop/跳句后新起的探活。
             defer {
+                DebugLog.log("fallback", "probe_exit",
+                    "announced=\(self?.recoveryAnnounced ?? false) "
+                    + "degraded=\(self?.isNetworkFallbackOffline ?? false)")
                 if self?.fallbackProbeToken == token {
                     self?.fallbackProbeTask = nil
                     self?.fallbackProbeToken = nil
@@ -1603,6 +1855,15 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 guard let self, gen == self.generation,
                       self.isNetworkFallbackOffline else { return }
                 self.refillCache()
+                let ready = NetworkFallbackPolicy.recoveryReady(
+                    sentenceLengths: self.sentences.map(\.count),
+                    currentIndex: self.currentSentenceIndex,
+                    cachedIndices: self.effectiveCachedIndices,
+                    targetChars: self.settings.preCacheChars)
+                DebugLog.log("fallback", "probe_evaluation",
+                    "ready=\(ready) state=\(self.state) "
+                    + "nextCached=\(self.effectiveCachedIndices.contains(self.currentSentenceIndex + 1)) "
+                    + self.debugSnapshot)
                 if !self.recoveryAnnounced, self.state == .playing,
                    NetworkFallbackPolicy.recoveryReady(
                        sentenceLengths: self.sentences.map(\.count),
@@ -1610,6 +1871,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                        cachedIndices: self.effectiveCachedIndices,
                        targetChars: self.settings.preCacheChars) {
                     self.recoveryAnnounced = true
+                    DebugLog.log("fallback", "recovery_announced",
+                        self.debugSnapshot)
                     self.playMixedPrompt(
                         text: "网络已恢复，恢复在线语音",
                         ascending: true)
@@ -1627,6 +1890,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 提示音为其一半；提醒后恢复原音量口径。本地句
     /// 系统合成器无中途音量控制，提醒按设置音量混入。
     private func playMixedPrompt(text: String, ascending: Bool) {
+        DebugLog.log("warn", "mixed_prompt",
+            "kind=\(ascending ? "recovery" : "last_cached") "
+            + debugSnapshot)
         promptTask?.cancel()
         let mainPlayer = player
         let restoreVolume = Float(currentMinuteFadeVolume())
@@ -1712,6 +1978,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             try session.setActive(true)
             return true
         } catch {
+            DebugLog.log("play", "audio_session_failed",
+                "error=\(error.localizedDescription)")
             return false
         }
     }
@@ -1864,7 +2132,14 @@ extension AzureTTSPlayer: AVAudioPlayerDelegate {
         Task { @MainActor in
             // 只认当前播放器：跳句/停止后旧播放器的
             // 迟到回调不放行新句的等待（D-141 同形扫）
-            guard player === self.player else { return }
+            guard player === self.player else {
+                DebugLog.log("play", "delegate_stale_player",
+                    "flag=\(flag)")
+                return
+            }
+            DebugLog.log("play", "delegate_online_finish",
+                "flag=\(flag) pauseRequested=\(self.pauseRequested) "
+                + "idx=\(self.currentSentenceIndex)")
             if !flag, self.pauseRequested {
                 // 中断/暂停期间被系统停掉：不推进下一句，
                 // resume 时从句首重播本句
@@ -1879,6 +2154,9 @@ extension AzureTTSPlayer: AVAudioPlayerDelegate {
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         Task { @MainActor in
             guard player === self.player else { return }
+            DebugLog.log("play", "delegate_decode_error",
+                "error=\(error?.localizedDescription ?? "-") "
+                + "idx=\(self.currentSentenceIndex)")
             if self.pauseRequested {
                 self.onlinePlayerFailedWhilePaused = true
                 return
@@ -1895,6 +2173,8 @@ extension AzureTTSPlayer: AVSpeechSynthesizerDelegate {
         didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor in
             guard utterance === self.currentUtterance else { return }
+            DebugLog.log("play", "delegate_offline_finish",
+                "idx=\(self.currentSentenceIndex)")
             self.currentUtterance = nil
             self.playbackContinuation?.resume()
             self.playbackContinuation = nil
@@ -1906,6 +2186,9 @@ extension AzureTTSPlayer: AVSpeechSynthesizerDelegate {
         didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor in
             guard utterance === self.currentUtterance else { return }
+            DebugLog.log("play", "delegate_offline_cancel",
+                "idx=\(self.currentSentenceIndex) "
+                + "pauseRequested=\(self.pauseRequested)")
             if self.pauseRequested {
                 // 中断/暂停期间本句被系统取消：不推进
                 // 下一句，resume 时重读本句（D-141）
@@ -1941,10 +2224,19 @@ final class NetworkReachability: @unchecked Sendable {
         lock.unlock()
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
-            self.lock.lock()
-            self.wifi = path.status == .satisfied
+            let newWiFi = path.status == .satisfied
                 && path.usesInterfaceType(.wifi)
+            self.lock.lock()
+            let changed = self.wifi != newWiFi
+            self.wifi = newWiFi
             self.lock.unlock()
+            if changed {
+                DebugLog.log("network", "path_changed",
+                    "status=\(path.status) isWiFi=\(newWiFi) "
+                    + "wifiIface=\(path.usesInterfaceType(.wifi)) "
+                    + "cellularIface=\(path.usesInterfaceType(.cellular)) "
+                    + "expensive=\(path.isExpensive)")
+            }
         }
         monitor.start(queue: DispatchQueue(
             label: "NovelReader.NetworkReachability"))

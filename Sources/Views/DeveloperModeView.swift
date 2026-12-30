@@ -45,6 +45,19 @@ enum DeveloperModePolicy {
 /// 集中于此。提示音量是用户设置，仍在听书高级区。
 struct DeveloperModeView: View {
     @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
+    @State private var debugLogEnabled = DebugLog.isEnabled
+    @State private var debugLogLines = DebugLog.lineCount
+    @State private var debugLogBytes = DebugLog.fileSize
+    @State private var exportURL: URL?
+    @State private var showClearConfirm = false
+
+    private func refreshDebugLogStats() {
+        debugLogEnabled = DebugLog.isEnabled
+        debugLogLines = DebugLog.lineCount
+        debugLogBytes = DebugLog.fileSize
+        exportURL = debugLogLines > 0
+            ? DebugLog.exportFileURL() : nil
+    }
 
     var body: some View {
         Form {
@@ -65,8 +78,64 @@ struct DeveloperModeView: View {
                         .font(.caption2).foregroundStyle(.orange)
                 }
             }
+            Section("调试日志") {
+                Toggle("记录调试日志", isOn: Binding(
+                    get: { debugLogEnabled },
+                    set: { enabled in
+                        DebugLog.setEnabled(enabled)
+                        refreshDebugLogStats()
+                    }))
+                Text("听书全链面包屑：缓存命中/探盘、合成"
+                     + "请求与失败分类、重试轮次、降级/恢复"
+                     + "判定、提醒触发、播放推进、中断恢复。"
+                     + "不记正文、书名、密钥与导入配置内容。"
+                     + "开关持久化，重启后仍记录；文件封顶"
+                     + "约 5MB 自动保留最近部分。复现问题后"
+                     + "导出日志文件发回排查。")
+                    .font(.caption2).foregroundStyle(.secondary)
+                HStack {
+                    Text("当前日志")
+                    Spacer()
+                    Text("\(debugLogLines) 行 · "
+                         + ByteCountFormatter.string(
+                            fromByteCount: debugLogBytes,
+                            countStyle: .file))
+                        .foregroundStyle(.secondary)
+                }
+                if let exportURL {
+                    ShareLink(item: exportURL) {
+                        Label("导出日志文件",
+                              systemImage: "square.and.arrow.up")
+                    }
+                } else {
+                    Label("导出日志文件",
+                          systemImage: "square.and.arrow.up")
+                        .foregroundStyle(.secondary)
+                }
+                Button("刷新日志大小") {
+                    refreshDebugLogStats()
+                }
+                Button("清空日志", role: .destructive) {
+                    showClearConfirm = true
+                }
+                .disabled(debugLogLines == 0)
+            }
         }
         .denseSettingsForm()
+        .onAppear { refreshDebugLogStats() }
+        .confirmationDialog(
+            "清空调试日志？", isPresented: $showClearConfirm,
+            titleVisibility: .visible) {
+            Button("清空", role: .destructive) {
+                DebugLog.clear()
+                if DebugLog.isEnabled {
+                    DebugLog.log("debug", "cleared",
+                                 DebugLog.appVersionDetail)
+                }
+                refreshDebugLogStats()
+            }
+            Button("取消", role: .cancel) {}
+        }
         .navigationTitle("开发者模式")
         .navigationBarTitleDisplayMode(.inline)
     }

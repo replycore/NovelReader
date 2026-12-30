@@ -49,6 +49,8 @@ struct NovelReaderApp: App {
                 // 后台播放开关真接线（D-40）：关=进后台自动暂停；
                 // 开=不暂停，容器内取决于宿主保活
                 .onChange(of: scenePhase) { _, phase in
+                    DebugLog.log("app", "scene_phase",
+                        "phase=\(phase)")
                     if phase == .background {
                         // 进后台先刷当前位置（D-136）
                         store.flushListeningHistory()
@@ -58,6 +60,8 @@ struct NovelReaderApp: App {
                     }
                 }
                 .task {
+                    DebugLog.log("app", "launch",
+                        DebugLog.appVersionDetail)
                     liveActivity.bind(player: ttsPlayer,
                                       store: store)
                     positionRecorder.bind(player: ttsPlayer,
