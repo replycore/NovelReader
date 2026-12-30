@@ -54,6 +54,11 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     private var lastSentenceEndedAt: Date?
     private var lastCompletedIndex: Int?
     private var recoveryAnnounced = false
+    /// 手动指定首句（D-151）：手动开始朗读（从此处
+    /// 朗读/悬浮球开始）的起始句，播放循环消费一次；
+    /// 降级中该句已落盘缓存时播缓存音频不读本地。
+    /// 自动续章/试听不记。
+    private var manualStartIndex: Int?
     private var fallbackProbeTask: Task<Void, Never>?
     private var fallbackProbeToken: UUID?
     private var warnWatchTask: Task<Void, Never>?
@@ -528,6 +533,11 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             + "active=\(isActive)")
         guard isActive, sentences.indices.contains(index) else { return }
         pendingJump = index
+        // 跳句作废暂停取消记账（D-151）：暂停中跳句
+        // 停掉的旧句回调不该让 resume 重读旧句，
+        // 目标句由播放循环消费跳转后接管
+        offlineUtteranceCancelledWhilePaused = false
+        onlinePlayerFailedWhilePaused = false
         if speechSynthesizer.isSpeaking {
             speechSynthesizer.stopSpeaking(at: .immediate)
         }
@@ -585,6 +595,11 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         let preservedFallback = !isPreview && isNetworkFallbackOffline
         stop()
         isNetworkFallbackOffline = preservedFallback
+        // 手动开始的首句记手动指定（D-151）：自动
+        // 续章 resetSleepTimer=false、试听不记，
+        // 降级保留时首句已缓存播落盘不读本地
+        manualStartIndex = (!isPreview && resetSleepTimer)
+            ? startIndex : nil
         self.isFinalSleepChapter = isPreview ? false : isFinalSleepChapter
         isPreviewPlayback = isPreview
         if isPreview {
@@ -746,8 +761,43 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         // 挂起的自动恢复重试，ended 不再重复续
         clearInterruptionAccounting()
         // 暂停期间失败句重置守望停摆（D-149），
-        // 恢复播放立即补一轮到期重置+补缓存
-        refillCache()
+        // 恢复播放立即补一轮到期重置+补缓存。
+        // 降级中手动恢复播放是明确重试信号
+        // （D-151）：当前句起网络类失败句不等退避
+        // 到期（后段最长 300 秒）立即摘记账重排，
+        // 并确保探活在跑（探活可能已宣布退出/
+        // 跳句取消），否则网络已好也长时间不尝试
+        // 在线。轮次保留，再失败退避继续拉长。
+        if NetworkFallbackPolicy
+            .shouldForceOnlineRetryOnResume(
+                isDegraded: isNetworkFallbackOffline,
+                engineIsOffline: settings.engine == .offline,
+                isPreview: isPreviewPlayback,
+                fromInterruptionResume:
+                    fromInterruptionResume) {
+            let forced = NetworkFallbackPolicy
+                .forcedRetryIndices(
+                    retryableFailedIndices:
+                        failedRetryableIndices,
+                    currentIndex: currentSentenceIndex)
+            for index in forced {
+                failedIndices.remove(index)
+                failedRetryableIndices.remove(index)
+                failedAt[index] = nil
+            }
+            if let timedOut = boundaryTimedOutIndex,
+               timedOut >= currentSentenceIndex {
+                boundaryTimedOutIndex = nil
+            }
+            DebugLog.log("fallback", "resume_force_retry",
+                "forced=[\(DebugLog.ranges(forced))] "
+                + "probeRunning=\(fallbackProbeTask != nil) "
+                + debugSnapshot)
+            refillCache()
+            startFallbackProbe()
+        } else {
+            refillCache()
+        }
         if !fromInterruptionResume {
             interruptionResumeTask?.cancel()
             interruptionResumeTask = nil
@@ -788,6 +838,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         isNetworkFallbackOffline = false
         warnedLastCachedIndex = nil
         recoveryAnnounced = false
+        manualStartIndex = nil
         lastSentenceEndedAt = nil
         lastCompletedIndex = nil
         clearCache()
@@ -1373,6 +1424,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
 
     private func playFrom(index: Int, generation gen: Int) async {
         var i = index
+        // 手动指定句（D-151）：手动开始首句/跳句目标，
+        // 消费一次；降级中已缓存时播落盘不读本地
+        var manualTargetIndex = manualStartIndex
+        manualStartIndex = nil
         while i < sentences.count {
             guard gen == generation else { return }
             // 远程命令跳句优先消费（D-40）
@@ -1393,6 +1448,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                     fallbackProbeTask = nil
                     fallbackProbeToken = nil
                 }
+                manualTargetIndex = jump
                 i = jump
                 continue
             }
@@ -1424,7 +1480,26 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             if !effectiveCachedIndices.contains(i),
                !pauseRequested { state = .synthesizing }
             updateNowPlaying()
-            if settings.engine == .offline || isNetworkFallbackOffline {
+            // 降级中手动指定句已缓存（探盘/内存）播
+            // 缓存音频（D-151）：已读句手动回读在
+            // 保留天数内复用落盘，不因降级改读本地；
+            // 后续句仍走探活宣布恢复口径。探盘在
+            // 上面 refillCache 已按目标句起窗口完成。
+            let useCachedWhileDegraded = NetworkFallbackPolicy
+                .shouldUseCachedAudioWhileDegraded(
+                    isDegraded: isNetworkFallbackOffline,
+                    isCached: effectiveCachedIndices
+                        .contains(i),
+                    isManualTarget: manualTargetIndex == i)
+            manualTargetIndex = nil
+            if useCachedWhileDegraded {
+                DebugLog.log("fallback",
+                    "manual_cached_replay",
+                    "idx=\(i) " + debugSnapshot)
+            }
+            if settings.engine == .offline
+                || (isNetworkFallbackOffline
+                    && !useCachedWhileDegraded) {
                 // 离线驱动（D-79）：系统合成器逐句直读，
                 // 停顿间隙/跳句/暂停与在线同口径
                 await waitIfPaused(generation: gen)
@@ -1527,6 +1602,13 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                     + "playOK=\(playOK)")
                 state = .playing
                 startWarnWatch(index: i, generation: gen)
+                // 降级中手动缓存句在线播（D-151）：
+                // 探活同步接上，后续连续缓存够缓冲
+                // 就宣布恢复、下一句在线，不必先回
+                // 本地读一句才起探活
+                if isNetworkFallbackOffline {
+                    startFallbackProbe()
+                }
                 updateNowPlaying()
             } catch {
                 state = .failed("音频播放失败：\(error.localizedDescription)")
@@ -2023,6 +2105,18 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             while !Task.isCancelled {
                 guard let self, gen == self.generation,
                       self.isNetworkFallbackOffline else { return }
+                // 暂停时探活停摆（D-151）：不 refill
+                // 不重置失败句，口径与 D-149 重置
+                // 守望一致；手动恢复播放强制重试
+                // +refill 补上，任务保活不退出
+                guard NetworkFallbackPolicy
+                    .fallbackProbeShouldWork(
+                        stateIsPaused: self.state == .paused)
+                else {
+                    try? await Task.sleep(
+                        nanoseconds: 3_000_000_000)
+                    continue
+                }
                 self.refillCache()
                 let ready = NetworkFallbackPolicy.recoveryReady(
                     sentenceLengths: self.sentences.map(\.count),
@@ -2320,9 +2414,13 @@ extension AzureTTSPlayer: AVAudioPlayerDelegate {
                 "flag=\(flag) pauseRequested=\(self.pauseRequested) "
                 + "idx=\(self.currentSentenceIndex)")
             if !flag, self.pauseRequested {
-                // 中断/暂停期间被系统停掉：不推进下一句，
-                // resume 时从句首重播本句
-                self.onlinePlayerFailedWhilePaused = true
+                // 跳句停掉的旧句不记重读（D-151），
+                // 目标句由播放循环接管
+                if self.pendingJump == nil {
+                    // 中断/暂停期间被系统停掉：不推进
+                    // 下一句，resume 时从句首重播本句
+                    self.onlinePlayerFailedWhilePaused = true
+                }
                 return
             }
             self.playbackContinuation?.resume()
@@ -2337,7 +2435,10 @@ extension AzureTTSPlayer: AVAudioPlayerDelegate {
                 "error=\(error?.localizedDescription ?? "-") "
                 + "idx=\(self.currentSentenceIndex)")
             if self.pauseRequested {
-                self.onlinePlayerFailedWhilePaused = true
+                // 跳句停掉的旧句不记重读（D-151）
+                if self.pendingJump == nil {
+                    self.onlinePlayerFailedWhilePaused = true
+                }
                 return
             }
             self.playbackContinuation?.resume()
@@ -2369,9 +2470,15 @@ extension AzureTTSPlayer: AVSpeechSynthesizerDelegate {
                 "idx=\(self.currentSentenceIndex) "
                 + "pauseRequested=\(self.pauseRequested)")
             if self.pauseRequested {
-                // 中断/暂停期间本句被系统取消：不推进
-                // 下一句，resume 时重读本句（D-141）
-                self.offlineUtteranceCancelledWhilePaused = true
+                // 跳句取消的旧句不记重读（D-151），
+                // 目标句由播放循环接管
+                if self.pendingJump == nil {
+                    // 中断/暂停期间本句被系统取消：
+                    // 不推进下一句，resume 重读（D-141）
+                    self.offlineUtteranceCancelledWhilePaused
+                        = true
+                }
+                self.currentUtterance = nil
                 return
             }
             self.currentUtterance = nil

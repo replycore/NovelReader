@@ -192,6 +192,61 @@ enum NetworkFallbackPolicy {
         index + 1
     }
 
+    // MARK: - 手动暂停后恢复播放强制重试（D-151）
+
+    /// 降级本地语音后用户手动暂停、再手动播放，
+    /// 是明确的「现在重试在线」信号：失败句退避
+    /// 后段最长 300 秒（D-149），恢复播放只做普通
+    /// refill 时未到期失败句仍被排除在合成队列外，
+    /// 下一句又是失败洞时恢复判定永不就绪，网络
+    /// 已好也长时间不尝试在线。中断自动恢复不算
+    /// 手动信号，不强制（Siri 短播报不该锤请求）；
+    /// 试听/离线引擎无在线合成可重试。
+    static func shouldForceOnlineRetryOnResume(
+        isDegraded: Bool, engineIsOffline: Bool,
+        isPreview: Bool,
+        fromInterruptionResume: Bool) -> Bool {
+        isDegraded && !engineIsOffline && !isPreview
+            && !fromInterruptionResume
+    }
+
+    /// 手动恢复时立即摘记账重排的失败句：当前句
+    /// 起的网络类失败（当前句可能还没开播就被
+    /// 暂停在播前等待，一并放行）；已播过句不
+    /// 重排，配置类失败不放行（重试无用，仍按
+    /// 降级中 60 秒重置探活口径）。轮次保留，
+    /// 再失败退避继续拉长，不因反复暂停/播放
+    /// 把自动退避清零。
+    static func forcedRetryIndices(
+        retryableFailedIndices: Set<Int>,
+        currentIndex: Int) -> Set<Int> {
+        retryableFailedIndices.filter { $0 >= currentIndex }
+    }
+
+    /// 降级探活在暂停时不 refill（D-151）：旧探活
+    /// 每 3 秒无条件 refill，绕过 D-149「暂停时
+    /// 重置守望停摆」，暂停期间仍重置失败句锤
+    /// 请求；且宣布恢复本就要求 playing，暂停期
+    /// 合成只白耗流量。暂停只保活任务，手动恢复
+    /// 时强制重试+refill 一并补上。
+    static func fallbackProbeShouldWork(
+        stateIsPaused: Bool) -> Bool {
+        !stateIsPaused
+    }
+
+    /// 降级中手动指定句已缓存（内存/落盘）时播
+    /// 缓存音频不读本地语音（D-151）：已朗读句
+    /// 手动回读在保留天数内本应复用落盘，旧实现
+    /// 降级分支不看缓存一律系统合成。只放行手动
+    /// 指定句（跳句/从此处朗读首句），连续朗读
+    /// 的后续缓存句仍走探活宣布恢复口径，不因
+    /// 孤立缓存句在线/本地来回跳音色。
+    static func shouldUseCachedAudioWhileDegraded(
+        isDegraded: Bool, isCached: Bool,
+        isManualTarget: Bool) -> Bool {
+        isDegraded && isCached && isManualTarget
+    }
+
     /// 衔接句间总间隔下限（D-123）：韵律合并单元边界
     /// 计划停顿常为 0（靠同一引擎音频内自然停顿），
     /// 在线↔本地切换时新引擎没有上一引擎的尾音停顿，
