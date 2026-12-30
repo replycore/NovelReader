@@ -17,24 +17,28 @@ final class Wave98AudioGainTests: XCTestCase {
             AudioGainPolicy.gain(volumePercent: 200), 2)
     }
 
-    func testAmplifiedSampleLouderNoClip() {
-        // 小信号近 2 倍，大信号软限幅不超 ±1
-        let small = AudioGainPolicy.amplifiedSample(
-            0.1, gain: 2)
-        XCTAssertGreaterThan(small, 0.19)
-        XCTAssertLessThan(small, 0.21)
-        let large = AudioGainPolicy.amplifiedSample(
-            0.9, gain: 2)
-        XCTAssertGreaterThan(large, 0.9)
-        XCTAssertLessThanOrEqual(large, 1)
-        let negative = AudioGainPolicy.amplifiedSample(
-            -0.9, gain: 2)
-        XCTAssertLessThan(negative, -0.9)
-        XCTAssertGreaterThanOrEqual(negative, -1)
+    func testLimitedLouderNoClip() {
+        // 小信号严格线性 2 倍（D-146 前瞻限幅，
+        // 不再 tanh 全波形整形）
+        let small = AudioGainPolicy.limited(
+            channels: [[0.1, -0.1, 0.1]], gain: 2,
+            sampleRate: 24_000)
+        XCTAssertEqual(small[0][0], 0.2, accuracy: 0.0001)
+        XCTAssertEqual(small[0][1], -0.2, accuracy: 0.0001)
+        // 大信号峰值不超天花板
+        let large = AudioGainPolicy.limited(
+            channels: [[0.9, -0.9]], gain: 2,
+            sampleRate: 24_000)
+        XCTAssertLessThanOrEqual(
+            large[0][0], AudioGainPolicy.ceiling)
+        XCTAssertGreaterThanOrEqual(
+            large[0][1], -AudioGainPolicy.ceiling)
         // gain 1 原样
         XCTAssertEqual(
-            AudioGainPolicy.amplifiedSample(0.5, gain: 1),
-            0.5)
+            AudioGainPolicy.limited(
+                channels: [[0.5]], gain: 1,
+                sampleRate: 24_000),
+            [[0.5]])
     }
 
     func testWavEncoding() {

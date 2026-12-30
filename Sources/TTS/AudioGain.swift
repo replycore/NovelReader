@@ -7,7 +7,7 @@ import Foundation
 /// 滑杆/SSML/缓存键都通，但正值实际不生效（离线
 /// utterance.volume 同样钳 1.0）。修：音量 >0 时
 /// 播放前把合成音频解码 PCM 做增益（+100% = 2 倍
-/// 振幅，tanh 软限幅防削波），编码 WAV 交
+/// 振幅，前瞻限幅防削波，见 D-146），编码 WAV 交
 /// AVAudioPlayer；落盘缓存仍是引擎原音，不重复
 /// 增益、换音量不串。音量 <=0 不走这里：负值由
 /// 引擎 SSML/参数降低（旧口径不变），0 原样。
@@ -20,12 +20,74 @@ enum AudioGainPolicy {
         return 1 + min(volumePercent, 100) / 100
     }
 
-    /// 单样本增益 + tanh 软限幅：小信号近线性放大，
-    /// 大信号渐近 ±1 不硬削波
-    static func amplifiedSample(_ sample: Float,
-                                gain: Double) -> Float {
-        guard gain > 1 else { return sample }
-        return Float(tanh(Double(sample) * gain))
+    /// 限幅天花板（约 -0.7dBFS）：峰值不超此值，
+    /// 留余量给播放链重采样/数模转换的峰间过冲
+    static let ceiling: Float = 0.92
+
+    /// 前瞻限幅增益（D-146）：旧 tanh(sample*gain)
+    /// 是全波形整形——0.5 样本 x2 本应 1.0 被压到
+    /// 0.762、0.3 被压到 0.537（线性应 0.6），所有
+    /// 峰值压扁产生奇次谐波，即 srv 听到的变色/
+    /// 轻微破音。改：阈下严格线性（样本 x gain
+    /// 原样），只在峰值临近时平滑降增益。
+    /// 峰值包络反向扫描：未来峰值影响按 4ms 时间
+    /// 常数向前衰减，增益在峰值到达前平滑降到
+    /// 目标（前瞻）；峰值过后增益按 120ms 时间
+    /// 常数释放回升，避免抽吸。增益恒 <= 目标，
+    /// 输出峰值恒 <= ceiling，无硬削波。多声道
+    /// 共用同一增益曲线（linked），不偏声像。
+    static func limited(channels: [[Float]],
+                        gain: Double,
+                        sampleRate: Int) -> [[Float]] {
+        guard gain > 1, sampleRate > 0,
+              let frames = channels.first?.count,
+              frames > 0,
+              channels.allSatisfy({ $0.count == frames })
+        else { return channels }
+        // 每帧峰值（多声道取最大，linked 增益）
+        var envelope = [Float](repeating: 0, count: frames)
+        for channel in channels {
+            for i in 0..<frames {
+                let v = abs(channel[i])
+                if v > envelope[i] { envelope[i] = v }
+            }
+        }
+        // 反向扫描：未来峰值向前指数衰减（前瞻 4ms）
+        let lookaheadDecay = Float(
+            exp(-1.0 / (0.004 * Double(sampleRate))))
+        if frames > 1 {
+            for i in stride(from: frames - 2, through: 0,
+                            by: -1) {
+                let future = envelope[i + 1] * lookaheadDecay
+                if future > envelope[i] {
+                    envelope[i] = future
+                }
+            }
+        }
+        // 目标增益 + 释放平滑（下降跟随包络前瞻，
+        // 上升 120ms 释放；增益恒 <= 目标不超天花板）
+        let releaseCoeff = Float(
+            1.0 - exp(-1.0 / (0.120 * Double(sampleRate))))
+        var gains = [Float](repeating: 0, count: frames)
+        var current = Float(gain)
+        for i in 0..<frames {
+            let target = envelope[i] > 0
+                ? min(Float(gain), ceiling / envelope[i])
+                : Float(gain)
+            if target < current {
+                current = target
+            } else {
+                current += (target - current) * releaseCoeff
+            }
+            gains[i] = current
+        }
+        return channels.map { channel in
+            (0..<frames).map {
+                // 浮点舍入兜底：峰值严格不超天花板
+                min(max(channel[$0] * gains[$0], -ceiling),
+                    ceiling)
+            }
+        }
     }
 
     /// PCM16 WAV 编码（纯函数）：channels 为每声道
@@ -101,13 +163,15 @@ enum AudioGain {
             try file.read(into: buffer)
             guard let channelData = buffer.floatChannelData,
                   buffer.frameLength > 0 else { return data }
-            let channels = (0..<Int(format.channelCount)).map {
+            let raw = (0..<Int(format.channelCount)).map {
                 channel in
-                (0..<Int(buffer.frameLength)).map { frame in
-                    AudioGainPolicy.amplifiedSample(
-                        channelData[channel][frame], gain: gain)
-                }
+                Array(UnsafeBufferPointer(
+                    start: channelData[channel],
+                    count: Int(buffer.frameLength)))
             }
+            let channels = AudioGainPolicy.limited(
+                channels: raw, gain: gain,
+                sampleRate: Int(format.sampleRate))
             return AudioGainPolicy.wavData(
                 channels: channels,
                 sampleRate: Int(format.sampleRate)) ?? data
