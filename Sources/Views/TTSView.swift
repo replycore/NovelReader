@@ -52,6 +52,11 @@ struct TTSView: View {
     @State private var importingLink = false
     /// 配置管理分组筛选（D-78）：nil=全部，""=未分组
     @State private var configGroupFilter: String?
+    /// 音色列表手动折叠（D-147）：nil=按默认口径
+    /// （多音色折叠只显当前，少音色展开），手动切换后
+    /// 本次页面生命周期内以手动为准，不落盘
+    @State private var nrsVoiceListManualExpanded: Bool?
+    @State private var offlineVoiceListManualExpanded: Bool?
 
     struct EditorTarget: Identifiable {
         var id = UUID()
@@ -590,7 +595,28 @@ struct TTSView: View {
         if voices.isEmpty {
             Text("系统没有可用离线语音，请在 iOS 设置-辅助功能-朗读内容里下载语音。")
                 .font(.caption2).foregroundStyle(.orange)
+        } else {
+            voiceListHeader(
+                currentDisplay: voices.first {
+                    $0.identifier
+                        == store.ttsSettings.offlineVoiceID
+                }?.name ?? "系统中文默认",
+                count: voices.count,
+                expanded: VoiceListCollapsePolicy.isExpanded(
+                    manual: offlineVoiceListManualExpanded,
+                    count: voices.count)) {
+                withAnimation {
+                    offlineVoiceListManualExpanded =
+                        !VoiceListCollapsePolicy.isExpanded(
+                            manual:
+                                offlineVoiceListManualExpanded,
+                            count: voices.count)
+                }
+            }
         }
+        if VoiceListCollapsePolicy.isExpanded(
+            manual: offlineVoiceListManualExpanded,
+            count: voices.count) {
         ForEach(voices, id: \.identifier) { voice in
             HStack(spacing: 6) {
                 Button {
@@ -617,6 +643,7 @@ struct TTSView: View {
                     voiceName: voice.identifier,
                     display: voice.name))
             }
+        }
         }
         Text("离线语音用系统合成，无需网络与密钥；过滤/停顿/按段跳过照常生效，睡眠淡出对系统合成器不生效。未选音色用系统中文默认语音。语速/音调/音量为离线单独配置，与在线合成互不影响。")
             .font(.caption2).foregroundStyle(.secondary)
@@ -777,7 +804,28 @@ struct TTSView: View {
            let config = store.selectedNRSConfig,
            !config.voiceList.isEmpty {
             // 导入配置音色列表（D-74）：点选+星标收藏，
-            // 收藏后悬浮球面板可快捷切换
+            // 收藏后悬浮球面板可快捷切换。D-147 可手动
+            // 折叠：折叠只显当前音色，展开选/收藏
+            voiceListHeader(
+                currentDisplay: config.voiceList.first {
+                    $0.name == config.effectiveVoiceName(
+                        selected: store.ttsSettings
+                            .nrsVoiceByConfigID[config.id])
+                }?.display,
+                count: config.voiceList.count,
+                expanded: VoiceListCollapsePolicy.isExpanded(
+                    manual: nrsVoiceListManualExpanded,
+                    count: config.voiceList.count)) {
+                withAnimation {
+                    nrsVoiceListManualExpanded =
+                        !VoiceListCollapsePolicy.isExpanded(
+                            manual: nrsVoiceListManualExpanded,
+                            count: config.voiceList.count)
+                }
+            }
+            if VoiceListCollapsePolicy.isExpanded(
+                manual: nrsVoiceListManualExpanded,
+                count: config.voiceList.count) {
             ForEach(config.voiceList) { voice in
                 HStack(spacing: 6) {
                     Button {
@@ -804,7 +852,36 @@ struct TTSView: View {
                         display: voice.display))
                 }
             }
+            }
         }
+    }
+
+    /// 音色列表折叠头（D-147）：左「音色」，右当前
+    /// 音色摘要+展开/折叠箭头，整行点按手动切换
+    private func voiceListHeader(
+        currentDisplay: String?, count: Int,
+        expanded: Bool,
+        toggle: @escaping () -> Void) -> some View {
+        Button(action: toggle) {
+            HStack(spacing: 6) {
+                Text("音色").foregroundStyle(.primary)
+                Spacer()
+                Text(VoiceListCollapsePolicy.summary(
+                    currentDisplay: currentDisplay,
+                    count: count))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Image(systemName: expanded
+                      ? "chevron.up" : "chevron.down")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(expanded
+            ? "折叠音色列表" : "展开音色列表")
+        .accessibilityValue(VoiceListCollapsePolicy.summary(
+            currentDisplay: currentDisplay, count: count))
     }
 
     @ViewBuilder
