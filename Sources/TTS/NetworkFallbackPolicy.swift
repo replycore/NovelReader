@@ -221,6 +221,24 @@ enum NetworkFallbackPolicy {
             && !fromInterruptionResume
     }
 
+    /// 降级状态文案点按立即重试（D-157，srv
+    /// 2026-12-31）：与手动恢复播放同为明确手动
+    /// 信号，同口径强制重试，不等退避/探活轮询；
+    /// 暂停中点按也放行摘记账+补缓存，探活在
+    /// 暂停期停摆（D-151），恢复播放即接上。
+    /// 未降级/离线引擎/试听无在线可重试。
+    static func shouldForceOnlineRetryOnTap(
+        isDegraded: Bool, engineIsOffline: Bool,
+        isPreview: Bool) -> Bool {
+        isDegraded && !engineIsOffline && !isPreview
+    }
+
+    /// 降级状态文案（D-157）：各处状态显示同
+    /// 口径，整句可点，文案明示点按立即重试，
+    /// 不再只是被动等自动切回。
+    static let fallbackStatusText =
+        "本地语音（网络恢复后自动切回）· 点此立即重试"
+
     /// 手动恢复时立即摘记账重排的失败句：当前句
     /// 起的网络类失败（当前句可能还没开播就被
     /// 暂停在播前等待，一并放行）；已播过句不

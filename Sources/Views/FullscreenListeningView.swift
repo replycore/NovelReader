@@ -247,6 +247,10 @@ struct FullscreenListeningView: View {
                         : ""))
                     .font(.caption)
                     .foregroundStyle(palette.secondaryText)
+                // 降级状态可点立即重试（D-157）
+                FallbackRetryStatusView(
+                    player: ttsPlayer,
+                    tint: palette.readText)
             }
             if let deadline = ttsPlayer.sleepDeadline {
                 TimelineView(.periodic(from: .now, by: 20)) { context in

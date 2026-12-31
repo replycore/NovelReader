@@ -886,6 +886,51 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 返回 false 时回滚暂停态返回 false，供中断
     /// 自动恢复重试；旧实现吞失败置 playing，
     /// 表现为假播放无声、播放循环永不推进。
+    /// 降级状态文案点按立即重试网络（D-157）：
+    /// 与手动恢复播放同口径强制重试（摘当前句起
+    /// 网络类失败记账、清边界超时、补缓存、确保
+    /// 探活在跑），不等退避到期/探活轮询。返回
+    /// 是否已发起；未降级/离线引擎/试听不发起。
+    @discardableResult
+    func retryOnlineNow() -> Bool {
+        guard NetworkFallbackPolicy
+            .shouldForceOnlineRetryOnTap(
+                isDegraded: isNetworkFallbackOffline,
+                engineIsOffline: settings.engine == .offline,
+                isPreview: isPreviewPlayback) else {
+            return false
+        }
+        forceOnlineRetry(source: "tap")
+        return true
+    }
+
+    /// 强制重试在线共用实现（D-151/D-157）：
+    /// 手动恢复播放与状态文案点按同口径。轮次
+    /// 保留，再失败退避继续拉长。
+    private func forceOnlineRetry(source: String) {
+        let forced = NetworkFallbackPolicy
+            .forcedRetryIndices(
+                retryableFailedIndices:
+                    failedRetryableIndices,
+                currentIndex: currentSentenceIndex)
+        for index in forced {
+            failedIndices.remove(index)
+            failedRetryableIndices.remove(index)
+            failedAt[index] = nil
+        }
+        if let timedOut = boundaryTimedOutIndex,
+           timedOut >= currentSentenceIndex {
+            boundaryTimedOutIndex = nil
+        }
+        DebugLog.log("fallback", "resume_force_retry",
+            "source=\(source) "
+            + "forced=[\(DebugLog.ranges(forced))] "
+            + "probeRunning=\(fallbackProbeTask != nil) "
+            + debugSnapshot)
+        refillCache()
+        startFallbackProbe()
+    }
+
     @discardableResult
     func resume(fromInterruptionResume: Bool = false) -> Bool {
         DebugLog.log("play", "resume_request",
@@ -958,26 +1003,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 isPreview: isPreviewPlayback,
                 fromInterruptionResume:
                     fromInterruptionResume) {
-            let forced = NetworkFallbackPolicy
-                .forcedRetryIndices(
-                    retryableFailedIndices:
-                        failedRetryableIndices,
-                    currentIndex: currentSentenceIndex)
-            for index in forced {
-                failedIndices.remove(index)
-                failedRetryableIndices.remove(index)
-                failedAt[index] = nil
-            }
-            if let timedOut = boundaryTimedOutIndex,
-               timedOut >= currentSentenceIndex {
-                boundaryTimedOutIndex = nil
-            }
-            DebugLog.log("fallback", "resume_force_retry",
-                "forced=[\(DebugLog.ranges(forced))] "
-                + "probeRunning=\(fallbackProbeTask != nil) "
-                + debugSnapshot)
-            refillCache()
-            startFallbackProbe()
+            forceOnlineRetry(source: "resume")
         } else {
             refillCache()
         }

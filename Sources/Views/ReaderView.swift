@@ -2230,7 +2230,9 @@ struct ReaderView: View {
             contentHeight: ReaderLayoutPolicy
                 .ballPanelContentEstimate(
                     hasFavorites: !store.ttsSettings
-                        .favoriteVoices.isEmpty),
+                        .favoriteVoices.isEmpty,
+                    isFallbackOffline:
+                        ttsPlayer.isNetworkFallbackOffline),
             viewHeight: viewHeight)
     }
 
@@ -2240,8 +2242,10 @@ struct ReaderView: View {
         // ballPanelMaxHeight），不顶出屏
         ScrollView(showsIndicators: false) {
         VStack(spacing: 5) {
-            Text("第 \(max(ttsPlayer.currentSentenceIndex + 1, 1))/\(ttsPlayer.sentences.count) 句\(ttsPlayer.isNetworkFallbackOffline ? " · 本地语音（网络恢复后自动切回）" : "") · 已缓存 \(ttsPlayer.cacheProgress.cachedSentences)/\(ttsPlayer.cacheProgress.plannedSentences) 句")
+            Text("第 \(max(ttsPlayer.currentSentenceIndex + 1, 1))/\(ttsPlayer.sentences.count) 句 · 已缓存 \(ttsPlayer.cacheProgress.cachedSentences)/\(ttsPlayer.cacheProgress.plannedSentences) 句")
                 .font(.caption2).monospacedDigit().lineLimit(1)
+            // 降级状态可点立即重试（D-157）
+            FallbackRetryStatusView(player: ttsPlayer)
             // 缓存进度条（D-84）：顶部条取消后只在展开
             // 面板内显示，口径同旧顶部条 aheadFraction
             ProgressView(value: ttsPlayer.cacheProgress.aheadFraction)

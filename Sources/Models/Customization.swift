@@ -232,9 +232,14 @@ enum ReaderLayoutPolicy {
     /// 60，面板下半全空白（0.10.5 真机截图）；
     /// 不实测回写，无反馈环抖动
     static func ballPanelContentEstimate(
-        hasFavorites: Bool) -> CGFloat {
+        hasFavorites: Bool,
+        isFallbackOffline: Bool = false) -> CGFloat {
         let favorites: CGFloat = hasFavorites ? 40 : 45
+        // 降级状态行（D-157）：caption2 一行+
+        // VStack 间距 5，约 20
+        let fallback: CGFloat = isFallbackOffline ? 20 : 0
         return 13 + 8 + 33 + 15 + 19 + favorites + 30 + 25 + 18 + 6
+            + fallback
     }
 
     static func ballBottomPadding(viewHeight: CGFloat,

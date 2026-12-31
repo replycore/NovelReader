@@ -716,12 +716,16 @@ struct TTSView: View {
             Label("合成中…", systemImage: "waveform").font(.caption).foregroundStyle(.secondary)
         case .playing, .paused:
             // 窗口口径（D-52）：已缓存/规划窗口句、已备/窗口字
-            Text("第 \(ttsPlayer.currentSentenceIndex + 1) / \(ttsPlayer.sentences.count) 句"
-                 + " · 已缓存 \(ttsPlayer.cacheProgress.cachedSentences)/\(ttsPlayer.cacheProgress.plannedSentences) 句"
-                 + (ttsPlayer.cacheProgress.plannedChars > 0
-                    ? " · 已备 \(ttsPlayer.cacheProgress.cachedAheadChars)/\(ttsPlayer.cacheProgress.plannedChars) 字"
-                    : ""))
-                .font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("第 \(ttsPlayer.currentSentenceIndex + 1) / \(ttsPlayer.sentences.count) 句"
+                     + " · 已缓存 \(ttsPlayer.cacheProgress.cachedSentences)/\(ttsPlayer.cacheProgress.plannedSentences) 句"
+                     + (ttsPlayer.cacheProgress.plannedChars > 0
+                        ? " · 已备 \(ttsPlayer.cacheProgress.cachedAheadChars)/\(ttsPlayer.cacheProgress.plannedChars) 字"
+                        : ""))
+                    .font(.caption).foregroundStyle(.secondary)
+                // 降级状态可点立即重试（D-157）
+                FallbackRetryStatusView(player: ttsPlayer)
+            }
         case .failed(let message):
             Label(message, systemImage: "exclamationmark.triangle")
                 .font(.caption).foregroundStyle(.red)
