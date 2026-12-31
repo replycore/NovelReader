@@ -1518,7 +1518,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 窗口阶段给了多次机会），立即返回 nil 降级
     /// 本地；连续朗读边界合成中只等 3 秒宽限，超时
     /// 先本地接读、任务后台继续补缓存；冷启动/跳句
-    /// 首句与试听不限时等合成。配置类失败返回 nil
+    /// 首句 12 秒上限同口径（D-155），试听不限时。
+    /// 配置类失败返回 nil
     /// 由播放循环明确报错。
     private func audioData(for index: Int, generation gen: Int) async -> Data? {
         let waitLimit = NetworkFallbackPolicy.boundaryWaitSeconds(

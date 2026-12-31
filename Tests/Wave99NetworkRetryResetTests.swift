@@ -83,10 +83,11 @@ final class Wave99NetworkRetryResetTests: XCTestCase {
         XCTAssertEqual(NetworkFallbackPolicy.boundaryWaitSeconds(
             isContinuousBoundary: true,
             knownRetryableFailure: false, isPreview: false), 3)
-        // 冷启动/跳句首句：不限时等合成
-        XCTAssertNil(NetworkFallbackPolicy.boundaryWaitSeconds(
+        // 冷启动/跳句首句：12 秒上限（D-155），
+        // 合成挂起超时先本地接读不永久「合成中」
+        XCTAssertEqual(NetworkFallbackPolicy.boundaryWaitSeconds(
             isContinuousBoundary: false,
-            knownRetryableFailure: false, isPreview: false))
+            knownRetryableFailure: false, isPreview: false), 12)
         // 试听不降级：不限时
         XCTAssertNil(NetworkFallbackPolicy.boundaryWaitSeconds(
             isContinuousBoundary: true,

@@ -176,15 +176,18 @@ enum NetworkFallbackPolicy {
     /// 合成任务继续在后台跑，超时先降级本地接读
     /// 不长静默（后台无声还可能被系统挂起）；已证实
     /// 网络类失败的句 0 等待直接降级；冷启动/跳句
-    /// 首句与试听无上限等合成（无上一句可衔接，
-    /// 试听不降级）。nil=不限时。
+    /// 首句等 12 秒（D-155：旧不限时在合成挂起时
+    /// 永久停在「合成中」，单请求超时 20 秒×3 次
+    /// 重试可静默逾分钟，用户只能暂停/停止；超时
+    /// 先本地接读、合成后台继续、探活恢复在线）。
+    /// 试听不降级不限时。nil=不限时。
     static func boundaryWaitSeconds(
         isContinuousBoundary: Bool,
         knownRetryableFailure: Bool,
         isPreview: Bool) -> Double? {
         if isPreview { return nil }
         if knownRetryableFailure { return 0 }
-        return isContinuousBoundary ? 3 : nil
+        return isContinuousBoundary ? 3 : 12
     }
 
     /// 恢复在线的起始句：本地已读句的下一句，不重复。
