@@ -464,6 +464,14 @@ struct ReaderView: View {
     /// 下划线/波浪线/高亮/虚线/管理。更多展开替换/
     /// 读音/收藏/规则（现有功能不丢）。定位选区下方
     /// 优先、放不下上方，横向夹屏内。
+    /// 取消选字（D-153）：收工具条+清选区，不触发
+    /// 任何功能。点菜单外区域/正文点按/卷页中央
+    /// 点按/换章共用，与动作后收尾同口径
+    private func dismissSelectionToolbar() {
+        selectionToolbar = nil
+        clearSelectionToken += 1
+    }
+
     @ViewBuilder
     private var selectionToolbarLayer: some View {
         if let state = selectionToolbar, !showAa {
@@ -472,9 +480,41 @@ struct ReaderView: View {
                 let center = SelectionToolbarPolicy.center(
                     selectionRect: state.rect,
                     screen: geo.size, toolbarWidth: width)
-                selectionToolbarContent(state)
-                    .frame(width: width)
-                    .position(center)
+                ZStack {
+                    // 点外取消捕获条（D-153）：菜单外
+                    // 点按/拖动只收工具条清选区，该次
+                    // 触摸被吞、不翻页不触发正文，与
+                    // Aa 点外收起（D-116）同口径；选区
+                    // 外扩洞内放行，拖柄调选区照常。
+                    // 旧实现无捕获层，长按后无取消路，
+                    // 只能选一个功能按钮（srv 真机报）
+                    ForEach(Array(SelectionToolbarPolicy
+                        .captureStrips(
+                            hole: SelectionToolbarPolicy
+                                .captureHole(
+                                    selectionRect: state.rect,
+                                    screen: geo.size),
+                            screen: geo.size).enumerated()),
+                        id: \.offset) { _, strip in
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .frame(width: strip.width,
+                                   height: strip.height)
+                            .position(x: strip.midX,
+                                      y: strip.midY)
+                            .onTapGesture {
+                                dismissSelectionToolbar()
+                            }
+                            .gesture(DragGesture(
+                                minimumDistance: 12)
+                                .onChanged { _ in
+                                    dismissSelectionToolbar()
+                                })
+                    }
+                    selectionToolbarContent(state)
+                        .frame(width: width)
+                        .position(center)
+                }
             }
             .ignoresSafeArea()
             .zIndex(ReaderLayoutPolicy.selectionToolbarZIndex)
@@ -603,9 +643,11 @@ struct ReaderView: View {
             .onChange(of: showAa) { _, open in
                 if open { ballExpanded = false }
             }
-            // 换章选区矩形失效，收工具条（D-119）
+            // 换章选区矩形失效，收工具条+清选区
+            // （D-119/D-153：旧只收工具条，选区高亮
+            // 残留旧章段落）
             .onChange(of: chapterIndex) { _, _ in
-                selectionToolbar = nil
+                dismissSelectionToolbar()
             }
             // 旋转后重新夹取悬浮球偏移（D-67）：竖屏拖到顶部的
             // 偏移在横屏会把球带出屏外且无从拖回
@@ -1670,7 +1712,11 @@ struct ReaderView: View {
                 }
             },
             onCenterTap: {
-                if showAa { closeAaPanel() }
+                // 卷页中央点按同口径（D-153）：选字
+                // 工具条打开时只取消选区不显隐菜单
+                if selectionToolbar != nil {
+                    dismissSelectionToolbar()
+                } else if showAa { closeAaPanel() }
                 else {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         showBars.toggle()
@@ -4135,6 +4181,14 @@ struct ReaderView: View {
             closeAaPanel()
             return
         }
+        // 选字工具条打开时正文点按只取消选区（D-153
+        // 兜底：捕获洞内点选区文字走此路），不翻页
+        // 不显隐菜单，与 Aa 点外收起同口径
+        if ReaderLayoutPolicy.bottomMenuOutsideTap(
+            menuOpen: selectionToolbar != nil) == .dismissOnly {
+            dismissSelectionToolbar()
+            return
+        }
         guard settings.pageTurnMode == .tapStep else {
             withAnimation(.easeInOut(duration: 0.2)) { showBars.toggle() }
             return
@@ -4806,8 +4860,7 @@ extension ReaderView {
         paragraphIndex: Int, chapter selectionChapter: Int) {
         // 动作后收工具条+清选区（划线样式走 applyStyle
         // 单独保留口径，见工具条第二行）
-        selectionToolbar = nil
-        clearSelectionToken += 1
+        dismissSelectionToolbar()
         switch action {
         case .copy:
             UIPasteboard.general.string = selected
@@ -4877,8 +4930,7 @@ extension ReaderView {
             color: existing?.color ?? .yellow,
             noteText: existing?.note ?? "",
             style: style, selectedText: state.text)
-        selectionToolbar = nil
-        clearSelectionToken += 1
+        dismissSelectionToolbar()
     }
 
     fileprivate func lookupDictionary(_ term: String) {

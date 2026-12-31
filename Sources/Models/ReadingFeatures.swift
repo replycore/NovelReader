@@ -1341,6 +1341,57 @@ enum SelectionToolbarPolicy {
                   margin + toolbarHeight / 2)
         return CGPoint(x: x, y: y)
     }
+    /// 点外取消捕获洞（D-153）：选区矩形外扩拖柄
+    /// 余量后夹屏内，洞内触摸放行正文（拖柄调选区
+    /// 不被捕获层挡）；选区矩形不可得（零）时无洞，
+    /// 全屏捕获点外取消
+    static let handleAllowance: Double = 28
+    static func captureHole(selectionRect: CGRect,
+                            screen: CGSize) -> CGRect {
+        guard selectionRect.width > 0,
+              selectionRect.height > 0 else { return .zero }
+        let expanded = selectionRect.insetBy(
+            dx: -handleAllowance, dy: -handleAllowance)
+        return expanded.intersection(
+            CGRect(origin: .zero, size: screen))
+    }
+    /// 捕获条（D-153）：全屏减捕获洞的上/下/左/右
+    /// 四条，点按/拖动落在条上只取消选区工具条，
+    /// 不翻页不触发正文；洞占满全屏时无条
+    static func captureStrips(hole: CGRect,
+                              screen: CGSize) -> [CGRect] {
+        let full = CGRect(origin: .zero, size: screen)
+        guard hole.width > 0, hole.height > 0 else {
+            return [full]
+        }
+        let clamped = hole.intersection(full)
+        guard clamped.width > 0, clamped.height > 0 else {
+            return [full]
+        }
+        var strips: [CGRect] = []
+        if clamped.minY > 0 {
+            strips.append(CGRect(
+                x: 0, y: 0, width: screen.width,
+                height: clamped.minY))
+        }
+        if clamped.maxY < screen.height {
+            strips.append(CGRect(
+                x: 0, y: clamped.maxY, width: screen.width,
+                height: screen.height - clamped.maxY))
+        }
+        if clamped.minX > 0 {
+            strips.append(CGRect(
+                x: 0, y: clamped.minY, width: clamped.minX,
+                height: clamped.height))
+        }
+        if clamped.maxX < screen.width {
+            strips.append(CGRect(
+                x: clamped.maxX, y: clamped.minY,
+                width: screen.width - clamped.maxX,
+                height: clamped.height))
+        }
+        return strips
+    }
     /// 选中串在段内的渲染范围：找不到（替换/简繁后）回退整段
     static func styleRange(selectedText: String?, in paragraph: String)
         -> NSRange {
