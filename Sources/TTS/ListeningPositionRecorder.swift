@@ -21,6 +21,41 @@ enum ListeningPositionPolicy {
         guard let lastSaveAt else { return true }
         return now.timeIntervalSince(lastSaveAt) >= interval
     }
+
+    /// 停止后恢复句位（D-160）：待播句位（冷启动
+    /// 定位/手动停止时捕获的当前句）优先；无待播
+    /// 时回落听书历史同书同章句位（首页/听书页/
+    /// 全屏等不经阅读页停止入口停的，历史由记录器
+    /// 逐句落盘仍是对的）；历史章与当前章不同不
+    /// 套用（手动翻到别章回章首，不播错章句位）。
+    /// 旧实现只认待播句位、缺省 0：待播句位冷
+    /// 启动用一次即清，停止后点球重播恒回章首。
+    static func resumeSentence(pending: Int?,
+                               history: [ListeningHistoryEntry],
+                               bookID: UUID,
+                               chapterIndex: Int) -> Int {
+        if let pending, pending >= 0 { return pending }
+        if let entry = history.first(where: {
+            $0.bookID == bookID
+                && $0.chapterIndex == chapterIndex
+        }) {
+            return max(entry.sentenceIndex, 0)
+        }
+        return 0
+    }
+
+    /// 手动停止时捕获待播句位：仅当停止的正是
+    /// 本书当前阅读章且句位有效；别书/别章停止
+    /// 不写本页待播（恢复走历史同章判定）。
+    static func capturedPendingOnStop(
+        playerBookID: UUID?, playerChapterIndex: Int,
+        playerSentenceIndex: Int, bookID: UUID,
+        chapterIndex: Int) -> Int? {
+        guard playerBookID == bookID,
+              playerChapterIndex == chapterIndex,
+              playerSentenceIndex >= 0 else { return nil }
+        return playerSentenceIndex
+    }
 }
 
 /// 听书位置实时记录器（D-136）：绑在 App 层订阅

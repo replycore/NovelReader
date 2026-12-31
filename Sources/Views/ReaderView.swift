@@ -179,8 +179,10 @@ struct ReaderView: View {
     /// 朗读自动再出现。不单独持久化关闭状态。
     @State private var ballDismissed = false
     @State private var ballEverListened = false
-    /// 冷启动自动开书定位的待播句位（D-61）：不自动朗读，
-    /// 点悬浮球/朗读钮从此句开始；手动翻章后作废回章首。
+    /// 待播句位（D-61/D-160）：冷启动自动开书定位或
+    /// 手动停止时捕获的当前句，点悬浮球/朗读钮从
+    /// 此句恢复；手动翻章后作废，无待播时恢复入口
+    /// 回落听书历史同书同章句位。
     @State private var pendingResumeSentence: Int?
     // 第十三波 D-52：页眉页脚时钟刷新、听书历史、章节预加载
     @State private var clockTick = Date()
@@ -1021,7 +1023,7 @@ struct ReaderView: View {
                         onDownloadChapters: { count in
                             await prepareDownloads(
                                 from: chapterIndex, count: count)
-                        }) { playChapter() }.appAppearance()
+                        }) { playFromResumeSentence() }.appAppearance()
             }
             // 灵动岛点按进全屏（D-111）：书内带段落
             // 高亮版，朗读中才进
@@ -1046,11 +1048,7 @@ struct ReaderView: View {
                     paragraphText: listeningParagraphText,
                     paragraphReadFraction:
                         listeningParagraphReadFraction,
-                    onPlay: {
-                        playChapter(
-                            fromSentence: pendingResumeSentence ?? 0)
-                        pendingResumeSentence = nil
-                    },
+                    onPlay: { playFromResumeSentence() },
                     onStop: { stopPlayback() },
                     onLocate: {
                         locateAfterFullscreenDismiss = true
@@ -2368,9 +2366,7 @@ struct ReaderView: View {
     /// 暂停中继续，朗读中暂停
     private func toggleBallPlayback() {
         if !ttsPlayer.isActive {
-            // 冷启动定位后点球从待播句开始（D-61）
-            playChapter(fromSentence: pendingResumeSentence ?? 0)
-            pendingResumeSentence = nil
+            playFromResumeSentence()
         } else if ttsPlayer.state == .paused {
             ttsPlayer.resume()
         } else { ttsPlayer.pause() }
@@ -4358,7 +4354,34 @@ struct ReaderView: View {
         scrollRequestToken += 1
     }
 
+    /// 停止后恢复起播（D-160）：待播句位优先，
+    /// 无待播回落听书历史同书同章句位。悬浮球/
+    /// 全屏/听书页三个闲置播放入口同口径，旧
+    /// 实现各写 pending ?? 0，停止后恒回章首。
+    private func playFromResumeSentence() {
+        let sentence = ListeningPositionPolicy.resumeSentence(
+            pending: pendingResumeSentence,
+            history: store.listeningHistory,
+            bookID: book.id, chapterIndex: chapterIndex)
+        pendingResumeSentence = nil
+        playChapter(fromSentence: sentence)
+    }
+
     private func stopPlayback() {
+        // 停止前捕获当前句作待播句位（D-160）：
+        // stop() 清播放器句位，捕获必须在停之前；
+        // 结构修正停播后调用方显式清待播，不受影响
+        if let captured = ListeningPositionPolicy
+            .capturedPendingOnStop(
+                playerBookID: ttsPlayer.currentBookID,
+                playerChapterIndex:
+                    ttsPlayer.currentChapterIndex,
+                playerSentenceIndex:
+                    ttsPlayer.currentSentenceIndex,
+                bookID: book.id,
+                chapterIndex: chapterIndex) {
+            pendingResumeSentence = captured
+        }
         sleepChaptersRemaining = nil
         listeningChapterIndex = nil
         ttsPlayer.stopAndClearCallbacks()

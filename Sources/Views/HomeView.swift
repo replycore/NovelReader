@@ -514,6 +514,17 @@ struct HomeView: View {
                 onPlay: {
                     if ttsPlayer.state == .paused {
                         ttsPlayer.resume()
+                    } else if !ttsPlayer.isActive {
+                        // 全屏内停止后点播放（D-160）：
+                        // 旧实现只认暂停续播，idle 点
+                        // 播放无动作；按听书历史最新
+                        // 一条从记录章句恢复起播
+                        if let entry = store.listeningHistory
+                            .first,
+                           let book = store.books.first(
+                            where: { $0.id == entry.bookID }) {
+                            startQuickListen(book)
+                        }
                     }
                 },
                 onStop: { ttsPlayer.stopAndClearCallbacks() },
