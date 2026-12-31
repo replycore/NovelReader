@@ -8,6 +8,8 @@ import ImageIO
 struct ReaderView: View {
     @EnvironmentObject private var store: LibraryStore
     @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
+    @EnvironmentObject private var continuousCoordinator:
+        ContinuousChapterCoordinator
     /// 整章预下载队列（D-131）：独立于页面，后台继续
     @ObservedObject private var downloads =
         ChapterDownloadManager.shared
@@ -127,8 +129,6 @@ struct ReaderView: View {
     /// 打开时刻：恢复定位滚动未落定前可见段是章首
     /// 一带，节流挡住它覆盖真位置
     @State private var lastPositionSaveAt = Date()
-    @State private var continuousToken = 0
-    @State private var continuousTask: Task<Void, Never>?
     @State private var readingAccumulator = ReadingTimeAccumulator()
     // 第十波 D-48：划线笔记编辑、按章睡眠剩余章数
     @State private var editingNoteParagraph: Int?
@@ -782,15 +782,13 @@ struct ReaderView: View {
             .onDisappear {
                 // 离页落盘阅读位置（D-96），下次打开定位
                 saveReadingPosition()
-                // 离开阅读页：落盘计时、作废跨章等待（朗读本身不停，
-                // 但无阅读页同步翻章时不自动跨章，见 D-46）；
-                // 预加载任务与缓存一并释放（切书不留，D-52）
+                // 离开阅读页：落盘计时；跨章续读由 App 层
+                // 协调器持有不作废（D-159，退首页/后台
+                // 听完整章也续下一章）；预加载任务与缓存
+                // 一并释放（切书不留，D-52）
                 flushReadingSeconds()
                 chaptersLoadToken += 1
                 isLoadingChapters = false
-                continuousToken += 1
-                continuousTask?.cancel()
-                continuousTask = nil
                 searchTask?.cancel()
                 searchTask = nil
                 searchWorkTask?.cancel()
@@ -851,6 +849,28 @@ struct ReaderView: View {
                 }
                 checkChapterPreload()
             }
+            // 协调器自动续章同步翻章（D-159）：阅读页
+            // 在场时跟到朗读章，句计划段映射同步重建；
+            // 本页起播的章变化已是当前章不重复动作
+            .onChange(of: ttsPlayer.currentChapterIndex) { _, idx in
+                guard idx >= 0,
+                      ttsPlayer.currentBookID == book.id,
+                      chapters.indices.contains(idx),
+                      listeningChapterIndex != idx else { return }
+                listeningChapterIndex = idx
+                let target = chapters[idx]
+                let plan = ChapterSentencePlanner.plan(
+                    chapter: replacedChapter(target),
+                    settings: store.ttsSettings,
+                    rules: store.filterRules,
+                    skippedParagraphs: skipInfo(target).skip)
+                currentPlanParagraphIndices = plan.paragraphIndices
+                if chapterIndex != idx {
+                    pendingAnchor = 0
+                    suppressPageAutoPlay = true
+                    chapterIndex = idx
+                }
+            }
             // 朗读中改按章睡眠立即生效（D-54 审计）：remaining
             // 以当前章为第一章重新计数，淡出最后一章标记同步
             .onChange(of: store.pronunciationRules) { _, rules in
@@ -864,6 +884,8 @@ struct ReaderView: View {
                       !ttsPlayer.isPreviewPlayback else { return }
                 sleepChaptersRemaining = SleepChapterPolicy
                     .initialRemaining(sleepChapters: chapters)
+                continuousCoordinator.updateSleepRemaining(
+                    sleepChaptersRemaining)
                 ttsPlayer.updateFinalSleepChapter(
                     sleepChaptersRemaining == 1)
             }
@@ -4338,9 +4360,6 @@ struct ReaderView: View {
 
     private func stopPlayback() {
         sleepChaptersRemaining = nil
-        continuousToken += 1
-        continuousTask?.cancel()
-        continuousTask = nil
         listeningChapterIndex = nil
         ttsPlayer.stopAndClearCallbacks()
     }
@@ -4462,41 +4481,6 @@ struct ReaderView: View {
         sleepChaptersRemaining = remaining
             ?? SleepChapterPolicy.initialRemaining(
                 sleepChapters: store.ttsSettings.sleepChapters)
-        continuousTask?.cancel()
-        continuousTask = nil
-        continuousToken += 1
-        let token = continuousToken
-        let finishedChapter = chapterIndex
-        // 跨章连续（D-46）：自然播完才触发，等待章节停顿后
-        // 同步翻章续读；等待中停止/离开/手动重播由 token 作废
-        ttsPlayer.onNaturalFinish = {
-            // 按章睡眠（第十波）：remaining 到 1 播完即停；
-            // 未设按章停时跟随跨章连续开关
-            let decision = SleepChapterPolicy.afterChapterFinished(
-                remaining: sleepChaptersRemaining,
-                continuousEnabled: store.ttsSettings.continuousChapter,
-                hasNext: finishedChapter + 1 < chapters.count)
-            guard token == continuousToken, decision.shouldContinue,
-                  finishedChapter + 1 < chapters.count
-            else { return }
-            let next = finishedChapter + 1
-            let nextRemaining = decision.remaining
-            let pauseMs = ContinuousChapterPolicy.pauseMs(
-                settings: store.ttsSettings)
-            continuousTask = Task { @MainActor in
-                if pauseMs > 0 {
-                    try? await Task.sleep(
-                        nanoseconds: UInt64(pauseMs) * 1_000_000)
-                }
-                guard !Task.isCancelled, token == continuousToken
-                else { return }
-                continuousTask = nil
-                pendingAnchor = 0
-                suppressPageAutoPlay = true
-                chapterIndex = next
-                playChapter(remaining: nextRemaining, isAutoContinue: true)
-            }
-        }
         // 句计划：预加载计划指纹匹配直接消费（切章不卡），
         // 否则现场构造（同一 ChapterSentencePlanner，D-52）
         let planChapter = replacedChapter(chapter)
@@ -4549,6 +4533,10 @@ struct ReaderView: View {
                            sleepChaptersRemaining == 1,
                        bookID: book.id, chapterIndex: chapterIndex,
                        paragraphIndices: plan.paragraphIndices)
+        // 跨章续读交 App 层协调器（D-159）
+        continuousCoordinator.arm(
+            bookID: book.id, chapterIndex: chapterIndex,
+            sleepRemaining: sleepChaptersRemaining)
     }
 }
 

@@ -28,6 +28,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 手动停止/睡眠定时/合成失败不触发。ReaderView 在 playChapter
     /// 时设置，stop 时由调用方作废其等待任务。
     var onNaturalFinish: (() -> Void)?
+    /// 章末停住（idle 但书/章身份保留）时耳机/锁屏
+    /// play 的续播入口（D-159）：协调器登记，返回
+    /// 是否已发起续下一章。手动停止连带清除。
+    var onRemoteResumeWhenIdle: (() -> Bool)?
     /// 当前是否试听播放（第十三波 D-52）：听书历史记录
     /// 据此排除试听句，不把试听位置记进书的历史
     @Published private(set) var isPreviewPlayback = false
@@ -221,7 +225,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.addTarget { [weak self] _ in
             DebugLog.log("remote", "play_command")
-            Task { @MainActor in self?.resume() }
+            Task { @MainActor in self?.remotePlay() }
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
@@ -235,9 +239,16 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             DebugLog.log("remote", "toggle_command")
             Task { @MainActor in
                 guard let self else { return }
-                if self.state == .paused {
-                    self.resume()
-                } else {
+                // 章末 idle 时 toggle 是续播不是暂停
+                // （D-159）：旧实现 else 一律 pause，
+                // idle 下 pause 无动作，耳机按了没反应
+                switch RemoteResumePolicy.action(
+                    isPaused: self.state == .paused,
+                    isIdle: self.state == .idle,
+                    hasRetainedBook: self.currentBookID != nil) {
+                case .resume, .continueNextChapter:
+                    self.remotePlay()
+                case .ignore:
                     self.pause(fromRemoteCommand: true)
                 }
             }
@@ -721,8 +732,17 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     }
 
     private func updateNowPlaying() {
-        guard isActive else {
+        // 章末自然播完停在 idle 但书/章身份保留时
+        // 不清 Now Playing（D-159）：清掉后系统不再
+        // 把本应用当 Now Playing 应用，耳机 play
+        // 命令不投递（srv 2026-12-31 章末停止后按
+        // 耳机无反应，日志无命令到达）。保留信息+
+        // playbackState=paused，远程身份仍在；手动
+        // 停止清身份后才清信息。playbackState 此前
+        // 从未设置，系统侧状态恒 unknown，一并补。
+        guard isActive || currentBookID != nil else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
             return
         }
         var info: [String: Any] = [:]
@@ -743,6 +763,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             Double(max(currentSentenceIndex, 0))
         info[MPNowPlayingInfoPropertyPlaybackRate] = state == .playing ? 1.0 : 0.0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState =
+            state == .playing || state == .synthesizing
+            ? .playing : .paused
     }
 
     /// 从指定句开始朗读（sentences 应为已过滤文本的句子）。
@@ -773,6 +796,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         isPreviewPlayback = isPreview
         if isPreview {
             onNaturalFinish = nil
+            onRemoteResumeWhenIdle = nil
             sleepDeadline = nil
         }
         guard !sentences.isEmpty else {
@@ -829,6 +853,27 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 手动/远程/后台动作暂停：中断期间手动暂停
     /// 取消自动恢复记账（D-141），哪怕状态已是
     /// 中断暂停态、下面的 guard 会直接返回。
+    /// 远程 play 入口（D-159）：暂停续播本句；
+    /// 章末 idle 身份保留时交协调器续下一章——
+    /// resume() 只认 paused，章末停住后耳机 play
+    /// 旧实现到达也无动作。面包屑记录判定。
+    private func remotePlay() {
+        let action = RemoteResumePolicy.action(
+            isPaused: state == .paused,
+            isIdle: state == .idle,
+            hasRetainedBook: currentBookID != nil)
+        DebugLog.log("remote", "play_action",
+            "action=\(action) state=\(state)")
+        switch action {
+        case .resume:
+            resume()
+        case .continueNextChapter:
+            _ = onRemoteResumeWhenIdle?()
+        case .ignore:
+            break
+        }
+    }
+
     func pause(fromRemoteCommand: Bool = false) {
         // 手动暂停取消路由重连自动恢复（D-144）；
         // 远程暂停可能是入耳检测发出，保留等待，
@@ -1028,6 +1073,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 自动续章靠 preservedDeadline 传递。
     func stopAndClearCallbacks() {
         onNaturalFinish = nil
+        onRemoteResumeWhenIdle = nil
         sleepDeadline = nil
         stop()
     }
@@ -2638,6 +2684,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             await MainActor.run {
                 guard let self, self.sleepDeadline == deadline else { return }
                 self.onNaturalFinish = nil
+                self.onRemoteResumeWhenIdle = nil
                 self.sleepDeadline = nil
                 self.stop()
             }

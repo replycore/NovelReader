@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 struct HomeView: View {
     @EnvironmentObject private var store: LibraryStore
     @EnvironmentObject private var ttsPlayer: AzureTTSPlayer
+    @EnvironmentObject private var continuousCoordinator:
+        ContinuousChapterCoordinator
     /// 首页听书悬浮球展开态（D-82）
     @State private var homeBallExpanded = false
     /// 首页封面球点按展开全屏听书（D-100，不进书）
@@ -1183,30 +1185,11 @@ struct HomeView: View {
                        isFinalSleepChapter: quickSleepRemaining == 1,
                        bookID: book.id, chapterIndex: index,
                        paragraphIndices: plan.paragraphIndices)
-        // play() 内清回调，起播后挂跨章续读（同书内）
-        let token = quickListenToken
-        ttsPlayer.onNaturalFinish = {
-            let decision = SleepChapterPolicy.afterChapterFinished(
-                remaining: quickSleepRemaining,
-                continuousEnabled: store.ttsSettings.continuousChapter,
-                hasNext: index + 1 < chapters.count)
-            guard token == quickListenToken,
-                  decision.shouldContinue,
-                  index + 1 < chapters.count else { return }
-            quickSleepRemaining = decision.remaining
-            let pauseMs = ContinuousChapterPolicy.pauseMs(
-                settings: store.ttsSettings)
-            Task { @MainActor in
-                if pauseMs > 0 {
-                    try? await Task.sleep(
-                        nanoseconds: UInt64(pauseMs) * 1_000_000)
-                }
-                guard token == quickListenToken else { return }
-                playQuickChapter(book: book, chapters: chapters,
-                                 index: index + 1, fromSentence: 0,
-                                 isAutoContinue: true)
-            }
-        }
+        // 跨章续读交 App 层协调器（D-159）：退首页/
+        // 后台也续章，章末停住耳机 play 续下一章
+        continuousCoordinator.arm(
+            bookID: book.id, chapterIndex: index,
+            sleepRemaining: quickSleepRemaining)
     }
 
     /// 长按菜单：移入分组 / 编辑书籍信息（书名作者封面分组，D-58）/ 删除

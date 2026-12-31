@@ -25,6 +25,10 @@ struct NovelReaderApp: App {
     /// 后台/首页/锁屏都实时落盘，不依赖视图存活
     @StateObject private var positionRecorder =
         ListeningPositionRecorder()
+    /// 跨章连续朗读协调器（D-159）：App 层持有，
+    /// 退首页/后台听完整章也续下一章，不靠阅读页存活
+    @StateObject private var continuousCoordinator =
+        ContinuousChapterCoordinator()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -44,6 +48,7 @@ struct NovelReaderApp: App {
                 .environment(\.ttsPlayerReference,
                              TTSPlayerReference(ttsPlayer))
                 .environmentObject(liveActivity)
+                .environmentObject(continuousCoordinator)
                 // 外观三档（D-41 撤 D-33 锁定浅色）：跟随系统（nil）/
                 // 浅色/深色，用户在设置页选，默认跟随系统。各页已
                 // 语义化配色，深色下不再白底白字；阅读页深色自动
@@ -69,6 +74,8 @@ struct NovelReaderApp: App {
                                       store: store)
                     positionRecorder.bind(player: ttsPlayer,
                                           store: store)
+                    continuousCoordinator.bind(
+                        player: ttsPlayer, store: store)
                 }
                 // 灵动岛/锁屏点按（D-111）：进全屏听书，
                 // 首页/阅读页按当前所在页接（阅读页优先）

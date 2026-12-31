@@ -3927,3 +3927,40 @@ srv 调试日志（0.11.14(31)，20:40-20:50，
 占用带宽。Wave116 +3 单测。真机清单：
 降级后恢复网络，近句先补、恢复提示不
 拖延；整章预缓存顺序不变。
+
+## D-159 跨章续读上移 App 层/章末耳机续播（2026-12-31）
+
+srv 完整日志（0.11.14(31)，20:40-20:54，
+1262 行）定案：停止来源是第 651 章 71 句
+20:52:18 自然播完（chapter_natural_finish）
+后未续下一章——全程无中断结束、无远程
+停止、无路由事件、无合成错误；耳机 play
+20:53:27 确实到达（remote play_command），
+但 resume_request state=idle，resume 只认
+paused，命令到达也无动作；20:53:59 srv
+应用内手动重播本章，耳机暂停/恢复随即
+正常（20:54:14/15）。未续章根因：跨章
+回调挂 ReaderView，onDisappear 作废 token
+（D-46 旧口径「离开阅读页不自动跨章」），
+退首页/后台听完整章即停；判定静默 return
+无面包屑，日志判别不了停因。修法：
+ContinuousChapterCoordinator 绑 App 层
+（同 D-136 记录器形态），阅读页/首页起播
+后 arm 登记书/章/按章睡眠剩余，章末判定
+恒记 chapter_continue_decision 面包屑，
+等待章节停顿后后台加载下一章同口径建
+句计划续播并重新武装；阅读页在场经
+currentChapterIndex 变化同步翻章+段映射。
+章末停住（连续关/按章睡眠到章/最后一章）
+保留武装：远程 play/toggle 经
+RemoteResumePolicy 判定，idle+身份保留
+续下一章（最后一章重播本章），手动停止
+清身份不响应。Now Playing 章末不清信息
+（旧实现 idle 即清，远程身份靠系统残留
+投递不可靠）、playbackState 此前从未设置
+一并补 playing/paused/stopped。Wave117
++4 单测。真机清单：退首页/锁屏听完整章
+自动续下一章；阅读页在场续章同步翻章；
+章末停住后耳机按压续下一章；手动停止后
+耳机不擅自起播；按章睡眠到章停、耳机
+可再续；日志看 chapter_continue_decision。
