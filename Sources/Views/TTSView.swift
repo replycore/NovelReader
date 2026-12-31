@@ -361,6 +361,11 @@ struct TTSView: View {
                    isOn: $store.ttsSettings.exclusiveAudio)
             Text("开：朗读打断其它音频不混音。关：与其它音频混音共存。朗读中切换立即生效。")
                 .font(.caption2).foregroundStyle(.secondary)
+            Toggle("通知混音播放（不暂停）",
+                   isOn: $store.ttsSettings
+                    .notificationMixPlayback)
+            Text("开：Siri 通知播报时朗读不暂停，自动降低音量与播报混音，播报完恢复音量。优先于独占音频。关：播报打断朗读，播报完自动恢复。")
+                .font(.caption2).foregroundStyle(.secondary)
             Toggle("听书时进入全屏",
                    isOn: $store.ttsSettings.enterFullscreenOnPlay)
             Text("仅书内开始朗读时进入全屏听书；首页快速朗读不进书、不弹全屏，只显示悬浮球。")

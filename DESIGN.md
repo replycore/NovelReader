@@ -3795,3 +3795,45 @@ dismissSelectionToolbar 统一收尾，换章一并清
 拖动菜单外同样取消；拖选区拖柄仍可调选区、
 菜单跟随；菜单按钮/划线样式/更多子菜单照常；
 卷页与滚动模式同验；菜单开时点悬浮球照常。
+
+## D-154 Siri 播报恢复根治+通知混音开关（2026-12-31）
+
+srv 真机：Siri 语音播报时朗读暂停不能自动
+恢复（D-141 修后仍复现）；另加开关支持通知
+混音播放朗读不暂停。重查中断恢复链，三处
+断点：1. 嵌套/重复 began 覆盖记账——第二次
+began 时 state 已是中断暂停态，旧实现覆盖
+wasPlaying=false 并重置 userPaused/开始时刻，
+ended 判定恒不恢复。2. 远程 pause 误记手动
+暂停——Siri 播报/入耳检测常以远程 pause
+命令打断 Now Playing，pause() 一律记
+userPausedDuringInterruption，ended 被自己记
+的账挡住。3. 延迟恢复无看门狗——ended 时
+其它音频提示位未消挂起 deferred，只等
+silenceSecondaryAudioHint 结束通知，漏发/
+形态不同永久挂起。修：mergeBegan 保留首次
+记账；远程暂停不取消自动恢复（应用内手动
+暂停仍取消）；延迟恢复 2 秒轮询提示位，
+消失即恢复、120 秒超时放弃不抢播；恢复
+重试延至 0/0.6/1.5/3/6 秒，已在播视为
+达成清记账。面包屑新增 nested/mix/
+remote_pause_keeps_auto_resume/
+deferred_watchdog_*，下次日志可判别命中哪路。
+通知混音开关 notificationMixPlayback（听书页
+基本区，默认关，旧 JSON 缺字段回默认）：开=
+会话 mixWithOthers+duckOthers（优先于独占
+音频），中断 began 不暂停、朗读降音量至 1/4
+与播报混音，ended/secondary 提示结束恢复
+音量；会话重激活失败回落暂停+ended 自动
+恢复不假装混音；播报中换句新播放器音量
+同吃降音量口径，睡眠淡出叠加。离线合成器
+无逐句音量调节，混音时靠会话 duckOthers，
+不降本句音量（明示）。未证实：srv 设备 Siri
+播报实际走中断/远程暂停/secondary 提示哪
+一路无日志，本修三路全覆盖，真机判别。
+Wave113 +5 单测，总计约 621。真机清单：
+混音关朗读中 Siri 播报，播报完自动续读
+不跳句；中断期间应用内手动暂停不擅自续；
+混音开播报时朗读不暂停音量降低、播报完
+恢复；混音开朗读中切换开关立即生效；
+来电挂断自动续口径不变。

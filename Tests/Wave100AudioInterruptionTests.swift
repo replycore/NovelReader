@@ -82,6 +82,6 @@ final class Wave100AudioInterruptionTests: XCTestCase {
         // 恢复重试间隔有限且递增，不无限锤会话激活
         XCTAssertEqual(
             AudioInterruptionPolicy.resumeRetryDelaysSeconds,
-            [0, 0.6, 1.5, 3])
+            [0, 0.6, 1.5, 3, 6])
     }
 }

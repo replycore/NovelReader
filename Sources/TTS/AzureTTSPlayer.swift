@@ -103,6 +103,12 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     private var userPausedDuringInterruption = false
     private var deferredInterruptionResume = false
     private var interruptionResumeTask: Task<Void, Never>?
+    /// 延迟恢复看门狗（D-154）：轮询其它音频提示位，
+    /// silence 结束通知漏发也不永久挂起
+    private var deferredResumeTask: Task<Void, Never>?
+    /// 通知混音降音量中（D-154）：Siri 播报期间
+    /// 朗读不暂停、音量降到 1/4，播报完恢复
+    private var mixDucked = false
     /// 中断/暂停期间当前句被系统取消（离线合成器
     /// didCancel、在线播放器 finish successfully=false）：
     /// 不放行播放循环推进下一句，resume 时重读本句
@@ -268,19 +274,64 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
             case .began:
                 self.interruptionResumeTask?.cancel()
                 self.interruptionResumeTask = nil
+                // 嵌套/重复 began 保留首次记账（D-154）：
+                // 第二次 began 时 state 已是中断暂停态，
+                // 覆盖 wasPlaying 会让 ended 永不恢复
+                let merged = AudioInterruptionPolicy.mergeBegan(
+                    hasActiveAccounting:
+                        self.interruptionBeganAt != nil
+                        || self.deferredInterruptionResume,
+                    existingWasPlaying:
+                        self.wasPlayingBeforeInterruption,
+                    existingUserPaused:
+                        self.userPausedDuringInterruption,
+                    currentStateIsPlaying:
+                        self.state == .playing
+                        || self.state == .synthesizing)
                 self.deferredInterruptionResume = false
-                self.interruptionBeganAt = Date()
-                self.userPausedDuringInterruption = false
+                self.deferredResumeTask?.cancel()
+                self.deferredResumeTask = nil
+                if !merged.keepExistingStart {
+                    self.interruptionBeganAt = Date()
+                }
+                self.userPausedDuringInterruption =
+                    merged.userPaused
                 self.wasPlayingBeforeInterruption =
-                    self.state == .playing || self.state == .synthesizing
+                    merged.wasPlaying
                 DebugLog.log("interrupt", "began",
                     "wasPlaying=\(self.wasPlayingBeforeInterruption) "
+                    + "nested=\(merged.keepExistingStart) "
+                    + "mix=\(self.settings.notificationMixPlayback) "
                     + "state=\(self.state) "
                     + self.debugSnapshot)
-                if self.wasPlayingBeforeInterruption {
-                    self.pauseForInterruption()
+                if self.wasPlayingBeforeInterruption,
+                   !self.userPausedDuringInterruption {
+                    if self.settings.notificationMixPlayback,
+                       self.keepPlayingMixed() {
+                        // 通知混音：不暂停，降音量共存
+                    } else {
+                        self.pauseForInterruption()
+                    }
                 }
             case .ended:
+                if self.mixDucked {
+                    // 混音播报结束：恢复音量，确保在播，
+                    // 不走暂停恢复判定（全程没暂停）
+                    self.restoreMixDuck()
+                    if self.state == .playing
+                        || self.state == .synthesizing {
+                        _ = self.configureAudioSession()
+                        if let player = self.player,
+                           !player.isPlaying {
+                            _ = player.play()
+                        }
+                        DebugLog.log("interrupt",
+                            "mix_ended_keep_playing",
+                            "state=\(self.state)")
+                        self.clearInterruptionAccounting()
+                        return
+                    }
+                }
                 let duration = self.interruptionBeganAt
                     .map { Date().timeIntervalSince($0) } ?? 0
                 let otherAudioPlaying = AVAudioSession.sharedInstance()
@@ -339,6 +390,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                     // 其它音频仍在播：挂起，等其结束通知
                     DebugLog.log("interrupt", "resume_deferred")
                     self.deferredInterruptionResume = true
+                    self.startDeferredResumeWatchdog()
                 } else {
                     DebugLog.log("interrupt", "resume_skipped")
                     self.clearInterruptionAccounting()
@@ -359,10 +411,30 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
               let type = AVAudioSession.SilenceSecondaryAudioHintType(
                 rawValue: raw) else { return }
         Task { @MainActor in
+            // 通知混音（D-154）：其它音频（Siri 播报）
+            // 开始降朗读音量、结束恢复，全程不暂停
+            if self.settings.notificationMixPlayback,
+               self.state == .playing
+                || self.state == .synthesizing {
+                if type == .begin {
+                    self.applyMixDuck()
+                    DebugLog.log("interrupt", "mix_duck",
+                        "via=silence_hint_begin")
+                    return
+                }
+                if type == .end, self.mixDucked {
+                    self.restoreMixDuck()
+                    DebugLog.log("interrupt", "mix_unduck",
+                        "via=silence_hint_end")
+                    return
+                }
+            }
             guard type == .end, self.deferredInterruptionResume,
                   !self.userPausedDuringInterruption,
                   self.wasPlayingBeforeInterruption else { return }
             self.deferredInterruptionResume = false
+            self.deferredResumeTask?.cancel()
+            self.deferredResumeTask = nil
             DebugLog.log("interrupt", "silence_hint_resume")
             self.attemptInterruptionResume()
         }
@@ -479,6 +551,92 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         interruptionBeganAt = nil
         userPausedDuringInterruption = false
         deferredInterruptionResume = false
+        deferredResumeTask?.cancel()
+        deferredResumeTask = nil
+    }
+
+    /// 当前输出音量口径：睡眠淡出 × 混音降音量
+    private func currentOutputVolume() -> Double {
+        AudioInterruptionPolicy.outputVolume(
+            baseVolume: currentMinuteFadeVolume(),
+            mixDucked: mixDucked)
+    }
+
+    private func applyMixDuck() {
+        mixDucked = true
+        player?.setVolume(Float(currentOutputVolume()),
+                          fadeDuration: 0.3)
+    }
+
+    private func restoreMixDuck() {
+        guard mixDucked else { return }
+        mixDucked = false
+        player?.setVolume(Float(currentOutputVolume()),
+                          fadeDuration: 0.3)
+    }
+
+    /// 通知混音保持播放（D-154）：会话以
+    /// mixWithOthers+duckOthers 重激活成功才算
+    /// 混音成立，降音量继续播；激活失败回落
+    /// 暂停+ended 自动恢复，不假装混音无声。
+    private func keepPlayingMixed() -> Bool {
+        guard configureAudioSession() else {
+            DebugLog.log("interrupt", "mix_failed_fallback_pause")
+            return false
+        }
+        applyMixDuck()
+        if let player, !player.isPlaying,
+           state == .playing {
+            _ = player.play()
+        }
+        if speechSynthesizer.isPaused {
+            _ = speechSynthesizer.continueSpeaking()
+        }
+        DebugLog.log("interrupt", "mix_keep_playing",
+            "state=\(state) " + debugSnapshot)
+        return true
+    }
+
+    /// 延迟恢复看门狗（D-154）：轮询其它音频
+    /// 提示位，消失即恢复，超时放弃清记账；
+    /// silence 结束通知漏发也不永久挂起。
+    private func startDeferredResumeWatchdog() {
+        deferredResumeTask?.cancel()
+        let startedAt = Date()
+        deferredResumeTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(
+                    AudioInterruptionPolicy
+                        .deferredResumePollSeconds
+                        * 1_000_000_000))
+                guard let self, !Task.isCancelled,
+                      self.deferredInterruptionResume,
+                      self.wasPlayingBeforeInterruption,
+                      !self.userPausedDuringInterruption
+                else { return }
+                let other = AVAudioSession.sharedInstance()
+                    .secondaryAudioShouldBeSilencedHint
+                switch AudioInterruptionPolicy
+                    .deferredResumeDecision(
+                        otherAudioPlaying: other,
+                        deferredElapsedSeconds:
+                            Date().timeIntervalSince(startedAt)) {
+                case .resumeNow:
+                    self.deferredInterruptionResume = false
+                    DebugLog.log("interrupt",
+                        "deferred_watchdog_resume")
+                    self.attemptInterruptionResume()
+                    return
+                case .giveUp:
+                    DebugLog.log("interrupt",
+                        "deferred_watchdog_give_up")
+                    self.clearInterruptionAccounting()
+                    return
+                case .keepWaiting:
+                    continue
+                }
+            }
+        }
     }
 
     /// 中断结束自动恢复（D-141）：会话重激活/播放器
@@ -495,8 +653,16 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 }
                 guard let self, !Task.isCancelled,
                       self.wasPlayingBeforeInterruption,
-                      !self.userPausedDuringInterruption,
-                      self.state == .paused else { return }
+                      !self.userPausedDuringInterruption
+                else { return }
+                if self.state == .playing
+                    || self.state == .synthesizing {
+                    // 已在播（混音/远程恢复抢先）：
+                    // 恢复目标已达成，清记账不重复续
+                    self.clearInterruptionAccounting()
+                    return
+                }
+                guard self.state == .paused else { return }
                 let resumed = self.resume(
                     fromInterruptionResume: true)
                 DebugLog.log("interrupt", "resume_attempt",
@@ -668,10 +834,23 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         }
         if interruptionBeganAt != nil
             || deferredInterruptionResume {
-            userPausedDuringInterruption = true
-            deferredInterruptionResume = false
-            interruptionResumeTask?.cancel()
-            interruptionResumeTask = nil
+            // 远程暂停不取消自动恢复（D-154）：Siri
+            // 播报/入耳检测常以远程 pause 打断，
+            // 记成手动暂停会挡住 ended 自动恢复；
+            // 应用内手动暂停才取消
+            if AudioInterruptionPolicy
+                .pauseCancelsAutoResume(
+                    fromRemoteCommand: fromRemoteCommand) {
+                userPausedDuringInterruption = true
+                deferredInterruptionResume = false
+                deferredResumeTask?.cancel()
+                deferredResumeTask = nil
+                interruptionResumeTask?.cancel()
+                interruptionResumeTask = nil
+            } else {
+                DebugLog.log("interrupt",
+                    "remote_pause_keeps_auto_resume")
+            }
         }
         pauseForInterruption()
     }
@@ -686,7 +865,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         sleepFadeTask?.cancel()
         sleepFadeTask = nil
         if let player {
-            player.setVolume(Float(currentMinuteFadeVolume()),
+            player.setVolume(Float(currentOutputVolume()),
                              fadeDuration: 0)
         }
         player?.pause()
@@ -863,6 +1042,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         pauseRequested = false
         pendingJump = nil
         clearInterruptionAccounting()
+        mixDucked = false
         routePausedAwaitingReconnect = false
         interruptionResumeTask?.cancel()
         interruptionResumeTask = nil
@@ -900,6 +1080,8 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         let sleepChanged = newSettings.sleepMinutes != settings.sleepMinutes
         let exclusiveChanged = newSettings.exclusiveAudio
             != settings.exclusiveAudio
+        let mixChanged = newSettings.notificationMixPlayback
+            != settings.notificationMixPlayback
         let nowPlayingChanged = newSettings.nowPlayingStyle
             != settings.nowPlayingStyle
         let fadeChanged = newSettings.sleepFadeEnabled
@@ -926,7 +1108,13 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         }
         self.nrsConfig = nrsConfig
         // 独占音频/锁屏显示档朗读中改立即生效（D-79）
-        if exclusiveChanged, isActive { configureAudioSession() }
+        if (exclusiveChanged || mixChanged), isActive {
+            configureAudioSession()
+        }
+        if mixChanged,
+           !newSettings.notificationMixPlayback {
+            restoreMixDuck()
+        }
         if nowPlayingChanged, isActive { updateNowPlaying() }
         DebugLog.log("settings", "update",
             "synthesisChanged=\(synthesisChanged) "
@@ -2241,10 +2429,20 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     @discardableResult
     private func configureAudioSession() -> Bool {
         let session = AVAudioSession.sharedInstance()
-        // 独占音频（D-79）：开=不混音打断其它音频；
-        // 关=mixWithOthers 与其它音频共存
-        let options: AVAudioSession.CategoryOptions =
-            settings.exclusiveAudio ? [] : [.mixWithOthers]
+        // 独占音频（D-79）+通知混音（D-154）：
+        // 混音开=mixWithOthers+duckOthers 播报共存
+        // 不暂停（优先于独占）；关按独占口径
+        let wanted = AudioInterruptionPolicy.sessionOptions(
+            exclusiveAudio: settings.exclusiveAudio,
+            notificationMix:
+                settings.notificationMixPlayback)
+        var options: AVAudioSession.CategoryOptions = []
+        if wanted.mixWithOthers {
+            options.insert(.mixWithOthers)
+        }
+        if wanted.duckOthers {
+            options.insert(.duckOthers)
+        }
         do {
             try session.setCategory(.playback, mode: .spokenAudio,
                                     options: options)
@@ -2292,8 +2490,11 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         let now = Date()
         let minuteRemaining = sleepDeadline?
             .timeIntervalSince(now)
-        audioPlayer.setVolume(Float(currentMinuteFadeVolume(now: now)),
-                              fadeDuration: 0)
+        audioPlayer.setVolume(Float(
+            AudioInterruptionPolicy.outputVolume(
+                baseVolume: currentMinuteFadeVolume(now: now),
+                mixDucked: mixDucked)),
+            fadeDuration: 0)
         guard settings.sleepFadeEnabled, !isPreviewPlayback
         else { return }
         let chapterFade = SleepFadePolicy.chapterFadeDuration(

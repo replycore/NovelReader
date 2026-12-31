@@ -69,7 +69,86 @@ enum AudioInterruptionPolicy {
     /// playing，表现为假播放无声卡死。改为有限次
     /// 间隔重试，全部失败保持暂停态可手动续。
     static let resumeRetryDelaysSeconds: [TimeInterval] =
-        [0, 0.6, 1.5, 3]
+        [0, 0.6, 1.5, 3, 6]
+
+    /// 嵌套/重复 began 记账合并（D-154）：Siri 播报
+    /// 可能连发 began（通知+Siri 语音、路由+中断），
+    /// 第二次 began 时 state 已是中断暂停态，旧实现
+    /// 用当前 state 覆盖 wasPlaying=false、重置
+    /// userPaused 与开始时刻，ended 判定因此恒不
+    /// 自动恢复——「暂停了不能自动恢复」断点之一。
+    /// 已有未结束中断记账时保留首次的 wasPlaying/
+    /// userPaused/开始时刻，只认第一次。
+    static func mergeBegan(
+        hasActiveAccounting: Bool,
+        existingWasPlaying: Bool,
+        existingUserPaused: Bool,
+        currentStateIsPlaying: Bool)
+        -> (wasPlaying: Bool, userPaused: Bool,
+            keepExistingStart: Bool) {
+        if hasActiveAccounting {
+            return (existingWasPlaying,
+                    existingUserPaused, true)
+        }
+        return (currentStateIsPlaying, false, false)
+    }
+
+    /// 中断期间暂停是否取消自动恢复（D-154）：
+    /// 应用内手动暂停取消（用户明确不要续）；
+    /// 远程命令暂停不取消——Siri 通知播报/入耳
+    /// 检测常以远程 pause 命令打断 Now Playing，
+    /// 旧实现一律记 userPaused，播报完 ended
+    /// 判定被自己记的账挡住，永不自动恢复。
+    static func pauseCancelsAutoResume(
+        fromRemoteCommand: Bool) -> Bool {
+        !fromRemoteCommand
+    }
+
+    /// 延迟恢复看门狗（D-154）：ended 时其它音频
+    /// 仍在播挂起延迟恢复，旧实现只等
+    /// silenceSecondaryAudioHint 结束通知，该通知
+    /// 漏发/形态不同就永久挂起。改为轮询提示位：
+    /// 提示消失即恢复；挂起超过上限放弃（其它
+    /// 音频长期接管，不抢播）。
+    static let deferredResumePollSeconds: TimeInterval = 2
+    static let deferredResumeMaxSeconds: TimeInterval = 120
+    static func deferredResumeDecision(
+        otherAudioPlaying: Bool,
+        deferredElapsedSeconds: TimeInterval)
+        -> DeferredDecision {
+        if !otherAudioPlaying { return .resumeNow }
+        if deferredElapsedSeconds
+            >= deferredResumeMaxSeconds {
+            return .giveUp
+        }
+        return .keepWaiting
+    }
+    enum DeferredDecision: Equatable {
+        case resumeNow, keepWaiting, giveUp
+    }
+
+    /// 通知混音会话选项（D-154，纯判定）：
+    /// 混音开关开=mixWithOthers+duckOthers，
+    /// Siri 通知播报与朗读共存、朗读自动降音量
+    /// 不暂停（开关优先于独占）；关=独占口径
+    /// 不变（独占开无选项、关仅 mixWithOthers）。
+    static func sessionOptions(
+        exclusiveAudio: Bool,
+        notificationMix: Bool)
+        -> (mixWithOthers: Bool, duckOthers: Bool) {
+        if notificationMix { return (true, true) }
+        return (!exclusiveAudio, false)
+    }
+
+    /// 混音降音量系数：播报期间朗读降到 1/4，
+    /// 听得清播报又不丢朗读位置；播报完恢复
+    /// 睡眠淡出口径音量。
+    static let mixDuckFactor: Double = 0.25
+    static func outputVolume(
+        baseVolume: Double, mixDucked: Bool) -> Double {
+        mixDucked ? baseVolume * mixDuckFactor
+            : baseVolume
+    }
 }
 
 /// 音频路由变化判定（D-144，纯函数可单测）：

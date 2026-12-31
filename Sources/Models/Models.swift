@@ -742,6 +742,11 @@ struct TTSSettings: Codable, Equatable {
     /// 听书独占音频：开=不混音（打断其它音频），
     /// 关=与其它音频混音共存。默认开（与旧行为一致）
     var exclusiveAudio: Bool = true
+    /// 通知混音播放（D-154）：开=Siri 通知播报时
+    /// 朗读不暂停，会话 mixWithOthers+duckOthers，
+    /// 播报期间朗读自动降音量、播报完恢复；
+    /// 优先于独占音频。默认关（旧中断暂停口径）
+    var notificationMixPlayback: Bool = false
     /// 听书时进入全屏听书界面（手动开始朗读时）
     var enterFullscreenOnPlay: Bool = false
     /// 进入全屏听书界面直接播放（未朗读时自动开始）
@@ -901,6 +906,7 @@ struct TTSSettings: Codable, Equatable {
         dialogueVoiceEnabled = d.dialogueVoiceEnabled
         autoReadOnLaunch = d.autoReadOnLaunch
         exclusiveAudio = d.exclusiveAudio
+        notificationMixPlayback = d.notificationMixPlayback
         enterFullscreenOnPlay = d.enterFullscreenOnPlay
         fullscreenAutoPlay = d.fullscreenAutoPlay
         fullscreenKeepAwake = d.fullscreenKeepAwake
@@ -970,7 +976,8 @@ struct TTSSettings: Codable, Equatable {
         case backgroundPlayback, sleepMinutes, sleepChapters, sleepFadeEnabled, preCacheChars, audioCacheDays, audioCacheMaxMB, prosody
         case continuousChapter
         case dialogueVoiceEnabled, dialogueVoice, autoReadOnLaunch, favoriteVoices
-        case exclusiveAudio, enterFullscreenOnPlay, fullscreenAutoPlay
+        case exclusiveAudio, notificationMixPlayback
+        case enterFullscreenOnPlay, fullscreenAutoPlay
         case fullscreenKeepAwake, nowPlayingStyle, wifiOnlySynthesis
         case filterFullWidthSymbols, pageTurnAutoPlay
         case backgroundPauseAction, offlineVoiceID, promptVolumePercent
@@ -1029,6 +1036,9 @@ struct TTSSettings: Codable, Equatable {
         // D-79 字段：旧 JSON 无则取默认，类型不符容错
         exclusiveAudio = c.decodeTolerant(
             Bool.self, forKey: .exclusiveAudio) ?? d.exclusiveAudio
+        notificationMixPlayback = c.decodeTolerant(
+            Bool.self, forKey: .notificationMixPlayback)
+            ?? d.notificationMixPlayback
         enterFullscreenOnPlay = c.decodeTolerant(
             Bool.self, forKey: .enterFullscreenOnPlay)
             ?? d.enterFullscreenOnPlay
@@ -1098,6 +1108,8 @@ struct TTSSettings: Codable, Equatable {
         try c.encode(autoReadOnLaunch, forKey: .autoReadOnLaunch)
         try c.encode(favoriteVoices, forKey: .favoriteVoices)
         try c.encode(exclusiveAudio, forKey: .exclusiveAudio)
+        try c.encode(notificationMixPlayback,
+                     forKey: .notificationMixPlayback)
         try c.encode(enterFullscreenOnPlay, forKey: .enterFullscreenOnPlay)
         try c.encode(fullscreenAutoPlay, forKey: .fullscreenAutoPlay)
         try c.encode(fullscreenKeepAwake, forKey: .fullscreenKeepAwake)
