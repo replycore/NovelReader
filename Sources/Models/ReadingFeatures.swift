@@ -370,6 +370,44 @@ enum ChapterVolumeGrouping {
     }
 }
 
+/// 目录定位当前章（D-152）：进目录默认展开当前卷
+/// （D-135）但列表停在顶部，当前章深在卷内要自己
+/// 划找。进目录自动滚到当前章行；划走后浮出
+/// 「回到当前章」一键滚回目录行——只滚目录，
+/// 不跳正文、不关目录。纯判定可单测，视图只消费。
+enum TOCLocatePolicy {
+    /// 目录行滚动锚点 id：带前缀防与其它列表 id 撞
+    static func rowID(chapterIndex: Int) -> String {
+        "toc-chapter-\(chapterIndex)"
+    }
+
+    /// 定位前确保当前章所在卷展开：未手动操作过
+    /// （nil）默认已展开当前卷，原样返回；手动集
+    /// 缺当前卷（用户收起过）补入，其余展开状态
+    /// 不动；当前章不在任何组（数据异常）原样返回
+    static func expandedGroupIDsForLocate(
+        groups: [ChapterVolumeGroup],
+        chapterIndex: Int,
+        expanded: Set<String>?) -> Set<String>? {
+        guard var expanded else { return nil }
+        if let group = groups.first(where: {
+            $0.contains(chapterIndex: chapterIndex)
+        }) {
+            expanded.insert(group.id)
+        }
+        return expanded
+    }
+
+    /// 「回到当前章」浮钮显隐：当前章行不在可视区
+    /// 才显；搜索中不显（过滤列表定位无意义，
+    /// 清搜索回完整目录会自动定位）
+    static func shouldShowReturnButton(
+        currentRowVisible: Bool,
+        searching: Bool) -> Bool {
+        !currentRowVisible && !searching
+    }
+}
+
 /// 跨书全文搜索跳转目标（D-89）：首页搜全部书籍正文，
 /// 点结果进书定位章+段并高亮搜索词（简繁变体同书内口径）。
 struct SearchJumpTarget: Equatable, Hashable {

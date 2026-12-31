@@ -92,6 +92,12 @@ struct ReaderView: View {
     /// 默认只展开当前章所在卷；手动展开/收起后以
     /// 本集为准，关目录重置回默认
     @State private var tocExpandedGroupIDs: Set<String>?
+    /// 目录定位当前章（D-152）：当前章行是否在
+    /// 可视区（行 onAppear/onDisappear 记账，划走
+    /// 浮出「回到当前章」）；定位令牌触发滚动，
+    /// 同值锚点也强制滚（D-103 同口径）
+    @State private var tocCurrentRowVisible = true
+    @State private var tocLocateToken = 0
     @State private var showSearch = false
     @State private var searchQuery = ""
     @State private var searchHits: [BookSearchHit] = []
@@ -931,7 +937,12 @@ struct ReaderView: View {
         content
             .sheet(isPresented: $showTOC) { tocSheet }
             .onChange(of: showTOC) { _, open in
-                if !open {
+                if open {
+                    // 进目录自动定位当前章行（D-152）：
+                    // 先按可见记账防浮钮闪现，列表
+                    // onAppear 滚到当前章后行记账接管
+                    tocCurrentRowVisible = true
+                } else {
                     tocSearchQuery = ""
                     tocExpandedGroupIDs = nil
                 }
@@ -3718,24 +3729,101 @@ struct ReaderView: View {
 
     /// 分卷目录列表（D-135）：卷头点按展开/收起，
     /// 当前卷默认展开、无卷组平铺；行仍是原目录行
-    /// （下载/修正入口都在），点行跳章关目录
+    /// （下载/修正入口都在），点行跳章关目录。
+    /// D-152：进目录自动滚到当前章行（居中），
+    /// 划走后右下浮「回到当前章」一键滚回目录行，
+    /// 只滚目录不跳正文
     private var tocGroupedList: some View {
-        List {
-            ForEach(tocGroups) { group in
-                Section {
-                    if group.title == nil
-                        || tocGroupExpanded(group) {
-                        ForEach(group.chapters) { item in
-                            tocChapterRow(item,
-                                          volume: group.title)
+        ScrollViewReader { proxy in
+            List {
+                ForEach(tocGroups) { group in
+                    Section {
+                        if group.title == nil
+                            || tocGroupExpanded(group) {
+                            ForEach(group.chapters) { item in
+                                tocChapterRow(item,
+                                              volume: group.title)
+                                    .id(TOCLocatePolicy.rowID(
+                                        chapterIndex: item.index))
+                                    .onAppear {
+                                        if item.index
+                                            == chapterIndex {
+                                            tocCurrentRowVisible
+                                                = true
+                                        }
+                                    }
+                                    .onDisappear {
+                                        if item.index
+                                            == chapterIndex {
+                                            tocCurrentRowVisible
+                                                = false
+                                        }
+                                    }
+                            }
+                        }
+                    } header: {
+                        if let volume = group.title {
+                            tocGroupHeader(group, volume: volume)
                         }
                     }
-                } header: {
-                    if let volume = group.title {
-                        tocGroupHeader(group, volume: volume)
+                    .readerMenuRow(menuPalette)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if TOCLocatePolicy.shouldShowReturnButton(
+                    currentRowVisible: tocCurrentRowVisible,
+                    searching: ChapterTitleSearch
+                        .isActive(tocSearchQuery)) {
+                    Button {
+                        // 当前卷被手动收起时先展开，
+                        // 令牌滚动在下一 runloop 执行，
+                        // 等行进层级再滚（D-152）
+                        tocExpandedGroupIDs = TOCLocatePolicy
+                            .expandedGroupIDsForLocate(
+                                groups: tocGroups,
+                                chapterIndex: chapterIndex,
+                                expanded: tocExpandedGroupIDs)
+                        tocLocateToken += 1
+                    } label: {
+                        Label("回到当前章",
+                              systemImage: "scope")
+                            .font(.subheadline.bold())
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(Color.accentColor,
+                                        in: Capsule())
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.25),
+                                    radius: 6, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(16)
+                    .accessibilityLabel("回到当前章目录行")
+                }
+            }
+            .onAppear {
+                // 进目录/切回目录页签/清搜索回完整
+                // 目录：无动画直达当前章行居中。
+                // 搜索中不定位（进搜索会重建列表，
+                // 不把搜索结果拽到当前章行）
+                guard !ChapterTitleSearch
+                    .isActive(tocSearchQuery) else { return }
+                DispatchQueue.main.async {
+                    proxy.scrollTo(
+                        TOCLocatePolicy.rowID(
+                            chapterIndex: chapterIndex),
+                        anchor: .center)
+                }
+            }
+            .onChange(of: tocLocateToken) { _, _ in
+                DispatchQueue.main.async {
+                    withAnimation(.easeInOut(duration: 0.3)) {
+                        proxy.scrollTo(
+                            TOCLocatePolicy.rowID(
+                                chapterIndex: chapterIndex),
+                            anchor: .center)
                     }
                 }
-                .readerMenuRow(menuPalette)
             }
         }
     }
