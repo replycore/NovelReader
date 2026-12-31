@@ -328,4 +328,16 @@ enum NetworkFallbackPolicy {
         simulating: Bool, message: String) -> Bool {
         !simulating && message == simulatedFailureMessage
     }
+
+    /// 合成队列按句序优先（D-158 日志定案）：
+    /// 失败句重置/强制重试是后追加进队列的，
+    /// FIFO 会让它排在远处句后面（日志：WiFi
+    /// 已恢复、33-53 句已缓存，强制重试的
+    /// idx32 仍排在 45 句之后，恢复被拖到
+    /// cur34）。队列恒按下标升序，离当前句
+    /// 最近的先合成，恢复窗口不被远处句占用。
+    static func prioritizedPendingQueue(
+        _ queue: [Int]) -> [Int] {
+        queue.sorted()
+    }
 }

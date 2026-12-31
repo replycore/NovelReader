@@ -1293,6 +1293,10 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 pending: Set(pendingQueue),
                 failed: failedIndices,
                 simulatingOutage: simulateNetworkOutage))
+        // 队列按句序重排（D-158）：重置/强制
+        // 重试后追加的近句不排远处句后面
+        pendingQueue = NetworkFallbackPolicy
+            .prioritizedPendingQueue(pendingQueue)
         logRefillIfChanged(windowEnd: end, start: start)
         pumpQueue()
         publishCacheProgress()
