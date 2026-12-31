@@ -171,6 +171,14 @@ enum NetworkFallbackPolicy {
         return (nextInFlightSeconds ?? 0) >= 8
     }
 
+    /// 最后一句缓存提醒是否已被同一慢合成 episode
+    /// 占用（D-156）：提醒后下一句迟到成功继续在线、
+    /// 再下一句仍慢时不重复提醒，一次慢合成只提醒
+    /// 一次；观察到下一句已缓存（补上）后重新武装。
+    static func warnEpisodeRearmed(nextCached: Bool) -> Bool {
+        nextCached
+    }
+
     /// 播到未缓存句的等待上限（秒，D-140）：
     /// 连续朗读边界（上一句刚播完）只等 3 秒宽限，
     /// 合成任务继续在后台跑，超时先降级本地接读

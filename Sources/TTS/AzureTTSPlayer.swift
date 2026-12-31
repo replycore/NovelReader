@@ -49,6 +49,9 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
     /// 停播不清（开关状态在听书页可见，防忘记关误判真断网）
     @Published private(set) var simulateNetworkOutage = false
     private var warnedLastCachedIndex: Int?
+    /// 慢合成提醒 episode 占用（D-156）：提醒一次后
+    /// 直到观察到下一句已缓存才重新武装，防逐句重复提示
+    private var warnEpisodeActive = false
     /// 上一句播完时刻/下标（D-123）：在线↔本地衔接
     /// 总间隔下限判定，跳句/重播/停播清
     private var lastSentenceEndedAt: Date?
@@ -783,6 +786,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         lastSynthesisError = nil
         lastSynthesisRetryable = false
         warnedLastCachedIndex = nil
+        warnEpisodeActive = false
         recoveryAnnounced = false
         nowPlayingTitle = title
         nowPlayingChapter = chapterTitle
@@ -1016,6 +1020,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
         }
         isNetworkFallbackOffline = false
         warnedLastCachedIndex = nil
+        warnEpisodeActive = false
         recoveryAnnounced = false
         manualStartIndex = nil
         lastSentenceEndedAt = nil
@@ -1650,6 +1655,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                 isNetworkFallbackOffline = false
                 recoveryAnnounced = false
                 warnedLastCachedIndex = nil
+        warnEpisodeActive = false
                 fallbackProbeTask?.cancel(); fallbackProbeTask = nil
                 lastSynthesisRetryable = false
                 // 衔接停顿（D-123）：本地句计划停顿为 0 时
@@ -2233,7 +2239,13 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                         + "nextInFlightSec=\(nextInFlight.map { String(format: "%.1f", $0) } ?? "-") "
                         + self.debugSnapshot)
                 }
-                if self.warnedLastCachedIndex != index,
+                if NetworkFallbackPolicy.warnEpisodeRearmed(
+                    nextCached: self.effectiveCachedIndices
+                        .contains(index + 1)) {
+                    self.warnEpisodeActive = false
+                }
+                if !self.warnEpisodeActive,
+                   self.warnedLastCachedIndex != index,
                    NetworkFallbackPolicy
                     .shouldWarnLastCachedNearEnd(
                        currentIndex: index,
@@ -2246,6 +2258,7 @@ final class AzureTTSPlayer: NSObject, ObservableObject {
                        sentenceLengths:
                            self.sentences.map(\.count)) {
                     self.warnedLastCachedIndex = index
+                    self.warnEpisodeActive = true
                     DebugLog.log("warn", "last_cached_prompt",
                         "idx=\(index) next=\(index + 1) "
                         + "nextCached=\(self.effectiveCachedIndices.contains(index + 1)) "
